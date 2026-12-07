@@ -5,8 +5,10 @@ calls, no guessing, no hardcoded marketing figures.
 
 Every function is deterministic: same inputs, same outputs. The AI
 interprets charts and proposes levels; this module validates the levels
-and computes the numbers. If a setup fails a rule, the engine vetoes
-it with a reason instead of returning numbers.
+and computes the numbers. If a setup fails a rule, the result carries
+vetoes with reasons and ``approved`` is False — callers must never
+present a vetoed setup as a valid trade (the numbers are still present
+in the result for diagnosis, but a vetoed setup is not a trade).
 
 Conventions
 -----------

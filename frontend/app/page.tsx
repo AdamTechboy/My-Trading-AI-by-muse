@@ -1,32 +1,24 @@
-const TABS = [
-  {
-    name: "Analyse",
-    description:
-      "Drop in a TradingView or MT5 chart screenshot (Phase 2) or share your live screen (Phase 4). The AI reads it against your saved plan and returns BUY, SELL, or NO TRADE — with the per-rule checklist.",
-  },
-  {
-    name: "Strategy",
-    description:
-      "Your saved trading plan: style, market, timeframes, strategy (ICT, SMC, and others from the registry), entry conditions, stop-loss rule, minimum risk-to-reward, maximum account risk, maximum trades per day.",
-  },
-  {
-    name: "Risk calc",
-    description:
-      "Deterministic risk calculator. Entry, stop loss and take profit in — risk distance, reward distance, risk-to-reward, risk amount and position size out. Every number comes from the backend risk engine; nothing is guessed.",
-  },
-  {
-    name: "Journal",
-    description:
-      "Every analysed setup and its outcome, logged in R. Voice sessions can be attached to entries.",
-  },
-  {
-    name: "Performance",
-    description:
-      "Win rate, total and average R, drawdown and a cumulative-R curve — computed only from your own logged trades. Nothing is seeded or promised.",
-  },
-] as const;
+"use client";
+
+import { useState } from "react";
+import RiskCalcTab from "../components/RiskCalcTab";
+import StrategyTab from "../components/StrategyTab";
+
+const PLACEHOLDERS: Record<string, string> = {
+  Analyse:
+    "Drop in a TradingView or MT5 chart screenshot (Phase 2) or share your live screen (Phase 4). The AI reads it against your saved plan and returns BUY, SELL, or NO TRADE — with the per-rule checklist.",
+  Journal:
+    "Every analysed setup and its outcome, logged in R. Voice sessions can be attached to entries. (Phase 6)",
+  Performance:
+    "Win rate, total and average R, drawdown and a cumulative-R curve — computed only from your own logged trades. Nothing is seeded or promised. (Phase 6)",
+};
+
+const TABS = ["Analyse", "Strategy", "Risk calc", "Journal", "Performance"] as const;
+type Tab = (typeof TABS)[number];
 
 export default function Home() {
+  const [activeTab, setActiveTab] = useState<Tab>("Strategy");
+
   return (
     <main
       style={{
@@ -48,20 +40,48 @@ export default function Home() {
           money. This is not financial advice.
         </strong>
       </p>
-      <h2>Five tabs</h2>
-      <ul>
+
+      <nav
+        style={{
+          display: "flex",
+          gap: 8,
+          flexWrap: "wrap",
+          marginBottom: 24,
+          borderBottom: "1px solid #ccc",
+          paddingBottom: 12,
+        }}
+      >
         {TABS.map((tab) => (
-          <li key={tab.name} style={{ marginBottom: 16 }}>
-            <strong>{tab.name}.</strong> {tab.description}
-          </li>
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            style={{
+              padding: "8px 14px",
+              fontSize: 14,
+              cursor: "pointer",
+              background: activeTab === tab ? "#111" : "#fff",
+              color: activeTab === tab ? "#fff" : "#111",
+              border: "1px solid #111",
+              borderRadius: 6,
+            }}
+          >
+            {tab}
+          </button>
         ))}
-      </ul>
-      <p>
-        This is the minimal frontend shell. The five tabs above are
-        placeholders describing what each tab will do. The backend API
-        skeleton lives in <code>backend/</code>; the product design lives
-        in <code>docs/</code>.
-      </p>
+      </nav>
+
+      {activeTab === "Strategy" && <StrategyTab />}
+      {activeTab === "Risk calc" && <RiskCalcTab />}
+      {activeTab !== "Strategy" && activeTab !== "Risk calc" && (
+        <div>
+          <h2>{activeTab}</h2>
+          <p>{PLACEHOLDERS[activeTab]}</p>
+          <p style={{ fontSize: 13, color: "#555" }}>
+            This tab is a placeholder for now. Phase 1 built Strategy and
+            Risk calc; the other tabs arrive with their phases.
+          </p>
+        </div>
+      )}
     </main>
   );
 }

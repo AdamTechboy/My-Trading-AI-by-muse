@@ -9,6 +9,10 @@ venv/
 .env.local
 .env.*.local
 
+# Local-dev runtime data — the strategy store writes here; the seed
+# file backend/data/strategies.json is tracked, runtime writes are not
+backend/data/runtime/
+
 # Builds
 dist/
 build/

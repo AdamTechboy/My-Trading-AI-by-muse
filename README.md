@@ -71,18 +71,40 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 
 ## The 7 phases
 
-| Phase | What |
-| --- | --- |
-| 1 | Trading strategy configuration |
-| 2 | Chart screenshot analysis |
-| 3 | Automated entry, SL, TP and RR calculations |
-| 4 | Live screen-sharing and continuous analysis |
-| 5 | Voice interaction and notifications |
-| 6 | Backtesting and performance tracking |
-| 7 | Optional broker integration |
+| Phase | What | Status |
+| --- | --- | --- |
+| 1 | Trading strategy configuration | ✅ Built — strategy API + JSON store + frontend Strategy and Risk calc tabs |
+| 2 | Chart screenshot analysis | Not started |
+| 3 | Automated entry, SL, TP and RR calculations | Engine built (`backend/risk_engine.py`); wired to the active plan in Phase 1 |
+| 4 | Live screen-sharing and continuous analysis | Not started |
+| 5 | Voice interaction and notifications | Not started |
+| 6 | Backtesting and performance tracking | Not started |
+| 7 | Optional broker integration | Not started |
 
 Phases 1–3 first. Do not attempt a fully autonomous real-time trading
 agent on day one.
+
+## Phase 1: how strategy enforcement works
+
+1. The trader saves a trading plan on the Strategy tab (or via
+   `POST /strategies`): style, market, timeframes, strategy, entry
+   conditions, stop-loss rule, minimum risk-to-reward, maximum account
+   risk, maximum trades per day.
+2. One plan is active at a time. Activate a plan on the Strategy tab
+   (`POST /strategies/{id}/activate`).
+3. Every risk calculation can name the active plan (`strategy_id`).
+   The backend then enforces that plan's minimum RR and maximum
+   account risk % instead of the request's own values, and the response
+   names the plan in `strategy_enforced`.
+4. If the setup breaks the plan — RR below the minimum, risk above
+   the cap, or invalid level geometry — the engine vetoes it with a
+   reason. A vetoed response must never be presented as a valid trade.
+
+Plans are stored in a JSON file in local dev
+(`backend/data/strategies.json` seed + `backend/data/runtime/` writes)
+and move to Supabase when the database is connected — see
+[backend/README.md](backend/README.md). The API rejects invalid plans:
+minimum RR below 1.0, risk above 100%, or empty entry conditions.
 
 ## The monitoring loop
 
@@ -127,14 +149,24 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py
+│   ├── main.py         # health, strategy routes, risk route
+│   ├── models.py       # Pydantic models (mirror strategy_schema.json)
+│   ├── store.py        # JSON-file plan store (seed + runtime)
 │   ├── risk_engine.py
 │   ├── test_risk_engine.py
+│   ├── test_strategies.py
 │   ├── strategy_schema.json
+│   ├── data/
+│   │   └── strategies.json   # seed: the default plan
 │   ├── requirements.txt
 │   ├── Dockerfile
 │   └── .env.example
-├── frontend/           # Next.js + TypeScript shell
+├── frontend/           # Next.js + TypeScript
+│   ├── app/page.tsx    # five-tab shell
+│   ├── components/
+│   │   ├── StrategyTab.tsx
+│   │   └── RiskCalcTab.tsx
+│   └── lib/api.ts      # typed API client (no risk maths here)
 ├── supabase/
 │   └── schema.sql
 └── .gitignore
@@ -155,10 +187,10 @@ uvicorn main:app --reload
 
 Health check: `GET http://localhost:8000/health`
 
-Run the risk-engine tests:
+Run the full backend test suite (engine + strategy API):
 
 ```bash
-python3 -m pytest test_risk_engine.py -v
+python3 -m pytest . -v
 ```
 
 ### Frontend
@@ -168,6 +200,12 @@ cd frontend
 npm install
 npm run dev
 ```
+
+Then open http://localhost:3000. The Strategy and Risk calc tabs
+call the backend at `NEXT_PUBLIC_API_URL` (default
+`http://localhost:8000`); if the backend is not running they show a
+clear on-screen message instead of crashing. Set the URL in
+`frontend/.env.local` for any other environment.
 
 ### Database
 
