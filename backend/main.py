@@ -1,12 +1,15 @@
-"""Trading AI backend — FastAPI (Phase 3).
+"""Trading AI backend — FastAPI (Phase 4).
 
-Phase 3: executable trade plans. An approved analysis (or manual
-levels) becomes a saved trade plan — direction, entry, stop loss,
-take profit(s), engine numbers and deterministic management rules —
-with a lifecycle (planned -> active -> managed -> closed) that the
-Phase 4 monitoring loop will act on. A vetoed setup can never become
-a trade plan: the levels are re-validated by the risk engine under
-the plan's rules before anything is stored.
+Phase 4: the live monitoring loop. A session watches one instrument
+and timeframe against a trading plan, continuously, through the
+states in ``docs/MONITORING_LOOP.md`` — IDLE -> WATCHING -> WAITING
+-> CONFIRMATION -> IN_TRADE -> MANAGING -> EXITED — and instructs
+the trader at each step: wait (naming what is missing), confirm,
+enter, manage, exit. Prices come from the feed (``feed.py``): a
+deterministic simulated feed for demos and tests, or an authorised
+broker / licensed market-data feed in live mode. A vetoed setup can
+never become a confirmation, and the loop never moves a stop loss
+further from entry.
 
 Storage is the JSON-file store in ``store.py`` (local dev). It is
 replaced by Supabase when the database is connected; the API shapes
@@ -17,22 +20,45 @@ inputs and enforces plan rules — it never computes a risk figure itself.
 """
 
 import os
+import uuid
+from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
+import monitoring
 from analysis import build_vision_prompt, evaluate_reading, parse_vision_reading
+from feed import (
+    FEED_NOT_CONFIGURED_MESSAGE,
+    SIMULATED_LABEL,
+    FeedError,
+    FeedNotConfiguredError,
+    RestFeedAdapter,
+    SimulatedFeed,
+    get_price_feed,
+)
 from models import (
+    MonitoringSession,
+    MonitoringSessionCreate,
+    MonitoringState,
+    MonitoringTickRequest,
     RiskRequest,
     TradePlan,
     TradePlanCreateRequest,
+    TradePlanStatus,
     TradePlanStatusUpdate,
     TradingPlanCreate,
     TradingPlanOut,
 )
+from monitoring import TickObservation
 from risk_engine import calculate_trade
-from store import AnalysisStore, StrategyStore, TradePlanStore
+from store import (
+    AnalysisStore,
+    MonitoringSessionStore,
+    StrategyStore,
+    TradePlanStore,
+)
 from trade_plans import apply_status_transition, build_trade_plan
 from vision import (
     NOT_CONFIGURED_MESSAGE,
@@ -49,7 +75,7 @@ app = FastAPI(
         "Personal AI trading assistant. Analyses charts against the "
         "trader's own saved plan. Not financial advice."
     ),
-    version="0.4.0",
+    version="0.5.0",
 )
 
 # The frontend (Next.js, localhost:3000 in dev) calls this API from the
@@ -73,6 +99,7 @@ app.add_middleware(
 _store: StrategyStore | None = None
 _analysis_store: AnalysisStore | None = None
 _trade_plan_store: TradePlanStore | None = None
+_monitoring_store: MonitoringSessionStore | None = None
 
 
 def get_store() -> StrategyStore:
@@ -99,6 +126,27 @@ def get_trade_plan_store() -> TradePlanStore:
     return _trade_plan_store
 
 
+def get_monitoring_store() -> MonitoringSessionStore:
+    """Return the process-wide monitoring session store (overridable in tests)."""
+    global _monitoring_store
+    if _monitoring_store is None:
+        _monitoring_store = MonitoringSessionStore()
+    return _monitoring_store
+
+
+def get_feed_provider_dep() -> RestFeedAdapter | None:
+    """Return the configured live price feed, or None when unconfigured.
+
+    Returning None (instead of raising here) lets the endpoint decide
+    the honest response — a live session is a 503, a simulated
+    session never touches the feed.
+    """
+    try:
+        return get_price_feed()
+    except FeedNotConfiguredError:
+        return None
+
+
 def get_vision_provider_dep() -> VisionProvider | None:
     """Return the configured vision provider, or None when unconfigured.
 
@@ -120,7 +168,7 @@ def _out(plan, store: StrategyStore) -> dict:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "service": "trading-ai-backend", "version": "0.4.0"}
+    return {"status": "ok", "service": "trading-ai-backend", "version": "0.5.0"}
 
 
 # ---------------------------------------------------------------- risk
@@ -699,9 +747,407 @@ def delete_trade_plan(
         raise HTTPException(status_code=404, detail="trade plan not found")
 
 
-@app.get("/monitoring/state")
-def monitoring_state() -> dict:
-    return {
-        "status": "not_implemented",
-        "detail": "The continuous monitoring loop is Phase 4. See docs/MONITORING_LOOP.md.",
-    }
+# ------------------------------------------------------------ monitoring
+# Phase 4: the live monitoring loop. A session watches one instrument
+# and timeframe against a trading plan, continuously, through the
+# states in docs/MONITORING_LOOP.md. Prices come from the feed
+# (feed.py): simulated (deterministic, labelled) or live (requires
+# FEED_API_KEY). The state machine lives in monitoring.py — this
+# section is HTTP only: resolve the plan and feed, build the tick
+# observation, advance the session, and sync the linked trade plan.
+
+
+def _load_session(
+    session_id: str, monitoring_store: MonitoringSessionStore
+) -> MonitoringSession:
+    raw = monitoring_store.get(session_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="monitoring session not found")
+    try:
+        return MonitoringSession(**raw)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"stored monitoring session is corrupt: {exc}"
+        ) from exc
+
+
+def _load_trade_plan_or_404(
+    plan_id: str, trade_plan_store: TradePlanStore
+) -> TradePlan:
+    raw = trade_plan_store.get(plan_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="trade plan not found")
+    try:
+        return TradePlan(**raw)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"stored trade plan is corrupt: {exc}"
+        ) from exc
+
+
+def _sync_trade_plan_with_session(
+    session: MonitoringSession,
+    prev_state: MonitoringState,
+    prev_trade: dict | None,
+    trade_plan_store: TradePlanStore,
+) -> None:
+    """Keep the linked trade plan in step with the session.
+
+    The session is the source of truth for the loop; the trade plan
+    is the durable record. On exit, the plan closes with the
+    outcome in R. When management starts (partial taken or stop
+    loss moved to breakeven), the plan moves to managed.
+    """
+    if session.trade_plan_id is None:
+        return
+    raw = trade_plan_store.get(session.trade_plan_id)
+    if raw is None:
+        return
+    try:
+        plan = TradePlan(**raw)
+    except Exception:
+        return
+    new_trade = session.trade or {}
+    prev_trade = prev_trade or {}
+
+    if session.state is MonitoringState.EXITED and session.outcome_r is not None:
+        if plan.status in (TradePlanStatus.ACTIVE, TradePlanStatus.MANAGED):
+            try:
+                updated = apply_status_transition(
+                    plan, TradePlanStatus.CLOSED, session.outcome_r
+                )
+            except ValueError:
+                return
+            trade_plan_store.update(updated.model_dump(mode="json"))
+        return
+
+    managed_now = new_trade.get("partial_taken") or new_trade.get(
+        "breakeven_moved"
+    )
+    managed_before = prev_trade.get("partial_taken") or prev_trade.get(
+        "breakeven_moved"
+    )
+    if (
+        managed_now
+        and not managed_before
+        and plan.status is TradePlanStatus.ACTIVE
+    ):
+        try:
+            updated = apply_status_transition(
+                plan, TradePlanStatus.MANAGED, None
+            )
+        except ValueError:
+            return
+        trade_plan_store.update(updated.model_dump(mode="json"))
+
+
+@app.post("/monitoring/sessions", status_code=201)
+def create_monitoring_session(
+    req: MonitoringSessionCreate,
+    store: StrategyStore = Depends(get_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
+) -> dict:
+    """Start a monitoring session.
+
+    The session starts in WATCHING. Live mode requires a configured
+    price feed — without FEED_API_KEY it is an honest 503, never a
+    silent fall-back to simulation. Simulated mode is labelled as
+    simulation on the session and on every price it produces.
+    """
+    if req.strategy_id is not None:
+        plan = store.get(req.strategy_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="strategy plan not found")
+    else:
+        plan = store.get_active()
+        if plan is None:
+            raise HTTPException(status_code=404, detail="no active trading plan")
+
+    linked: TradePlan | None = None
+    if req.trade_plan_id is not None:
+        linked = _load_trade_plan_or_404(req.trade_plan_id, trade_plan_store)
+
+    if req.feed_mode.value == "live" and feed is None:
+        raise HTTPException(status_code=503, detail=FEED_NOT_CONFIGURED_MESSAGE)
+
+    instrument = req.instrument or (
+        linked.instrument if linked is not None else "EUR/USD"
+    )
+    timeframe = req.timeframe or (
+        linked.timeframe if linked is not None else "15M"
+    )
+    feed_label = (
+        "LIVE — authorised broker / licensed market-data feed"
+        if req.feed_mode.value == "live"
+        else SIMULATED_LABEL
+    )
+
+    now = datetime.now(timezone.utc).isoformat()
+    session = MonitoringSession(
+        id=uuid.uuid4().hex[:12],
+        created_at=now,
+        updated_at=now,
+        strategy_id=plan.id,
+        strategy_name=plan.name,
+        trade_plan_id=req.trade_plan_id,
+        instrument=instrument,
+        timeframe=timeframe,
+        feed_mode=req.feed_mode,
+        feed_label=feed_label,
+        state=MonitoringState.WATCHING,
+        trades_today=req.trades_today,
+        account_balance=req.account_balance,
+        risk_percent=req.risk_percent,
+        pip_size=req.pip_size,
+        pip_value_per_lot=req.pip_value_per_lot,
+        simulation_prices=req.simulation_prices,
+        simulation_seed=req.simulation_seed,
+        simulation_start_price=req.simulation_start_price,
+    )
+    monitoring.log_instruction(
+        session,
+        f"Session started — watching {instrument} {timeframe} against "
+        f"plan '{plan.name}' ({feed_label}).",
+        rule="session started",
+    )
+    monitoring_store.create(session.model_dump(mode="json"))
+    return {"created": True, "session": session.model_dump(mode="json")}
+
+
+@app.get("/monitoring/sessions")
+def list_monitoring_sessions(
+    limit: int = Query(default=20, ge=1, le=100),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> dict:
+    """Most recent monitoring sessions first."""
+    return {"sessions": monitoring_store.list(limit=limit)}
+
+
+@app.get("/monitoring/sessions/{session_id}")
+def get_monitoring_session(
+    session_id: str,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> dict:
+    """One monitoring session, with its instruction log."""
+    return _load_session(session_id, monitoring_store).model_dump(mode="json")
+
+
+@app.post("/monitoring/sessions/{session_id}/tick")
+def monitoring_tick(
+    session_id: str,
+    req: MonitoringTickRequest,
+    store: StrategyStore = Depends(get_store),
+    analysis_store: AnalysisStore = Depends(get_analysis_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
+) -> dict:
+    """Feed one observation to a session and advance the loop.
+
+    The observation is either inline (price, per-rule conditions,
+    direction, levels) or pulled from a Phase 2 screenshot analysis
+    (``screenshot_analysis_id``). When no price is given, it comes
+    from the session's feed: the simulated feed steps its script (or
+    seeded walk) forward one tick; the live feed asks the configured
+    provider. The response is the updated session document.
+    """
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(
+            status_code=409, detail="session is stopped — start a new session"
+        )
+    plan = store.get(session.strategy_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="strategy plan not found")
+
+    linked: TradePlan | None = None
+    if session.trade_plan_id is not None:
+        linked = _load_trade_plan_or_404(
+            session.trade_plan_id, trade_plan_store
+        )
+
+    # --- Build the observation -------------------------------------
+    conditions: dict[str, tuple[bool, str]] = {}
+    direction = req.direction
+    entry, stop_loss, take_profit = req.entry, req.stop_loss, req.take_profit
+    invalidation = req.invalidation
+    if req.screenshot_analysis_id is not None:
+        analysis = analysis_store.get(req.screenshot_analysis_id)
+        if analysis is None:
+            raise HTTPException(status_code=404, detail="analysis not found")
+        if (
+            analysis.get("instrument") != session.instrument
+            or analysis.get("timeframe") != session.timeframe
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Screenshot analysis is for "
+                    f"{analysis.get('instrument')} "
+                    f"{analysis.get('timeframe')}, but this session "
+                    f"watches {session.instrument} {session.timeframe}."
+                ),
+            )
+        for item in analysis.get("checklist", []):
+            conditions[item["rule"]] = (
+                bool(item.get("passed")),
+                str(item.get("evidence", "")),
+            )
+        if direction is None:
+            verdict = analysis.get("verdict")
+            direction = verdict if verdict in ("BUY", "SELL") else "NONE"
+        levels = analysis.get("levels") or {}
+        if entry is None:
+            entry = levels.get("entry")
+        if stop_loss is None:
+            stop_loss = levels.get("stop_loss")
+        if take_profit is None:
+            take_profit = levels.get("take_profit")
+    if req.conditions is not None:
+        for item in req.conditions:
+            conditions[item.rule] = (item.passed, item.evidence)
+
+    # --- Price: from the request, or from the session's feed --------
+    price = req.price
+    if price is None:
+        if session.feed_mode.value == "simulated":
+            sim = SimulatedFeed(
+                start_price=session.simulation_start_price,
+                seed=session.simulation_seed,
+                pip_size=session.pip_size,
+                prices=session.simulation_prices,
+            )
+            price = sim.price_at(session.feed_cursor)
+            session.feed_cursor += 1
+        else:
+            if feed is None:
+                raise HTTPException(
+                    status_code=503, detail=FEED_NOT_CONFIGURED_MESSAGE
+                )
+            try:
+                quote = feed.latest_price(session.instrument)
+            except FeedError as exc:
+                raise HTTPException(
+                    status_code=502, detail=f"price feed failed: {exc}"
+                ) from exc
+            price = quote.price
+
+    obs = TickObservation(
+        price=price,
+        conditions=conditions,
+        direction=direction,
+        entry=entry,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+        htf_bias=req.htf_bias,
+        excluded_present=list(req.excluded_present),
+        vision_conflicts_feed=req.vision_conflicts_feed,
+        instrument_identifiable=req.instrument_identifiable,
+        invalidation=invalidation,
+    )
+
+    prev_state = session.state
+    prev_trade = dict(session.trade) if session.trade else None
+    updated = monitoring.advance(session, plan, obs, linked)
+    _sync_trade_plan_with_session(
+        updated, prev_state, prev_trade, trade_plan_store
+    )
+    monitoring_store.update(updated.model_dump(mode="json"))
+    return updated.model_dump(mode="json")
+
+
+@app.post("/monitoring/sessions/{session_id}/confirm-entry")
+def confirm_monitoring_entry(
+    session_id: str,
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> dict:
+    """Trader confirms the instructed entry: CONFIRMATION -> IN_TRADE.
+
+    The linked trade plan, if any, moves from planned to active.
+    """
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(status_code=409, detail="session is stopped")
+    try:
+        updated = monitoring.confirm_entry(session)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if updated.trade_plan_id is not None:
+        linked = _load_trade_plan_or_404(
+            updated.trade_plan_id, trade_plan_store
+        )
+        if linked.status is TradePlanStatus.PLANNED:
+            try:
+                activated = apply_status_transition(
+                    linked, TradePlanStatus.ACTIVE, None
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            trade_plan_store.update(activated.model_dump(mode="json"))
+        elif linked.status is not TradePlanStatus.ACTIVE:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "linked trade plan is "
+                    f"{linked.status.value} — it cannot be entered"
+                ),
+            )
+
+    monitoring_store.update(updated.model_dump(mode="json"))
+    return updated.model_dump(mode="json")
+
+
+@app.post("/monitoring/sessions/{session_id}/decline")
+def decline_monitoring_entry(
+    session_id: str,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> dict:
+    """Trader declines the instructed entry: CONFIRMATION -> WATCHING."""
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(status_code=409, detail="session is stopped")
+    try:
+        updated = monitoring.decline_entry(session)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    monitoring_store.update(updated.model_dump(mode="json"))
+    return updated.model_dump(mode="json")
+
+
+@app.post("/monitoring/sessions/{session_id}/stop")
+def stop_monitoring_session(
+    session_id: str,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> dict:
+    """Stop the session: any state -> IDLE. Idempotent — stopping an
+    already-stopped session returns it unchanged. An open trade plan
+    is left as-is; the trader manages it manually."""
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        return session.model_dump(mode="json")
+    updated = monitoring.stop_session(session)
+    monitoring_store.update(updated.model_dump(mode="json"))
+    return updated.model_dump(mode="json")
+
+
+@app.post("/monitoring/sessions/{session_id}/reset")
+def reset_monitoring_session(
+    session_id: str,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> dict:
+    """Reset the session: any state -> WATCHING, setup forgotten."""
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(
+            status_code=409, detail="cannot reset a stopped session"
+        )
+    try:
+        updated = monitoring.reset_session(session)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    monitoring_store.update(updated.model_dump(mode="json"))
+    return updated.model_dump(mode="json")

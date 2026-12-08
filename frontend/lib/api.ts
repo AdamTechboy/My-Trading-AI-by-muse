@@ -388,3 +388,197 @@ export async function updateTradePlanStatus(
 export async function deleteTradePlan(id: string): Promise<void> {
   await request<void>(`/trade-plans/${id}`, { method: "DELETE" });
 }
+
+// ----------------------------------------------------------------------
+// Monitoring loop (Phase 4)
+// ----------------------------------------------------------------------
+
+export interface MonitoringInstructionEntry {
+  at: string;
+  state: string;
+  instruction: string;
+  rule: string;
+  reasons: string[];
+}
+
+export interface MonitoringConditionStatus {
+  rule: string;
+  passed: boolean;
+  evidence: string;
+}
+
+export interface MonitoringSession {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  strategy_id: string;
+  strategy_name: string;
+  trade_plan_id: string | null;
+  instrument: string;
+  timeframe: string;
+  feed_mode: "simulated" | "live";
+  feed_label: string;
+  state:
+    | "IDLE"
+    | "WATCHING"
+    | "WAITING"
+    | "CONFIRMATION"
+    | "IN_TRADE"
+    | "MANAGING"
+    | "EXITED";
+  stopped: boolean;
+  direction: string | null;
+  conditions: MonitoringConditionStatus[];
+  missing_conditions: string[];
+  watch_for: string;
+  kill_conditions: string[];
+  levels: {
+    entry: number;
+    stop_loss: number;
+    take_profit: number;
+    take_profit_2: number | null;
+  } | null;
+  risk: {
+    risk_pips: number;
+    reward_pips: number;
+    risk_reward_ratio: number;
+    risk_amount: number;
+    position_size_lots: number;
+  } | null;
+  trade: {
+    direction: string;
+    entry: number;
+    stop_loss: number;
+    take_profit: number;
+    take_profit_2: number | null;
+    invalidation: number;
+    breakeven_trigger: number;
+    partial_target: number;
+    partial_percent: number;
+    risk_pips: number;
+    risk_reward_ratio: number;
+    risk_reward_ratio_2: number | null;
+    partial_taken: boolean;
+    breakeven_moved: boolean;
+  } | null;
+  vetoes: string[];
+  reasons: string[];
+  trades_today: number;
+  last_price: number | null;
+  price_simulated: boolean;
+  outcome_r: number | null;
+  exit_reason: string | null;
+  account_balance: number;
+  risk_percent: number;
+  pip_size: number;
+  pip_value_per_lot: number;
+  simulation_prices: number[] | null;
+  simulation_seed: number;
+  simulation_start_price: number;
+  feed_cursor: number;
+  invalidation: number | null;
+  instruction_log: MonitoringInstructionEntry[];
+}
+
+export interface MonitoringSessionCreateInput {
+  strategy_id?: string | null;
+  trade_plan_id?: string | null;
+  instrument?: string | null;
+  timeframe?: string | null;
+  feed_mode?: "simulated" | "live";
+  account_balance?: number;
+  risk_percent?: number;
+  pip_size?: number;
+  pip_value_per_lot?: number;
+  trades_today?: number;
+  simulation_prices?: number[] | null;
+  simulation_seed?: number;
+  simulation_start_price?: number;
+}
+
+export interface MonitoringTickConditionInput {
+  rule: string;
+  passed: boolean;
+  evidence?: string;
+}
+
+export interface MonitoringTickInput {
+  price?: number | null;
+  conditions?: MonitoringTickConditionInput[] | null;
+  direction?: "BUY" | "SELL" | "NONE" | null;
+  entry?: number | null;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  htf_bias?: "bullish" | "bearish" | "neutral" | "conflicting" | null;
+  excluded_present?: string[];
+  vision_conflicts_feed?: boolean;
+  instrument_identifiable?: boolean;
+  invalidation?: number | null;
+  screenshot_analysis_id?: string | null;
+}
+
+export async function createMonitoringSession(
+  input: MonitoringSessionCreateInput
+): Promise<MonitoringSession> {
+  const body = await request<{ session: MonitoringSession }>(
+    "/monitoring/sessions",
+    { method: "POST", body: JSON.stringify(input) }
+  );
+  return body.session;
+}
+
+export async function listMonitoringSessions(): Promise<MonitoringSession[]> {
+  const body = await request<{ sessions: MonitoringSession[] }>(
+    "/monitoring/sessions"
+  );
+  return body.sessions;
+}
+
+export async function getMonitoringSession(
+  id: string
+): Promise<MonitoringSession> {
+  return request<MonitoringSession>(`/monitoring/sessions/${id}`);
+}
+
+export async function monitoringTick(
+  id: string,
+  input: MonitoringTickInput
+): Promise<MonitoringSession> {
+  return request<MonitoringSession>(`/monitoring/sessions/${id}/tick`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function confirmMonitoringEntry(
+  id: string
+): Promise<MonitoringSession> {
+  return request<MonitoringSession>(
+    `/monitoring/sessions/${id}/confirm-entry`,
+    { method: "POST" }
+  );
+}
+
+export async function declineMonitoringEntry(
+  id: string
+): Promise<MonitoringSession> {
+  return request<MonitoringSession>(`/monitoring/sessions/${id}/decline`, {
+    method: "POST",
+  });
+}
+
+export async function stopMonitoringSession(
+  id: string
+): Promise<MonitoringSession> {
+  return request<MonitoringSession>(`/monitoring/sessions/${id}/stop`, {
+    method: "POST",
+  });
+}
+
+export async function resetMonitoringSession(
+  id: string
+): Promise<MonitoringSession> {
+  return request<MonitoringSession>(`/monitoring/sessions/${id}/reset`, {
+    method: "POST",
+  });
+}

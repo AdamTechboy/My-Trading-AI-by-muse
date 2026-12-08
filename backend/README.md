@@ -6,7 +6,11 @@ vision model reads the chart against the active plan and the risk
 engine validates every number before a verdict is returned. Phase 3:
 executable trade plans — an approved setup packaged with levels,
 engine numbers and management rules, with a lifecycle the Phase 4
-monitoring loop will act on.
+monitoring loop acts on. Phase 4: the live monitoring loop — a
+session watches one instrument against a plan through
+WATCHING → WAITING → CONFIRMATION → IN_TRADE → MANAGING → EXITED,
+instructing the trader at each step, with prices from a simulated
+feed (labelled) or a licensed market-data feed.
 
 ## Run
 
@@ -46,6 +50,14 @@ python3 -m pytest . -v
 | `GET /trade-plans/{id}` | One trade plan |
 | `POST /trade-plans/{id}/status` | Move a plan through its lifecycle |
 | `DELETE /trade-plans/{id}` | Delete a trade plan (204) |
+| `POST /monitoring/sessions` | Start a monitoring session (201) |
+| `GET /monitoring/sessions` | Most recent sessions, newest first |
+| `GET /monitoring/sessions/{id}` | One session, with its instruction log |
+| `POST /monitoring/sessions/{id}/tick` | Feed one observation, advance the loop |
+| `POST /monitoring/sessions/{id}/confirm-entry` | Confirm the instructed entry |
+| `POST /monitoring/sessions/{id}/decline` | Decline the instructed entry |
+| `POST /monitoring/sessions/{id}/stop` | Stop the session (idempotent) |
+| `POST /monitoring/sessions/{id}/reset` | Reset to WATCHING, setup forgotten |
 
 ### Strategy enforcement
 
@@ -171,6 +183,104 @@ directly). `POST /trade-plans/{id}/status` with
 - Every transition is recorded in `status_history` with a timestamp;
   closing also sets `closed_at`.
 
+### Monitoring loop (`POST /monitoring/sessions`, `/tick`, ...)
+
+A session watches one instrument and timeframe against one trading
+plan, continuously, through the states in
+`docs/MONITORING_LOOP.md`:
+
+`WATCHING -> WAITING -> CONFIRMATION -> IN_TRADE -> MANAGING -> EXITED`
+(then back to WATCHING for the next setup).
+
+Start a session with `POST /monitoring/sessions`:
+
+| Field | Default | What it is |
+| --- | --- | --- |
+| `strategy_id` | active plan | Plan to enforce |
+| `trade_plan_id` | — | Optional linked trade plan — its levels and management rules are what the loop manages; confirming entry activates it, exiting closes it with the outcome in R |
+| `instrument` | trade plan's, else `EUR/USD` | Instrument to watch |
+| `timeframe` | trade plan's, else `15M` | Timeframe to watch |
+| `feed_mode` | `simulated` | `simulated` (deterministic, labelled) or `live` (requires `FEED_API_KEY`; without it, creation is a 503) |
+| `trades_today` | `0` | Trades already taken today, outside this session — the daily limit counts the trader's day |
+| `simulation_prices` | — | Optional scripted price path for the simulated feed, one price per tick |
+| `simulation_seed` / `simulation_start_price` | `42` / `1.0850` | Seeded random walk when no script is given |
+
+Feed one observation with `POST /monitoring/sessions/{id}/tick`:
+
+| Field | What it is |
+| --- | --- |
+| `price` | Tick price. Blank → taken from the session's feed (simulated feed steps forward one tick; live feed asks the provider) |
+| `conditions` | Per-rule observations `[{rule, passed, evidence}]` — the loop re-evaluates from scratch on every tick that carries them |
+| `direction` | `BUY` / `SELL` / `NONE` — the direction this observation supports |
+| `entry`, `stop_loss`, `take_profit` | Proposed levels (needed for CONFIRMATION) |
+| `htf_bias` | `bullish` / `bearish` / `neutral` / `conflicting` |
+| `excluded_present` | Excluded conditions observed present — a fatal veto |
+| `vision_conflicts_feed` | Vision observation contradicts the feed — a hold veto |
+| `instrument_identifiable` | `false` → fatal veto: cannot identify instrument/timeframe |
+| `invalidation` | Level that kills the forming setup (defaults to the stop loss) |
+| `screenshot_analysis_id` | Pull conditions, direction and levels from a Phase 2 analysis instead of the inline fields (instrument/timeframe must match the session, else 422) |
+
+**WAITING is the most important state.** While WAITING the session
+names `missing_conditions` (what is missing), `watch_for` (what
+would move it to CONFIRMATION) and `kill_conditions` (what would
+kill the setup). It never upgrades a partial setup because time
+passed or the move "looks good".
+
+**Vetoes.** A veto always carries a reason. Fatal vetoes (excluded
+condition present, instrument unidentifiable, invalidation hit)
+abandon the setup — back to WATCHING. Hold vetoes (a condition
+unmet, HTF bias conflicting, vision contradicting the feed, the
+engine rejecting the levels — RR below the plan minimum, risk above
+the cap, stop loss not beyond invalidation) keep the loop in
+WAITING with the reasons named. The daily trade limit blocks new
+setups (WATCHING / WAITING / CONFIRMATION → WATCHING) but never
+abandons an open trade.
+
+**Management.** Once the trade is entered, each tick checks the
+plan's rules in order: stop loss hit → EXITED; close beyond
+invalidation → EXITED; second target → EXITED; first target →
+take the partial and move the stop loss to breakeven; +1R reached →
+move the stop loss to breakeven; otherwise hold. The stop loss is
+never moved further from entry. On EXITED the outcome in R is
+computed from the exit price against the risk distance (a stop-loss
+exit is exactly −1.0R), the linked trade plan closes with it, and
+the next tick returns the loop to WATCHING.
+
+**Actions.** `confirm-entry` (CONFIRMATION → IN_TRADE, activates
+the linked trade plan, counts one trade toward the daily limit),
+`decline` (CONFIRMATION → WATCHING, no chasing), `stop` (any state
+→ IDLE, idempotent; an open trade plan is left as-is for manual
+management), `reset` (any state → WATCHING, setup forgotten).
+Confirming or declining from any other state is a 409. Every tick
+and action appends to the session's `instruction_log`, and every
+instruction names the rule that triggered it.
+
+### Price feed (`feed.py`)
+
+The feed is the source of truth for prices. Two implementations
+behind one interface (`latest_price`, `recent_candles`):
+
+- **SimulatedFeed** — deterministic. Either a scripted price path
+  (`simulation_prices`, one price per tick) or a seeded random walk
+  (`simulation_seed`, `simulation_start_price`). Every quote it
+  returns carries `simulated: true` and the label
+  `SIMULATED — not live market data`. It is for demos and tests —
+  never present its prices as live market data.
+- **RestFeedAdapter** — a generic REST skeleton for the real
+  authorised broker / licensed market-data feed, configured only by
+  environment variables (`FEED_PROVIDER`, `FEED_API_KEY`,
+  `FEED_BASE_URL`). It expects `GET {base}/price?instrument=...`
+  → `{"price": ...}` and `GET {base}/candles` →
+  `{"candles": [...]}`. Every provider differs — adapt the adapter
+  to the chosen provider's shapes before trading on it. Without
+  `FEED_API_KEY`, live sessions refuse with HTTP 503; a live tick
+  with no configured feed is a 503, never a silent fall-back to
+  simulation.
+
+Live screen-sharing (WebRTC frame sampling) and broker execution
+are later phases (4–5 and 7) — this loop works from ticks, not from
+a live screen share, and it never executes a trade.
+
 ### CORS
 
 The frontend runs on `http://localhost:3000` in dev and calls this
@@ -217,19 +327,22 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 
 | File | What it is |
 | --- | --- |
-| `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes, trade plan routes |
-| `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan models |
-| `store.py` | JSON-file store for plans (seed + runtime), analysis log, trade plan store |
+| `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes |
+| `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan and monitoring session models |
+| `store.py` | JSON-file store for plans (seed + runtime), analysis log, trade plan store, monitoring session store |
 | `risk_engine.py` | The deterministic risk engine — the only place risk numbers are computed |
 | `analysis.py` | Vision prompt builder, strict reading parser, rule evaluation |
 | `vision.py` | Vision provider abstraction + OpenAI-compatible implementation |
 | `vision_mock.py` | Mock vision provider for tests and offline demos |
 | `trade_plans.py` | Trade plan management rules + status lifecycle |
+| `monitoring.py` | Monitoring loop state machine — states, transitions, vetoes, management |
+| `feed.py` | Price-feed interface + deterministic simulated feed + REST adapter skeleton |
 | `strategy_schema.json` | JSON Schema contract for a trading plan |
 | `test_risk_engine.py` | Engine tests, including the verified worked example |
 | `test_strategies.py` | API tests via FastAPI TestClient |
 | `test_analysis.py` | Analysis endpoint tests (mock provider, no API key needed) |
 | `test_trade_plans.py` | Trade plan endpoint + lifecycle tests (mock provider) |
+| `test_monitoring.py` | Monitoring loop tests — states, vetoes, management, feed honesty |
 | `data/strategies.json` | Seed: the default plan |
 | `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx, python-multipart |
 | `Dockerfile` | python:3.12-slim, uvicorn on port 8000 |
@@ -243,9 +356,13 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `TRADING_AI_STRATEGY_FILE` | `backend/data/runtime/strategies.json` | Runtime file path |
 | `TRADING_AI_ANALYSIS_FILE` | `backend/data/runtime/analyses.json` | Analysis log path |
 | `TRADING_AI_TRADE_PLAN_FILE` | `backend/data/runtime/trade_plans.json` | Trade plan store path |
+| `TRADING_AI_MONITORING_FILE` | `backend/data/runtime/monitoring_sessions.json` | Monitoring session store path |
 | `OPENAI_API_KEY` | — (required for analysis) | Vision provider API key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Vision provider endpoint |
 | `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+| `FEED_PROVIDER` | — | Label for the chosen price feed |
+| `FEED_API_KEY` | — (required for live monitoring) | Price feed API key |
+| `FEED_BASE_URL` | — | Price feed REST base URL |
 | `CORS_ORIGINS` | `http://localhost:3000` | Allowed browser origins |
 
 All values in `.env.example` are placeholders. This repository

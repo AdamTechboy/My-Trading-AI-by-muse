@@ -76,7 +76,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | 1 | Trading strategy configuration | ✅ Built — strategy API + JSON store + frontend Strategy and Risk calc tabs |
 | 2 | Chart screenshot analysis | ✅ Built — vision read against the active plan, engine-validated verdict, frontend Analyse tab |
 | 3 | Automated entry, SL, TP and RR calculations | ✅ Built — approved setups become executable trade plans with management rules and a lifecycle; engine wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
-| 4 | Live screen-sharing and continuous analysis | Not started |
+| 4 | Live screen-sharing and continuous analysis | ✅ Built — monitoring loop state machine + price feed (simulated, labelled, or live via FEED_API_KEY) + frontend Monitoring tab. Live screen-sharing/WebRTC frame sampling and broker execution are later work, not faked here |
 | 5 | Voice interaction and notifications | Not started |
 | 6 | Backtesting and performance tracking | Not started |
 | 7 | Optional broker integration | Not started |
@@ -186,6 +186,56 @@ Live monitoring (Phase 4) will act on these plans: watching for the
 breakeven trigger, the partial target and the invalidation level as
 the market moves.
 
+## Phase 4: how the monitoring loop works
+
+A session watches one instrument and timeframe against one trading
+plan, continuously, through the states in
+[docs/MONITORING_LOOP.md](docs/MONITORING_LOOP.md):
+
+`WATCHING -> WAITING -> CONFIRMATION -> IN_TRADE -> MANAGING -> EXITED`
+(then back to WATCHING for the next setup).
+
+1. Start a session on the Monitoring tab (or `POST
+   /monitoring/sessions`): pick a plan, optionally link a trade
+   plan, pick the instrument and timeframe, and pick the feed —
+   **simulated** (deterministic, labelled `SIMULATED — not live
+   market data`) or **live** (requires `FEED_API_KEY` on the
+   backend; without it the session refuses with HTTP 503).
+2. Feed the loop one tick at a time (`POST
+   /monitoring/sessions/{id}/tick`): a price (blank = taken from the
+   feed — the simulated feed steps its script or seeded walk
+   forward), the per-rule conditions you can see on the chart, the
+   direction, proposed levels, HTF bias, invalidation — or pull the
+   whole observation from a Phase 2 screenshot analysis. The loop
+   re-evaluates from scratch on every tick.
+3. **WAITING is where the loop earns its keep.** While WAITING it
+   says what is missing, what it is watching for, and what would
+   kill the setup — and it never upgrades a partial setup because
+   time passed or the move "looks good".
+4. When every entry condition is true and the risk engine approves
+   the levels, the loop issues the BUY/SELL instruction
+   (CONFIRMATION). The trader confirms (→ IN_TRADE, the linked
+   trade plan activates, one trade counted toward the daily limit)
+   or declines (→ WATCHING, no chasing).
+5. While the trade is open, each tick checks the plan's rules in
+   order: stop loss hit, close beyond invalidation, second target,
+   first target (take the partial, move the stop loss to breakeven),
+   +1R reached (move the stop loss to breakeven), otherwise hold.
+   The stop loss is never moved further from entry. On exit the
+   outcome in R is computed from the exit price, the linked trade
+   plan closes with it, and the next tick returns the loop to
+   WATCHING.
+6. Every instruction is written to the session's append-only log,
+   naming the rule that triggered it. A veto always carries a
+   reason. The daily trade limit blocks new setups but never
+   abandons an open trade.
+
+**What Phase 4 is not:** live screen-sharing over WebRTC (the
+frames the loop would sample in live mode) and broker execution are
+later work. The loop works from ticks, and it never executes a
+trade. Simulated prices are labelled simulation everywhere — they
+are never presented as live market data.
+
 ## The monitoring loop
 
 The assistant runs a continuous loop, not a one-shot analysis. States:
@@ -229,18 +279,21 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes
-│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan models
-│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store
+│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes
+│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models
+│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store
 │   ├── risk_engine.py
 │   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
 │   ├── vision.py       # vision provider abstraction (OpenAI-compatible)
 │   ├── vision_mock.py  # mock provider for tests / offline demos
 │   ├── trade_plans.py  # trade plan management rules + status lifecycle
+│   ├── monitoring.py   # monitoring loop state machine — states, transitions, vetoes, management
+│   ├── feed.py         # price-feed interface + deterministic simulated feed + REST adapter skeleton
 │   ├── test_risk_engine.py
 │   ├── test_strategies.py
 │   ├── test_analysis.py
 │   ├── test_trade_plans.py
+│   ├── test_monitoring.py
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -248,12 +301,13 @@ trading-ai/
 │   ├── Dockerfile
 │   └── .env.example
 ├── frontend/           # Next.js + TypeScript
-│   ├── app/page.tsx    # six-tab shell
+│   ├── app/page.tsx    # seven-tab shell
 │   ├── components/
 │   │   ├── AnalyseTab.tsx
 │   │   ├── StrategyTab.tsx
 │   │   ├── RiskCalcTab.tsx
-│   │   └── TradePlansTab.tsx
+│   │   ├── TradePlansTab.tsx
+│   │   └── MonitoringTab.tsx
 │   └── lib/api.ts      # typed API client (no risk maths here)
 ├── supabase/
 │   └── schema.sql
@@ -289,13 +343,16 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:3000. The Analyse, Strategy, Risk calc
-and Trade plans tabs call the backend at `NEXT_PUBLIC_API_URL`
-(default `http://localhost:8000`); if the backend is not running
-they show a clear on-screen message instead of crashing. Set the URL
-in `frontend/.env.local` for any other environment. The Analyse tab
-needs the backend's vision provider configured (see above) — without
-`OPENAI_API_KEY` it says so plainly instead of showing a verdict.
+Then open http://localhost:3000. The Analyse, Strategy, Risk calc,
+Trade plans and Monitoring tabs call the backend at
+`NEXT_PUBLIC_API_URL` (default `http://localhost:8000`); if the
+backend is not running they show a clear on-screen message instead
+of crashing. Set the URL in `frontend/.env.local` for any other
+environment. The Analyse tab needs the backend's vision provider
+configured (see above) — without `OPENAI_API_KEY` it says so plainly
+instead of showing a verdict. The Monitoring tab works with the
+simulated feed out of the box; live mode needs `FEED_API_KEY` on the
+backend (see backend/.env.example).
 
 ### Database
 

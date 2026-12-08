@@ -190,6 +190,188 @@ class TradePlan(BaseModel):
     notes: str = ""
 
 
+# ----------------------------------------------------------------------
+# Monitoring sessions (Phase 4)
+#
+# A monitoring session watches one instrument and timeframe against
+# one trading plan, continuously, through the states in
+# ``docs/MONITORING_LOOP.md``:
+# IDLE -> WATCHING -> WAITING -> CONFIRMATION -> IN_TRADE -> MANAGING
+# -> EXITED. The session document holds everything the loop needs:
+# the state, the per-rule condition statuses, what is missing while
+# WAITING, the engine-validated levels once confirmed, the open
+# trade's management triggers, and the append-only instruction log.
+# No risk number is computed here — all arithmetic lives in
+# ``risk_engine.py``.
+# ----------------------------------------------------------------------
+
+
+class MonitoringState(str, Enum):
+    IDLE = "IDLE"
+    WATCHING = "WATCHING"
+    WAITING = "WAITING"
+    CONFIRMATION = "CONFIRMATION"
+    IN_TRADE = "IN_TRADE"
+    MANAGING = "MANAGING"
+    EXITED = "EXITED"
+
+
+class MonitoringFeedMode(str, Enum):
+    SIMULATED = "simulated"
+    LIVE = "live"
+
+
+class MonitoringConditionStatus(BaseModel):
+    """One entry condition as last observed on a tick."""
+
+    rule: str
+    passed: bool
+    evidence: str = ""
+
+
+class MonitoringInstructionEntry(BaseModel):
+    """One line of the append-only instruction log.
+
+    Every instruction names the rule that triggered it — an
+    instruction without a rule is a bug, not a feature.
+    """
+
+    at: str
+    state: MonitoringState
+    instruction: str
+    rule: str
+    reasons: list[str] = Field(default_factory=list)
+
+
+class MonitoringSessionCreate(BaseModel):
+    """Start a monitoring session.
+
+    ``strategy_id`` defaults to the active plan. ``trade_plan_id``
+    links an existing trade plan — its levels and management rules
+    are what the loop manages once the trade is entered. ``feed_mode``
+    is ``simulated`` (deterministic, labelled — for demos and tests)
+    or ``live`` (requires FEED_API_KEY on the backend; without it
+    session creation is a 503). ``trades_today`` is how many trades
+    the trader has already taken today, outside this session — the
+    daily limit counts the trader's day, not one session.
+    """
+
+    strategy_id: str | None = None
+    trade_plan_id: str | None = None
+    instrument: str | None = Field(
+        default=None,
+        description=(
+            "Instrument to watch. Defaults to the linked trade plan's "
+            "instrument, otherwise EUR/USD."
+        ),
+    )
+    timeframe: str | None = Field(
+        default=None,
+        description=(
+            "Timeframe to watch. Defaults to the linked trade plan's "
+            "timeframe, otherwise 15M."
+        ),
+    )
+    feed_mode: MonitoringFeedMode = MonitoringFeedMode.SIMULATED
+    account_balance: float = Field(default=10000.0, gt=0)
+    risk_percent: float = Field(default=1.0, gt=0, le=100)
+    pip_size: float = Field(default=0.0001, gt=0)
+    pip_value_per_lot: float = Field(default=10.0, gt=0)
+    trades_today: int = Field(default=0, ge=0)
+    simulation_prices: list[float] | None = Field(
+        default=None,
+        description=(
+            "Optional scripted price path for the simulated feed — "
+            "one price per tick. When given, ticks step through it."
+        ),
+    )
+    simulation_seed: int = Field(default=42)
+    simulation_start_price: float = Field(default=1.0850)
+
+
+class MonitoringTickCondition(BaseModel):
+    """One entry condition as observed on this tick."""
+
+    rule: str
+    passed: bool
+    evidence: str = ""
+
+
+class MonitoringTickRequest(BaseModel):
+    """One observation fed to the loop.
+
+    ``price`` comes from the feed when omitted: the simulated feed
+    steps its script (or seeded walk) forward one tick, the live
+    feed asks the configured provider. ``conditions`` are the
+    per-rule observations for this tick (from vision, or entered by
+    the trader); ``direction`` is the setup direction the
+    observation supports. ``screenshot_analysis_id`` pulls
+    conditions, direction and levels from a Phase 2 analysis instead
+    of the inline fields. ``invalidation`` is the level that kills
+    the forming setup; it defaults to the stop loss.
+    """
+
+    price: float | None = None
+    conditions: list[MonitoringTickCondition] | None = None
+    direction: str | None = Field(default=None, pattern="^(BUY|SELL|NONE)$")
+    entry: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    htf_bias: str | None = Field(
+        default=None,
+        pattern="^(bullish|bearish|neutral|conflicting)$",
+    )
+    excluded_present: list[str] = Field(default_factory=list)
+    vision_conflicts_feed: bool = False
+    instrument_identifiable: bool = True
+    invalidation: float | None = None
+    screenshot_analysis_id: str | None = None
+
+
+class MonitoringSession(BaseModel):
+    """A stored monitoring session document."""
+
+    id: str
+    created_at: str
+    updated_at: str
+    strategy_id: str
+    strategy_name: str
+    trade_plan_id: str | None = None
+    instrument: str
+    timeframe: str
+    feed_mode: MonitoringFeedMode
+    feed_label: str
+    state: MonitoringState = MonitoringState.WATCHING
+    stopped: bool = False
+    direction: str | None = None
+    conditions: list[MonitoringConditionStatus] = Field(default_factory=list)
+    missing_conditions: list[str] = Field(default_factory=list)
+    watch_for: str = ""
+    kill_conditions: list[str] = Field(default_factory=list)
+    levels: dict | None = None
+    risk: dict | None = None
+    trade: dict | None = None
+    vetoes: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    trades_today: int = 0
+    last_price: float | None = None
+    price_simulated: bool = True
+    outcome_r: float | None = None
+    exit_reason: str | None = None
+    account_balance: float = 10000.0
+    risk_percent: float = 1.0
+    pip_size: float = 0.0001
+    pip_value_per_lot: float = 10.0
+    simulation_prices: list[float] | None = None
+    simulation_seed: int = 42
+    simulation_start_price: float = 1.0850
+    feed_cursor: int = 0
+    invalidation: float | None = None
+    instruction_log: list[MonitoringInstructionEntry] = Field(
+        default_factory=list
+    )
+
+
 class TradingPlanCreate(BaseModel):
     """A trading plan as submitted by the trader (no id yet)."""
 

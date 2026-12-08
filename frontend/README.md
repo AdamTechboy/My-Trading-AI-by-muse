@@ -2,7 +2,8 @@
 
 Next.js + TypeScript app. Phase 1 built the Strategy and Risk calc
 tabs; Phase 2 built the Analyse tab; Phase 3 built the Trade plans
-tab. Journal and Performance are placeholders until Phase 6.
+tab; Phase 4 built the Monitoring tab. Journal and Performance are
+placeholders until Phase 6.
 
 ## Run
 
@@ -39,8 +40,8 @@ in this frontend — API keys stay on the server.
 
 ## What is here
 
-- `app/page.tsx` — six-tab shell: Analyse, Strategy, Risk calc,
-  Trade plans, Journal, Performance. The active tab state lives
+- `app/page.tsx` — seven-tab shell: Analyse, Strategy, Risk calc,
+  Trade plans, Monitoring, Journal, Performance. The active tab state lives
   here. Creating a trade plan from an approved analysis switches to
   the Trade plans tab with the new plan open.
 - `components/AnalyseTab.tsx` — chart screenshot upload (file input
@@ -58,6 +59,18 @@ in this frontend — API keys stay on the server.
   actions (activate, mark managed, close with an outcome in R),
   delete, and a manual create form. All numbers come from the
   backend; the frontend computes none.
+- `components/MonitoringTab.tsx` — the live monitoring loop: start a
+  session (plan, optional linked trade plan, instrument, timeframe,
+  simulated or live feed), the current state badge and instruction
+  (with the rule that triggered it), the WAITING panel (what is
+  missing, what it is watching for, what would kill the setup),
+  levels and engine numbers once confirmed, a tick form (price from
+  the feed when blank, per-rule checkboxes, direction, levels, HTF
+  bias, invalidation, or pull the observation from a screenshot
+  analysis), confirm / decline / reset / stop actions, and the
+  append-only instruction log. Simulated prices are labelled as
+  simulation, plainly. All numbers come from the backend; the
+  frontend computes none.
 - `components/StrategyTab.tsx` — create, edit, delete and activate
   trading plans. Form defaults are the brief's example plan (scalping,
   Forex, 15M/5M, market structure + liquidity + order blocks).
@@ -74,4 +87,5 @@ in this frontend — API keys stay on the server.
 
 - The Journal and Performance tabs (Phase 6).
 - Supabase auth and data fetching.
-- WebRTC screen share and voice (Phases 4–5).
+- WebRTC screen share and voice (Phases 4–5). The Monitoring tab
+  works from ticks, not from a live screen share.

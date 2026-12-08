@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import AnalyseTab from "../components/AnalyseTab";
+import MonitoringTab from "../components/MonitoringTab";
 import RiskCalcTab from "../components/RiskCalcTab";
 import StrategyTab from "../components/StrategyTab";
 import TradePlansTab from "../components/TradePlansTab";
@@ -18,6 +19,7 @@ const TABS = [
   "Strategy",
   "Risk calc",
   "Trade plans",
+  "Monitoring",
   "Journal",
   "Performance",
 ] as const;
@@ -94,17 +96,19 @@ export default function Home() {
           onFocusConsumed={() => setFocusPlanId(null)}
         />
       )}
+      {activeTab === "Monitoring" && <MonitoringTab />}
       {activeTab !== "Analyse" &&
         activeTab !== "Strategy" &&
         activeTab !== "Risk calc" &&
-        activeTab !== "Trade plans" && (
+        activeTab !== "Trade plans" &&
+        activeTab !== "Monitoring" && (
           <div>
             <h2>{activeTab}</h2>
             <p>{PLACEHOLDERS[activeTab]}</p>
             <p style={{ fontSize: 13, color: "#555" }}>
-              This tab is a placeholder for now. Phases 1–3 built Analyse,
-              Strategy, Risk calc and Trade plans; the other tabs arrive
-              with their phases.
+              This tab is a placeholder for now. Phases 1–4 built Analyse,
+              Strategy, Risk calc, Trade plans and Monitoring; the other
+              tabs arrive with their phases.
             </p>
           </div>
         )}

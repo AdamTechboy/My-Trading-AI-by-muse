@@ -224,6 +224,99 @@ class TradePlanStore:
         return True
 
 
+# ----------------------------------------------------------------------
+# Monitoring sessions (Phase 4)
+# ----------------------------------------------------------------------
+
+DEFAULT_MONITORING_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_MONITORING_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "monitoring_sessions.json",
+    )
+)
+
+
+class MonitoringSessionStore:
+    """Stored monitoring sessions (Phase 4, local dev).
+
+    One file: ``backend/data/runtime/monitoring_sessions.json``
+    (gitignored). Each record is a MonitoringSession document: state,
+    per-rule condition statuses, what is missing while WAITING, the
+    engine-validated levels once confirmed, the open trade's
+    management triggers, and the append-only instruction log.
+
+    When the database is connected, this is replaced by a Supabase
+    table behind the same method names.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_MONITORING_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._sessions: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+            for raw in data["sessions"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._sessions[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"sessions": list(self._sessions.values())}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="monitoring-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def create(self, session: dict) -> dict:
+        """Store a new monitoring session document."""
+        self._sessions[session["id"]] = session
+        self._save()
+        return session
+
+    def get(self, session_id: str) -> dict | None:
+        return self._sessions.get(session_id)
+
+    def list(self, limit: int = 50) -> list[dict]:
+        """Most recent sessions first."""
+        ordered = sorted(
+            self._sessions.values(),
+            key=lambda s: s.get("created_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
+
+    def update(self, session: dict) -> dict:
+        """Persist an updated session document (state, log, ...)."""
+        self._sessions[session["id"]] = session
+        self._save()
+        return session
+
+    def delete(self, session_id: str) -> bool:
+        if session_id not in self._sessions:
+            return False
+        del self._sessions[session_id]
+        self._save()
+        return True
+
+
 class StrategyStore:
     """Load/save trading plans as one JSON document.
 
