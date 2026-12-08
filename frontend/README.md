@@ -1,8 +1,8 @@
 # Trading AI — frontend
 
 Next.js + TypeScript app. Phase 1 built the Strategy and Risk calc
-tabs; Analyse, Journal and Performance are placeholders until their
-phases.
+tabs; Phase 2 built the Analyse tab. Journal and Performance are
+placeholders until Phase 6.
 
 ## Run
 
@@ -13,8 +13,9 @@ npm run dev
 
 Then open http://localhost:3000.
 
-The backend must be running for the Strategy and Risk calc tabs to
-work — they call the FastAPI backend for everything. Start it with:
+The backend must be running for the Analyse, Strategy and Risk calc
+tabs to work — they call the FastAPI backend for everything. Start it
+with:
 
 ```bash
 cd ../backend
@@ -40,6 +41,13 @@ in this frontend — API keys stay on the server.
 
 - `app/page.tsx` — five-tab shell: Analyse, Strategy, Risk calc,
   Journal, Performance. The active tab state lives here.
+- `components/AnalyseTab.tsx` — chart screenshot upload (file input
+  and drag-and-drop, in-browser preview), analysis against the active
+  plan via `POST /analysis/screenshot`, and a results panel with the
+  verdict, per-rule checklist, levels, engine numbers and vetoes. If
+  the backend has no vision provider configured (HTTP 503) it says so
+  plainly instead of showing a fake verdict. Recent analyses are
+  listed from `GET /analyses`.
 - `components/StrategyTab.tsx` — create, edit, delete and activate
   trading plans. Form defaults are the brief's example plan (scalping,
   Forex, 15M/5M, market structure + liquidity + order blocks).
@@ -54,7 +62,6 @@ in this frontend — API keys stay on the server.
 
 ## What is not here yet
 
-- The real Analyse tab (Phase 2), Journal and Performance tabs
-  (Phase 6).
+- The Journal and Performance tabs (Phase 6).
 - Supabase auth and data fetching.
 - WebRTC screen share and voice (Phases 4–5).

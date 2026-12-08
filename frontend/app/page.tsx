@@ -1,12 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import AnalyseTab from "../components/AnalyseTab";
 import RiskCalcTab from "../components/RiskCalcTab";
 import StrategyTab from "../components/StrategyTab";
 
 const PLACEHOLDERS: Record<string, string> = {
-  Analyse:
-    "Drop in a TradingView or MT5 chart screenshot (Phase 2) or share your live screen (Phase 4). The AI reads it against your saved plan and returns BUY, SELL, or NO TRADE — with the per-rule checklist.",
   Journal:
     "Every analysed setup and its outcome, logged in R. Voice sessions can be attached to entries. (Phase 6)",
   Performance:
@@ -17,7 +16,7 @@ const TABS = ["Analyse", "Strategy", "Risk calc", "Journal", "Performance"] as c
 type Tab = (typeof TABS)[number];
 
 export default function Home() {
-  const [activeTab, setActiveTab] = useState<Tab>("Strategy");
+  const [activeTab, setActiveTab] = useState<Tab>("Analyse");
 
   return (
     <main
@@ -70,18 +69,22 @@ export default function Home() {
         ))}
       </nav>
 
+      {activeTab === "Analyse" && <AnalyseTab />}
       {activeTab === "Strategy" && <StrategyTab />}
       {activeTab === "Risk calc" && <RiskCalcTab />}
-      {activeTab !== "Strategy" && activeTab !== "Risk calc" && (
-        <div>
-          <h2>{activeTab}</h2>
-          <p>{PLACEHOLDERS[activeTab]}</p>
-          <p style={{ fontSize: 13, color: "#555" }}>
-            This tab is a placeholder for now. Phase 1 built Strategy and
-            Risk calc; the other tabs arrive with their phases.
-          </p>
-        </div>
-      )}
+      {activeTab !== "Analyse" &&
+        activeTab !== "Strategy" &&
+        activeTab !== "Risk calc" && (
+          <div>
+            <h2>{activeTab}</h2>
+            <p>{PLACEHOLDERS[activeTab]}</p>
+            <p style={{ fontSize: 13, color: "#555" }}>
+              This tab is a placeholder for now. Phases 1–2 built Analyse,
+              Strategy and Risk calc; the other tabs arrive with their
+              phases.
+            </p>
+          </div>
+        )}
     </main>
   );
 }

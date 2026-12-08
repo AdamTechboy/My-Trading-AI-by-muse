@@ -1,0 +1,427 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  analyseScreenshot,
+  getActiveStrategy,
+  listAnalyses,
+  type AnalysisRecord,
+  type AnalysisResult,
+  type TradingPlan,
+} from "../lib/api";
+
+const inputStyle: React.CSSProperties = {
+  width: "100%",
+  padding: "8px",
+  boxSizing: "border-box",
+  fontSize: 15,
+};
+
+const labelStyle: React.CSSProperties = {
+  display: "block",
+  marginBottom: 12,
+  fontSize: 14,
+};
+
+const buttonStyle: React.CSSProperties = {
+  padding: "8px 14px",
+  fontSize: 14,
+  cursor: "pointer",
+};
+
+const ACCEPTED_TYPES = ["image/png", "image/jpeg"];
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+const VERDICT_STYLE: Record<string, React.CSSProperties> = {
+  BUY: { border: "2px solid #188038", background: "#e6f4ea" },
+  SELL: { border: "2px solid #d93025", background: "#fce8e6" },
+  "NO TRADE": { border: "2px solid #f9ab00", background: "#fef7e0" },
+};
+
+export default function AnalyseTab() {
+  const [activePlan, setActivePlan] = useState<TradingPlan | null>(null);
+  const [planLoaded, setPlanLoaded] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [balance, setBalance] = useState("10000");
+  const [riskPercent, setRiskPercent] = useState("1");
+  const [analysing, setAnalysing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [recent, setRecent] = useState<AnalysisRecord[]>([]);
+  const [recentError, setRecentError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    getActiveStrategy()
+      .then((plan) => setActivePlan(plan))
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Could not load the active plan.")
+      )
+      .finally(() => setPlanLoaded(true));
+    listAnalyses()
+      .then(setRecent)
+      .catch((err) =>
+        setRecentError(
+          err instanceof Error ? err.message : "Could not load recent analyses."
+        )
+      );
+  }, []);
+
+  useEffect(() => {
+    // Revoke the object URL when the file changes or the tab unmounts.
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  function pickFile(candidate: File | null | undefined) {
+    setError(null);
+    setErrorStatus(null);
+    setResult(null);
+    if (!candidate) return;
+    if (!ACCEPTED_TYPES.includes(candidate.type)) {
+      setError(
+        `Only PNG or JPEG chart screenshots are accepted (got ${candidate.type || "unknown type"}).`
+      );
+      return;
+    }
+    if (candidate.size > MAX_FILE_BYTES) {
+      setError(
+        `Chart screenshot is too large (${candidate.size} bytes). Maximum is 10 MB.`
+      );
+      return;
+    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setFile(candidate);
+    setPreviewUrl(URL.createObjectURL(candidate));
+  }
+
+  async function handleAnalyse() {
+    if (!file) return;
+    setAnalysing(true);
+    setError(null);
+    setErrorStatus(null);
+    setResult(null);
+    try {
+      const analysis = await analyseScreenshot(file, {
+        strategy_id: activePlan ? activePlan.id : null,
+        account_balance: Number(balance),
+        risk_percent: Number(riskPercent),
+      });
+      setResult(analysis);
+      listAnalyses()
+        .then(setRecent)
+        .catch(() => {
+          // Recent list is a nicety; the verdict is already shown.
+        });
+    } catch (err) {
+      if (err instanceof ApiError) setErrorStatus(err.status ?? null);
+      setError(err instanceof Error ? err.message : "Analysis failed.");
+    } finally {
+      setAnalysing(false);
+    }
+  }
+
+  return (
+    <div>
+      <p>
+        Upload a TradingView or MT5 chart screenshot. The AI reads it
+        against your active plan and returns BUY, SELL, or NO TRADE —
+        with the per-rule checklist. Every risk number comes from the
+        backend risk engine; the frontend does no risk maths of its own.
+      </p>
+
+      {planLoaded && activePlan && (
+        <p
+          style={{
+            background: "#e8f0fe",
+            border: "1px solid #1a73e8",
+            padding: 12,
+            borderRadius: 6,
+          }}
+        >
+          <strong>Using active plan: {activePlan.name}</strong> —{" "}
+          {activePlan.strategy}, minimum risk-to-reward 1:
+          {activePlan.minimum_rr}, maximum account risk{" "}
+          {activePlan.max_account_risk_percent}%. Change the plan on the
+          Strategy tab.
+        </p>
+      )}
+      {planLoaded && !activePlan && (
+        <p
+          style={{
+            background: "#fef7e0",
+            border: "1px solid #f9ab00",
+            padding: 12,
+            borderRadius: 6,
+          }}
+        >
+          No active plan. Activate a plan on the Strategy tab first — the
+          analysis checks the chart against your rules, and without a
+          plan there is nothing to check against.
+        </p>
+      )}
+
+      {error && (
+        <div
+          style={{
+            background: "#fde8e8",
+            border: "1px solid #e57373",
+            padding: 12,
+            borderRadius: 6,
+            marginBottom: 12,
+          }}
+        >
+          <strong>
+            {errorStatus === 503
+              ? "Vision provider not configured:"
+              : "Analysis failed:"}
+          </strong>{" "}
+          {error}
+          {errorStatus === 503 && (
+            <p style={{ margin: "8px 0 0" }}>
+              No analysis can run until the backend has a vision API key.
+              Set <code>OPENAI_API_KEY</code> in the backend&apos;s{" "}
+              <code>.env</code> and restart it. Nothing was fabricated —
+              the backend refuses to guess a verdict without a provider.
+            </p>
+          )}
+        </div>
+      )}
+
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          pickFile(e.dataTransfer.files?.[0]);
+        }}
+        onClick={() => fileInputRef.current?.click()}
+        style={{
+          border: dragOver ? "2px dashed #1a73e8" : "2px dashed #999",
+          borderRadius: 8,
+          padding: 24,
+          textAlign: "center",
+          cursor: "pointer",
+          background: dragOver ? "#e8f0fe" : "#fafafa",
+          marginBottom: 12,
+        }}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg"
+          style={{ display: "none" }}
+          onChange={(e) => pickFile(e.target.files?.[0])}
+        />
+        {previewUrl ? (
+          <img
+            src={previewUrl}
+            alt="Uploaded chart preview"
+            style={{ maxWidth: "100%", maxHeight: 320, borderRadius: 4 }}
+          />
+        ) : (
+          <p style={{ margin: 0 }}>
+            Drag a chart screenshot here, or click to choose a file.
+            <br />
+            <span style={{ fontSize: 13, color: "#555" }}>
+              PNG or JPEG, max 10 MB. The image is sent to the backend for
+              one analysis and is never stored.
+            </span>
+          </p>
+        )}
+      </div>
+      {file && (
+        <p style={{ fontSize: 13, color: "#555" }}>
+          {file.name} — {(file.size / 1024).toFixed(0)} KB.{" "}
+          <button
+            type="button"
+            onClick={() => {
+              if (previewUrl) URL.revokeObjectURL(previewUrl);
+              setFile(null);
+              setPreviewUrl(null);
+              setResult(null);
+            }}
+            style={{ ...buttonStyle, padding: "2px 8px" }}
+          >
+            Remove
+          </button>
+        </p>
+      )}
+
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+        <label style={{ ...labelStyle, flex: 1, minWidth: 140 }}>
+          Account balance
+          <input
+            style={inputStyle}
+            type="number"
+            step="any"
+            min="0"
+            value={balance}
+            onChange={(e) => setBalance(e.target.value)}
+            required
+          />
+        </label>
+        <label style={{ ...labelStyle, flex: 1, minWidth: 140 }}>
+          Risk on this trade (% of balance)
+          <input
+            style={inputStyle}
+            type="number"
+            step="any"
+            min="0"
+            max="100"
+            value={riskPercent}
+            onChange={(e) => setRiskPercent(e.target.value)}
+            required
+          />
+        </label>
+      </div>
+
+      <button
+        type="button"
+        style={buttonStyle}
+        disabled={!file || analysing || !activePlan}
+        onClick={handleAnalyse}
+      >
+        {analysing ? "Analysing…" : "Analyse chart"}
+      </button>
+      {!activePlan && planLoaded && (
+        <p style={{ fontSize: 13, color: "#555" }}>
+          Activate a plan on the Strategy tab to enable analysis.
+        </p>
+      )}
+
+      {result && (
+        <div
+          style={{
+            marginTop: 20,
+            borderRadius: 8,
+            padding: 16,
+            ...VERDICT_STYLE[result.verdict],
+          }}
+        >
+          <h3 style={{ marginTop: 0 }}>
+            Verdict: {result.verdict}
+            {result.verdict !== "NO TRADE" && ` ${result.direction}`}
+          </h3>
+          <p>
+            <strong>
+              {result.instrument} · {result.timeframe}
+            </strong>{" "}
+            — {result.market_structure}
+          </p>
+          {result.confidence_note && <p>{result.confidence_note}</p>}
+          {result.strategy_enforced && (
+            <p>
+              Checked against plan{" "}
+              <strong>{result.strategy_enforced.name}</strong> (min RR 1:
+              {result.strategy_enforced.minimum_rr}, max risk{" "}
+              {result.strategy_enforced.max_account_risk_percent}%).
+            </p>
+          )}
+
+          <h4>Rule checklist</h4>
+          <ul>
+            {result.checklist.map((item) => (
+              <li key={item.rule}>
+                {item.passed ? "✓" : "✗"} <strong>{item.rule}</strong>
+                {item.evidence ? ` — ${item.evidence}` : ""}
+              </li>
+            ))}
+          </ul>
+
+          {result.zones.length > 0 && (
+            <>
+              <h4>Zones detected</h4>
+              <ul>
+                {result.zones.map((zone, i) => (
+                  <li key={`${zone.kind}-${i}`}>
+                    {zone.kind}
+                    {zone.label ? ` — ${zone.label}` : ""}
+                    {zone.price_low !== null &&
+                      zone.price_high !== null &&
+                      ` (${zone.price_low} – ${zone.price_high})`}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {result.levels && result.risk ? (
+            <>
+              <h4>Levels (validated by the risk engine)</h4>
+              <ul>
+                <li>Entry: {result.levels.entry}</li>
+                <li>Stop loss: {result.levels.stop_loss}</li>
+                <li>Take profit: {result.levels.take_profit}</li>
+                <li>
+                  Risk: {result.risk.risk_pips} pips · Reward:{" "}
+                  {result.risk.reward_pips} pips
+                </li>
+                <li>Risk-to-reward: 1:{result.risk.risk_reward_ratio}</li>
+                <li>Risk amount: ${result.risk.risk_amount}</li>
+                <li>Position size: {result.risk.position_size_lots} lots</li>
+              </ul>
+            </>
+          ) : (
+            <p>
+              <strong>No levels.</strong> A vetoed or incomplete setup is
+              never presented with entry, stop loss or take profit.
+            </p>
+          )}
+
+          {result.reasons.length > 0 && (
+            <div>
+              <strong>Why this verdict:</strong>
+              <ul>
+                {result.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {result.vetoes.length > 0 && (
+            <div>
+              <strong>Engine vetoes:</strong>
+              <ul>
+                {result.vetoes.map((veto) => (
+                  <li key={veto}>{veto}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div style={{ marginTop: 28 }}>
+        <h3>Recent analyses</h3>
+        {recentError && <p style={{ color: "#d93025" }}>{recentError}</p>}
+        {recent.length === 0 && !recentError && (
+          <p style={{ fontSize: 14, color: "#555" }}>
+            No analyses yet. Upload a chart above to run the first one.
+          </p>
+        )}
+        {recent.length > 0 && (
+          <ul>
+            {recent.map((entry) => (
+              <li key={entry.id}>
+                <strong>{entry.verdict}</strong> — {entry.instrument} ·{" "}
+                {entry.timeframe} · {entry.strategy_name} ·{" "}
+                {new Date(entry.created_at).toLocaleString()}
+                {entry.reasons.length > 0 && ` — ${entry.reasons[0]}`}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -87,9 +87,10 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   let res: Response;
+  const isForm = options?.body instanceof FormData;
   try {
     res = await fetch(`${API_URL}${path}`, {
-      headers: { "Content-Type": "application/json" },
+      ...(isForm ? {} : { headers: { "Content-Type": "application/json" } }),
       ...options,
     });
   } catch {
@@ -168,4 +169,109 @@ export async function calculateRisk(input: RiskInput): Promise<RiskCalculation> 
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+// ----------------------------------------------------------------------
+// Chart analysis (Phase 2)
+// ----------------------------------------------------------------------
+
+export interface VisionChecklistItem {
+  rule: string;
+  passed: boolean;
+  evidence: string;
+}
+
+export interface VisionZone {
+  kind: string;
+  label: string;
+  price_low: number | null;
+  price_high: number | null;
+}
+
+export interface AnalysisLevels {
+  entry: number;
+  stop_loss: number;
+  take_profit: number;
+}
+
+export interface AnalysisRisk {
+  risk_pips: number;
+  reward_pips: number;
+  risk_reward_ratio: number;
+  risk_amount: number;
+  position_size_lots: number;
+}
+
+export interface AnalysisResult {
+  id: string;
+  created_at: string;
+  filename: string;
+  verdict: "BUY" | "SELL" | "NO TRADE";
+  direction: "BUY" | "SELL" | "NONE";
+  instrument: string;
+  timeframe: string;
+  market_structure: string;
+  zones: VisionZone[];
+  checklist: VisionChecklistItem[];
+  confidence_note: string;
+  levels: AnalysisLevels | null;
+  risk: AnalysisRisk | null;
+  vetoes: string[];
+  reasons: string[];
+  strategy_enforced: {
+    id: string;
+    name: string;
+    minimum_rr: number;
+    max_account_risk_percent: number;
+  };
+}
+
+export interface AnalysisRecord {
+  id: string;
+  created_at: string;
+  filename: string;
+  size_bytes: number;
+  strategy_id: string;
+  strategy_name: string;
+  instrument: string;
+  timeframe: string;
+  verdict: string;
+  direction: string;
+  reasons: string[];
+}
+
+export interface AnalyseOptions {
+  strategy_id?: string | null;
+  account_balance?: number;
+  risk_percent?: number;
+  pip_size?: number;
+  pip_value_per_lot?: number;
+}
+
+export async function analyseScreenshot(
+  file: File,
+  opts: AnalyseOptions = {}
+): Promise<AnalysisResult> {
+  const form = new FormData();
+  form.append("file", file);
+  if (opts.strategy_id) form.append("strategy_id", opts.strategy_id);
+  if (opts.account_balance !== undefined)
+    form.append("account_balance", String(opts.account_balance));
+  if (opts.risk_percent !== undefined)
+    form.append("risk_percent", String(opts.risk_percent));
+  if (opts.pip_size !== undefined)
+    form.append("pip_size", String(opts.pip_size));
+  if (opts.pip_value_per_lot !== undefined)
+    form.append("pip_value_per_lot", String(opts.pip_value_per_lot));
+  return request<AnalysisResult>("/analysis/screenshot", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function listAnalyses(limit = 20): Promise<AnalysisRecord[]> {
+  const body = await request<{ analyses: AnalysisRecord[] }>(
+    `/analyses?limit=${limit}`
+  );
+  return body.analyses;
 }

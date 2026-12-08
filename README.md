@@ -74,8 +74,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | Phase | What | Status |
 | --- | --- | --- |
 | 1 | Trading strategy configuration | ✅ Built — strategy API + JSON store + frontend Strategy and Risk calc tabs |
-| 2 | Chart screenshot analysis | Not started |
-| 3 | Automated entry, SL, TP and RR calculations | Engine built (`backend/risk_engine.py`); wired to the active plan in Phase 1 |
+| 2 | Chart screenshot analysis | ✅ Built — vision read against the active plan, engine-validated verdict, frontend Analyse tab |
+| 3 | Automated entry, SL, TP and RR calculations | Engine built (`backend/risk_engine.py`); wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
 | 4 | Live screen-sharing and continuous analysis | Not started |
 | 5 | Voice interaction and notifications | Not started |
 | 6 | Backtesting and performance tracking | Not started |
@@ -105,6 +105,49 @@ Plans are stored in a JSON file in local dev
 and move to Supabase when the database is connected — see
 [backend/README.md](backend/README.md). The API rejects invalid plans:
 minimum RR below 1.0, risk above 100%, or empty entry conditions.
+
+## Phase 2: how chart analysis works
+
+1. The trader uploads a chart screenshot (PNG/JPEG, max 10 MB) on
+   the Analyse tab, or calls `POST /analysis/screenshot` directly.
+2. The backend builds the vision prompt **from the active plan** —
+   strategy, entry conditions, stop-loss rule, minimum RR — so the
+   model checks the trader's rules, not generic signals. The prompt
+   also carries the ICT/SMC checks from
+   [docs/STRATEGIES.md](docs/STRATEGIES.md): HTF bias, liquidity
+   sweep, market structure shift, displacement, order-block / FVG
+   retest, invalidation, and Fibonacci as confluence only.
+3. The vision model returns strict JSON: instrument, timeframe,
+   market structure, zones, a per-rule checklist, a direction
+   (BUY / SELL / NONE) and proposed levels. Malformed output is a
+   502 — no verdict is produced.
+4. If the direction is NONE or any required rule failed, the verdict
+   is **NO TRADE** with itemised reasons and `levels: null`.
+5. Otherwise the proposed levels go to the deterministic risk engine
+   with the plan's minimum RR and maximum risk enforced. If the
+   engine vetoes the setup, the verdict is **NO TRADE** — the engine's
+   veto always wins over the model's proposal.
+6. Every analysis is logged as metadata only (filename, size,
+   verdict, checklist, engine numbers) in
+   `backend/data/runtime/analyses.json`. The image bytes are never
+   stored. `GET /analyses` lists recent analyses.
+
+### Vision provider setup
+
+The provider is any OpenAI-compatible chat-completions endpoint,
+configured only by environment variables in the backend's `.env`:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | — (required) | API key. Absent → analysis returns HTTP 503 |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Chat-completions endpoint |
+| `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+
+No key is ever committed — see `backend/.env.example` (placeholders
+only). **Without a configured provider, analysis refuses to run.**
+It returns HTTP 503 with a clear message; it never returns a
+fabricated verdict. Tests use a mock provider (`backend/vision_mock.py`)
+injected through FastAPI's dependency override, so they need no key.
 
 ## The monitoring loop
 
@@ -149,12 +192,16 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py         # health, strategy routes, risk route
+│   ├── main.py         # health, strategy routes, risk route, analysis routes
 │   ├── models.py       # Pydantic models (mirror strategy_schema.json)
-│   ├── store.py        # JSON-file plan store (seed + runtime)
+│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log
 │   ├── risk_engine.py
+│   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
+│   ├── vision.py       # vision provider abstraction (OpenAI-compatible)
+│   ├── vision_mock.py  # mock provider for tests / offline demos
 │   ├── test_risk_engine.py
 │   ├── test_strategies.py
+│   ├── test_analysis.py
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -164,6 +211,7 @@ trading-ai/
 ├── frontend/           # Next.js + TypeScript
 │   ├── app/page.tsx    # five-tab shell
 │   ├── components/
+│   │   ├── AnalyseTab.tsx
 │   │   ├── StrategyTab.tsx
 │   │   └── RiskCalcTab.tsx
 │   └── lib/api.ts      # typed API client (no risk maths here)
@@ -201,11 +249,13 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:3000. The Strategy and Risk calc tabs
-call the backend at `NEXT_PUBLIC_API_URL` (default
+Then open http://localhost:3000. The Analyse, Strategy and Risk calc
+tabs call the backend at `NEXT_PUBLIC_API_URL` (default
 `http://localhost:8000`); if the backend is not running they show a
 clear on-screen message instead of crashing. Set the URL in
-`frontend/.env.local` for any other environment.
+`frontend/.env.local` for any other environment. The Analyse tab
+needs the backend's vision provider configured (see above) — without
+`OPENAI_API_KEY` it says so plainly instead of showing a verdict.
 
 ### Database
 

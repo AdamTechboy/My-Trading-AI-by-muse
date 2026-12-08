@@ -48,6 +48,83 @@ def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+# ----------------------------------------------------------------------
+# Analyses (Phase 2)
+# ----------------------------------------------------------------------
+
+DEFAULT_ANALYSIS_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_ANALYSIS_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "analyses.json",
+    )
+)
+
+
+class AnalysisStore:
+    """Append-only log of chart analyses (Phase 2, local dev).
+
+    Each record is metadata only: filename, size, timestamp, the plan
+    enforced, the verdict, the checklist and the engine numbers. The
+    image bytes are never stored — the chart belongs to the trader and
+    is processed in memory only.
+
+    One file: ``backend/data/runtime/analyses.json`` (gitignored). When
+    the database is connected, this is replaced by the ``analyses``
+    table in ``supabase/schema.sql`` behind the same method names.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_ANALYSIS_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._entries: list[dict] = []
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(data.get("analyses"), list):
+            self._entries = data["analyses"]
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"analyses": self._entries}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="analyses-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def record(self, entry: dict) -> dict:
+        """Persist one analysis record and return it with id + timestamp."""
+        from datetime import datetime, timezone
+
+        stored = {
+            "id": _new_id(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            **entry,
+        }
+        self._entries.append(stored)
+        self._save()
+        return stored
+
+    def list(self, limit: int = 20) -> list[dict]:
+        """Most recent analyses first."""
+        return list(reversed(self._entries))[:limit]
+
+
 class StrategyStore:
     """Load/save trading plans as one JSON document.
 

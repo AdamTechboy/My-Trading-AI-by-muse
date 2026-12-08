@@ -1,7 +1,9 @@
 # Trading AI — backend
 
 FastAPI backend. Phase 1: trading strategy configuration plus the
-deterministic risk engine.
+deterministic risk engine. Phase 2: chart screenshot analysis — a
+vision model reads the chart against the active plan and the risk
+engine validates every number before a verdict is returned.
 
 ## Run
 
@@ -34,6 +36,8 @@ python3 -m pytest . -v
 | `DELETE /strategies/{id}` | Delete a plan (204) |
 | `POST /strategies/{id}/activate` | Make a plan the active one |
 | `POST /risk/calculate` | Deterministic risk calculation |
+| `POST /analysis/screenshot` | Analyse a chart screenshot (multipart image) |
+| `GET /analyses` | Most recent analyses, newest first |
 
 ### Strategy enforcement
 
@@ -46,6 +50,64 @@ response names the plan in `strategy_enforced`. A response with
 Validation rejects invalid plans with a 422: minimum RR below 1.0 (a
 plan demanding less reward than risk is not a plan), risk % above 100,
 empty entry conditions, or unknown style / stop-loss rule values.
+
+### Chart analysis (`POST /analysis/screenshot`)
+
+Multipart form upload. Fields:
+
+| Field | Type | Default | What it is |
+| --- | --- | --- | --- |
+| `file` | PNG/JPEG, max 10 MB | required | The chart screenshot |
+| `strategy_id` | string | active plan | Plan to check against |
+| `account_balance` | number | 10000 | Account balance for sizing |
+| `risk_percent` | number | 1.0 | % of balance risked |
+| `pip_size` | number | 0.0001 | 0.01 for JPY pairs |
+| `pip_value_per_lot` | number | 10.0 | Account currency per pip/lot |
+
+Flow: validate the upload → resolve the plan → build the prompt
+from the plan (`analysis.build_vision_prompt`) → vision read →
+per-rule checklist → if the direction is NONE or any required rule
+failed, **NO TRADE** with itemised reasons and `levels: null` →
+otherwise the proposed levels go to the deterministic risk engine
+with the plan's minimum RR and maximum risk enforced. The engine's
+veto always wins over the model's proposal.
+
+Response: `verdict` (BUY / SELL / NO TRADE), `direction`, instrument,
+timeframe, market structure, zones, the per-rule `checklist`,
+`levels` (entry / stop loss / take profit, or null), `risk`
+(risk/reward pips, RR, risk amount, position size, or null),
+`vetoes`, `reasons`, and `strategy_enforced`.
+
+Honesty rules, enforced in code:
+
+- **No provider, no analysis.** Without `OPENAI_API_KEY` the
+  endpoint returns HTTP 503 — it never returns a fabricated reading.
+- **Malformed model output is a 502.** If the model does not return
+  valid structured JSON matching the reading schema, no verdict is
+  produced.
+- **The engine vetoes the model.** A setup the model likes but the
+  engine rejects (RR below the plan minimum, bad level geometry,
+  risk above the cap) comes back NO TRADE.
+- **No image bytes are stored.** Analyses are logged as metadata
+  only (filename, size, verdict, checklist, engine numbers) in
+  `backend/data/runtime/analyses.json`. `GET /analyses` lists them.
+
+### Vision provider configuration
+
+The provider is any OpenAI-compatible chat-completions endpoint,
+configured only by environment variables:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | — (required) | API key. Absent → HTTP 503 on analysis |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Chat-completions endpoint |
+| `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+
+The provider is `vision.OpenAICompatibleVisionProvider`; the prompt
+is built in `analysis.build_vision_prompt` from the active plan, and
+the model's JSON is validated strictly by
+`analysis.parse_vision_reading`. Tests use `vision_mock.MockVisionProvider`
+injected through FastAPI's dependency override — no API key needed.
 
 ### CORS
 
@@ -93,15 +155,19 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 
 | File | What it is |
 | --- | --- |
-| `main.py` | FastAPI app: health, strategy routes, risk route |
+| `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes |
 | `models.py` | Pydantic models mirroring `strategy_schema.json` |
-| `store.py` | JSON-file store for plans (seed + runtime) |
+| `store.py` | JSON-file store for plans (seed + runtime) and analysis log |
 | `risk_engine.py` | The deterministic risk engine — the only place risk numbers are computed |
+| `analysis.py` | Vision prompt builder, strict reading parser, rule evaluation |
+| `vision.py` | Vision provider abstraction + OpenAI-compatible implementation |
+| `vision_mock.py` | Mock vision provider for tests and offline demos |
 | `strategy_schema.json` | JSON Schema contract for a trading plan |
 | `test_risk_engine.py` | Engine tests, including the verified worked example |
 | `test_strategies.py` | API tests via FastAPI TestClient |
+| `test_analysis.py` | Analysis endpoint tests (mock provider, no API key needed) |
 | `data/strategies.json` | Seed: the default plan |
-| `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx |
+| `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx, python-multipart |
 | `Dockerfile` | python:3.12-slim, uvicorn on port 8000 |
 | `.env.example` | Placeholders only — no real credentials |
 
@@ -111,6 +177,10 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | --- | --- | --- |
 | `TRADING_AI_STRATEGY_SEED` | `backend/data/strategies.json` | Seed file path |
 | `TRADING_AI_STRATEGY_FILE` | `backend/data/runtime/strategies.json` | Runtime file path |
+| `TRADING_AI_ANALYSIS_FILE` | `backend/data/runtime/analyses.json` | Analysis log path |
+| `OPENAI_API_KEY` | — (required for analysis) | Vision provider API key |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Vision provider endpoint |
+| `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
 | `CORS_ORIGINS` | `http://localhost:3000` | Allowed browser origins |
 
 All values in `.env.example` are placeholders. This repository
