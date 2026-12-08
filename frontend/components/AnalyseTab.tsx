@@ -4,10 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   analyseScreenshot,
+  createTradePlan,
   getActiveStrategy,
   listAnalyses,
   type AnalysisRecord,
   type AnalysisResult,
+  type TradePlan,
   type TradingPlan,
 } from "../lib/api";
 
@@ -39,7 +41,11 @@ const VERDICT_STYLE: Record<string, React.CSSProperties> = {
   "NO TRADE": { border: "2px solid #f9ab00", background: "#fef7e0" },
 };
 
-export default function AnalyseTab() {
+export default function AnalyseTab({
+  onPlanCreated,
+}: {
+  onPlanCreated?: (planId: string) => void;
+}) {
   const [activePlan, setActivePlan] = useState<TradingPlan | null>(null);
   const [planLoaded, setPlanLoaded] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -53,6 +59,9 @@ export default function AnalyseTab() {
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [recent, setRecent] = useState<AnalysisRecord[]>([]);
   const [recentError, setRecentError] = useState<string | null>(null);
+  const [creatingPlan, setCreatingPlan] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [createdPlan, setCreatedPlan] = useState<TradePlan | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -106,6 +115,8 @@ export default function AnalyseTab() {
     setError(null);
     setErrorStatus(null);
     setResult(null);
+    setPlanError(null);
+    setCreatedPlan(null);
     try {
       const analysis = await analyseScreenshot(file, {
         strategy_id: activePlan ? activePlan.id : null,
@@ -123,6 +134,29 @@ export default function AnalyseTab() {
       setError(err instanceof Error ? err.message : "Analysis failed.");
     } finally {
       setAnalysing(false);
+    }
+  }
+
+  async function handleCreatePlan() {
+    if (!result || !result.levels) return;
+    setCreatingPlan(true);
+    setPlanError(null);
+    try {
+      // Same balance and risk % the analysis was run with, so the
+      // plan's numbers match the verdict shown above.
+      const plan = await createTradePlan({
+        analysis_id: result.id,
+        account_balance: Number(balance),
+        risk_percent: Number(riskPercent),
+      });
+      setCreatedPlan(plan);
+      onPlanCreated?.(plan.id);
+    } catch (err) {
+      setPlanError(
+        err instanceof Error ? err.message : "Could not create the trade plan."
+      );
+    } finally {
+      setCreatingPlan(false);
     }
   }
 
@@ -376,6 +410,34 @@ export default function AnalyseTab() {
               <strong>No levels.</strong> A vetoed or incomplete setup is
               never presented with entry, stop loss or take profit.
             </p>
+          )}
+
+          {result.levels && result.risk && (
+            <div style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                style={buttonStyle}
+                disabled={creatingPlan || createdPlan !== null}
+                onClick={handleCreatePlan}
+              >
+                {creatingPlan
+                  ? "Creating trade plan…"
+                  : createdPlan
+                    ? "Trade plan created"
+                    : "Create trade plan from this analysis"}
+              </button>
+              {planError && (
+                <p style={{ color: "#d93025" }}>
+                  <strong>Could not create the trade plan:</strong>{" "}
+                  {planError}
+                </p>
+              )}
+              {createdPlan && (
+                <p style={{ color: "#188038" }}>
+                  Trade plan saved — open it on the Trade plans tab.
+                </p>
+              )}
+            </div>
           )}
 
           {result.reasons.length > 0 && (

@@ -75,7 +75,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | --- | --- | --- |
 | 1 | Trading strategy configuration | ✅ Built — strategy API + JSON store + frontend Strategy and Risk calc tabs |
 | 2 | Chart screenshot analysis | ✅ Built — vision read against the active plan, engine-validated verdict, frontend Analyse tab |
-| 3 | Automated entry, SL, TP and RR calculations | Engine built (`backend/risk_engine.py`); wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
+| 3 | Automated entry, SL, TP and RR calculations | ✅ Built — approved setups become executable trade plans with management rules and a lifecycle; engine wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
 | 4 | Live screen-sharing and continuous analysis | Not started |
 | 5 | Voice interaction and notifications | Not started |
 | 6 | Backtesting and performance tracking | Not started |
@@ -149,6 +149,43 @@ It returns HTTP 503 with a clear message; it never returns a
 fabricated verdict. Tests use a mock provider (`backend/vision_mock.py`)
 injected through FastAPI's dependency override, so they need no key.
 
+## Phase 3: how trade plans work
+
+Phases 1–2 already compute the numbers. Phase 3 turns an approved
+setup into a complete, saved trade plan — the thing the Phase 4
+monitoring loop will act on.
+
+1. On the Analyse tab, an approved BUY/SELL result has a **Create
+   trade plan** button (or call `POST /trade-plans` with
+   `analysis_id`). A manual plan can also be created from levels on
+   the Trade plans tab. Exactly one source — both is a 422.
+2. The backend **re-validates the levels** through the deterministic
+   risk engine under the enforcing plan's minimum RR and maximum
+   risk. A vetoed setup (a NO TRADE analysis, or levels that fail
+   the plan's rules) is a 422 — it can never become a plan.
+3. The saved plan holds the direction, instrument, timeframe, entry,
+   stop loss, take profit (plus an optional TP2 with its own RR),
+   the engine numbers (risk/reward pips, RR, risk amount, position
+   size), the invalidation level (defaults to the stop loss), and
+   deterministic **management rules**:
+   - **Breakeven** — at entry ± 1R, move the stop loss to entry.
+   - **Partial** — close 50% (configurable) at TP1.
+   - **Trailing** — after TP1, move the stop loss to lock in +1R,
+     then trail it behind the latest structure. Never further from
+     entry.
+   - **Exit** — a close beyond the invalidation level ends the
+     setup's premise.
+4. The plan moves through its lifecycle —
+   `planned -> active -> managed -> closed` (active may close
+   directly) — on the Trade plans tab or via
+   `POST /trade-plans/{id}/status`. Closing records the outcome in
+   R (e.g. `+1.5`, `-1.0`); an invalid transition is a 409. Every
+   transition is timestamped in `status_history`.
+
+Live monitoring (Phase 4) will act on these plans: watching for the
+breakeven trigger, the partial target and the invalidation level as
+the market moves.
+
 ## The monitoring loop
 
 The assistant runs a continuous loop, not a one-shot analysis. States:
@@ -192,16 +229,18 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py         # health, strategy routes, risk route, analysis routes
-│   ├── models.py       # Pydantic models (mirror strategy_schema.json)
-│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log
+│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes
+│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan models
+│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store
 │   ├── risk_engine.py
 │   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
 │   ├── vision.py       # vision provider abstraction (OpenAI-compatible)
 │   ├── vision_mock.py  # mock provider for tests / offline demos
+│   ├── trade_plans.py  # trade plan management rules + status lifecycle
 │   ├── test_risk_engine.py
 │   ├── test_strategies.py
 │   ├── test_analysis.py
+│   ├── test_trade_plans.py
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -209,11 +248,12 @@ trading-ai/
 │   ├── Dockerfile
 │   └── .env.example
 ├── frontend/           # Next.js + TypeScript
-│   ├── app/page.tsx    # five-tab shell
+│   ├── app/page.tsx    # six-tab shell
 │   ├── components/
 │   │   ├── AnalyseTab.tsx
 │   │   ├── StrategyTab.tsx
-│   │   └── RiskCalcTab.tsx
+│   │   ├── RiskCalcTab.tsx
+│   │   └── TradePlansTab.tsx
 │   └── lib/api.ts      # typed API client (no risk maths here)
 ├── supabase/
 │   └── schema.sql
@@ -249,11 +289,11 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:3000. The Analyse, Strategy and Risk calc
-tabs call the backend at `NEXT_PUBLIC_API_URL` (default
-`http://localhost:8000`); if the backend is not running they show a
-clear on-screen message instead of crashing. Set the URL in
-`frontend/.env.local` for any other environment. The Analyse tab
+Then open http://localhost:3000. The Analyse, Strategy, Risk calc
+and Trade plans tabs call the backend at `NEXT_PUBLIC_API_URL`
+(default `http://localhost:8000`); if the backend is not running
+they show a clear on-screen message instead of crashing. Set the URL
+in `frontend/.env.local` for any other environment. The Analyse tab
 needs the backend's vision provider configured (see above) — without
 `OPENAI_API_KEY` it says so plainly instead of showing a verdict.
 

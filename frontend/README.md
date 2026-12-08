@@ -1,8 +1,8 @@
 # Trading AI — frontend
 
 Next.js + TypeScript app. Phase 1 built the Strategy and Risk calc
-tabs; Phase 2 built the Analyse tab. Journal and Performance are
-placeholders until Phase 6.
+tabs; Phase 2 built the Analyse tab; Phase 3 built the Trade plans
+tab. Journal and Performance are placeholders until Phase 6.
 
 ## Run
 
@@ -13,9 +13,9 @@ npm run dev
 
 Then open http://localhost:3000.
 
-The backend must be running for the Analyse, Strategy and Risk calc
-tabs to work — they call the FastAPI backend for everything. Start it
-with:
+The backend must be running for the Analyse, Strategy, Risk calc
+and Trade plans tabs to work — they call the FastAPI backend for
+everything. Start it with:
 
 ```bash
 cd ../backend
@@ -39,15 +39,25 @@ in this frontend — API keys stay on the server.
 
 ## What is here
 
-- `app/page.tsx` — five-tab shell: Analyse, Strategy, Risk calc,
-  Journal, Performance. The active tab state lives here.
+- `app/page.tsx` — six-tab shell: Analyse, Strategy, Risk calc,
+  Trade plans, Journal, Performance. The active tab state lives
+  here. Creating a trade plan from an approved analysis switches to
+  the Trade plans tab with the new plan open.
 - `components/AnalyseTab.tsx` — chart screenshot upload (file input
   and drag-and-drop, in-browser preview), analysis against the active
   plan via `POST /analysis/screenshot`, and a results panel with the
   verdict, per-rule checklist, levels, engine numbers and vetoes. If
   the backend has no vision provider configured (HTTP 503) it says so
   plainly instead of showing a fake verdict. Recent analyses are
-  listed from `GET /analyses`.
+  listed from `GET /analyses`. An approved BUY/SELL result has a
+  **Create trade plan** button that calls `POST /trade-plans` with
+  the analysis id and the same balance and risk % the analysis used.
+- `components/TradePlansTab.tsx` — executable trade plans: a list
+  (direction, instrument, RR, status), a detail view (levels, engine
+  numbers, invalidation, management rules, status history), status
+  actions (activate, mark managed, close with an outcome in R),
+  delete, and a manual create form. All numbers come from the
+  backend; the frontend computes none.
 - `components/StrategyTab.tsx` — create, edit, delete and activate
   trading plans. Form defaults are the brief's example plan (scalping,
   Forex, 15M/5M, market structure + liquidity + order blocks).

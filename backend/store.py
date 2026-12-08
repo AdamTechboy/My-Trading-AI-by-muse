@@ -124,6 +124,105 @@ class AnalysisStore:
         """Most recent analyses first."""
         return list(reversed(self._entries))[:limit]
 
+    def get(self, analysis_id: str) -> dict | None:
+        """One analysis record by id, or None."""
+        for entry in self._entries:
+            if entry.get("id") == analysis_id:
+                return entry
+        return None
+
+
+# ----------------------------------------------------------------------
+# Trade plans (Phase 3)
+# ----------------------------------------------------------------------
+
+DEFAULT_TRADE_PLAN_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_TRADE_PLAN_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "trade_plans.json",
+    )
+)
+
+
+class TradePlanStore:
+    """Stored executable trade plans (Phase 3, local dev).
+
+    One file: ``backend/data/runtime/trade_plans.json`` (gitignored).
+    Each record is a TradePlan document: levels, engine numbers,
+    management rules and lifecycle status. No image bytes are ever
+    stored — a plan only references an analysis by id.
+
+    When the database is connected, this is replaced by a Supabase
+    table behind the same method names.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_TRADE_PLAN_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._plans: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(data.get("trade_plans"), list):
+            for raw in data["trade_plans"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._plans[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"trade_plans": list(self._plans.values())}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="trade-plans-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def create(self, plan: dict) -> dict:
+        """Store a new trade plan document (already validated)."""
+        self._plans[plan["id"]] = plan
+        self._save()
+        return plan
+
+    def get(self, plan_id: str) -> dict | None:
+        return self._plans.get(plan_id)
+
+    def list(self, limit: int = 50) -> list[dict]:
+        """Most recent trade plans first."""
+        ordered = sorted(
+            self._plans.values(),
+            key=lambda p: p.get("created_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
+
+    def update(self, plan: dict) -> dict:
+        """Persist an updated trade plan document (e.g. status change)."""
+        self._plans[plan["id"]] = plan
+        self._save()
+        return plan
+
+    def delete(self, plan_id: str) -> bool:
+        if plan_id not in self._plans:
+            return False
+        del self._plans[plan_id]
+        self._save()
+        return True
+
 
 class StrategyStore:
     """Load/save trading plans as one JSON document.

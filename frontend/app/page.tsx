@@ -4,6 +4,7 @@ import { useState } from "react";
 import AnalyseTab from "../components/AnalyseTab";
 import RiskCalcTab from "../components/RiskCalcTab";
 import StrategyTab from "../components/StrategyTab";
+import TradePlansTab from "../components/TradePlansTab";
 
 const PLACEHOLDERS: Record<string, string> = {
   Journal:
@@ -12,11 +13,19 @@ const PLACEHOLDERS: Record<string, string> = {
     "Win rate, total and average R, drawdown and a cumulative-R curve — computed only from your own logged trades. Nothing is seeded or promised. (Phase 6)",
 };
 
-const TABS = ["Analyse", "Strategy", "Risk calc", "Journal", "Performance"] as const;
+const TABS = [
+  "Analyse",
+  "Strategy",
+  "Risk calc",
+  "Trade plans",
+  "Journal",
+  "Performance",
+] as const;
 type Tab = (typeof TABS)[number];
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<Tab>("Analyse");
+  const [focusPlanId, setFocusPlanId] = useState<string | null>(null);
 
   return (
     <main
@@ -69,19 +78,33 @@ export default function Home() {
         ))}
       </nav>
 
-      {activeTab === "Analyse" && <AnalyseTab />}
+      {activeTab === "Analyse" && (
+        <AnalyseTab
+          onPlanCreated={(planId) => {
+            setFocusPlanId(planId);
+            setActiveTab("Trade plans");
+          }}
+        />
+      )}
       {activeTab === "Strategy" && <StrategyTab />}
       {activeTab === "Risk calc" && <RiskCalcTab />}
+      {activeTab === "Trade plans" && (
+        <TradePlansTab
+          focusPlanId={focusPlanId}
+          onFocusConsumed={() => setFocusPlanId(null)}
+        />
+      )}
       {activeTab !== "Analyse" &&
         activeTab !== "Strategy" &&
-        activeTab !== "Risk calc" && (
+        activeTab !== "Risk calc" &&
+        activeTab !== "Trade plans" && (
           <div>
             <h2>{activeTab}</h2>
             <p>{PLACEHOLDERS[activeTab]}</p>
             <p style={{ fontSize: 13, color: "#555" }}>
-              This tab is a placeholder for now. Phases 1–2 built Analyse,
-              Strategy and Risk calc; the other tabs arrive with their
-              phases.
+              This tab is a placeholder for now. Phases 1–3 built Analyse,
+              Strategy, Risk calc and Trade plans; the other tabs arrive
+              with their phases.
             </p>
           </div>
         )}

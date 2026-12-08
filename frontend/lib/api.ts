@@ -275,3 +275,116 @@ export async function listAnalyses(limit = 20): Promise<AnalysisRecord[]> {
   );
   return body.analyses;
 }
+
+// ----------------------------------------------------------------------
+// Trade plans (Phase 3)
+// ----------------------------------------------------------------------
+
+export interface ManagementRules {
+  breakeven_trigger: number;
+  breakeven_action: string;
+  partial_target: number;
+  partial_percent: number;
+  partial_action: string;
+  trailing_trigger: number;
+  trailing_rule: string;
+  exit_rule: string;
+}
+
+export interface TradePlan {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  analysis_id: string | null;
+  strategy_id: string;
+  strategy_name: string;
+  direction: "BUY" | "SELL";
+  instrument: string;
+  timeframe: string;
+  entry: number;
+  stop_loss: number;
+  take_profit: number;
+  take_profit_2: number | null;
+  invalidation: number;
+  account_balance: number;
+  risk_percent: number;
+  pip_size: number;
+  pip_value_per_lot: number;
+  risk_pips: number;
+  reward_pips: number;
+  risk_reward_ratio: number;
+  risk_amount: number;
+  position_size_lots: number;
+  reward_pips_2: number | null;
+  risk_reward_ratio_2: number | null;
+  management: ManagementRules;
+  status: "planned" | "active" | "managed" | "closed";
+  outcome_r: number | null;
+  closed_at: string | null;
+  status_history: { status: string; at: string }[];
+  notes: string;
+}
+
+export interface TradePlanCreateInput {
+  analysis_id?: string | null;
+  strategy_id?: string | null;
+  direction?: "BUY" | "SELL";
+  instrument?: string;
+  timeframe?: string;
+  entry?: number;
+  stop_loss?: number;
+  take_profit?: number;
+  take_profit_2?: number | null;
+  invalidation?: number | null;
+  account_balance?: number;
+  risk_percent?: number;
+  pip_size?: number;
+  pip_value_per_lot?: number;
+  partial_percent?: number;
+  notes?: string;
+}
+
+export async function createTradePlan(
+  input: TradePlanCreateInput
+): Promise<TradePlan> {
+  const body = await request<{ trade_plan: TradePlan }>("/trade-plans", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return body.trade_plan;
+}
+
+export async function listTradePlans(
+  status?: string
+): Promise<TradePlan[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const body = await request<{ trade_plans: TradePlan[] }>(
+    `/trade-plans${query}`
+  );
+  return body.trade_plans;
+}
+
+export async function getTradePlan(id: string): Promise<TradePlan> {
+  return request<TradePlan>(`/trade-plans/${id}`);
+}
+
+export async function updateTradePlanStatus(
+  id: string,
+  status: TradePlan["status"],
+  outcome_r?: number
+): Promise<TradePlan> {
+  const body = await request<{ trade_plan: TradePlan }>(
+    `/trade-plans/${id}/status`,
+    {
+      method: "POST",
+      body: JSON.stringify(
+        outcome_r === undefined ? { status } : { status, outcome_r }
+      ),
+    }
+  );
+  return body.trade_plan;
+}
+
+export async function deleteTradePlan(id: string): Promise<void> {
+  await request<void>(`/trade-plans/${id}`, { method: "DELETE" });
+}

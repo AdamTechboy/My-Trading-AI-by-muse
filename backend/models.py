@@ -44,6 +44,152 @@ class StopLossRule(str, Enum):
     ATR_MULTIPLE = "atr_multiple"
 
 
+# ----------------------------------------------------------------------
+# Trade plans (Phase 3)
+#
+# A trade plan is an approved setup packaged as an executable plan:
+# direction, levels, engine numbers and the management rules the
+# Phase 4 monitoring loop will later act on. Every number here comes
+# from ``risk_engine.calculate_trade`` — this module computes nothing.
+# ----------------------------------------------------------------------
+
+
+class TradePlanStatus(str, Enum):
+    PLANNED = "planned"  # created, not yet entered
+    ACTIVE = "active"  # entered, trade is open
+    MANAGED = "managed"  # open and being managed (partial taken / SL moved)
+    CLOSED = "closed"  # exited — outcome in R is recorded
+
+
+class ManagementRules(BaseModel):
+    """Deterministic management rules for one trade plan.
+
+    All trigger prices are derived from the engine numbers: the
+    breakeven trigger is entry +/- 1R (one risk distance in the
+    trade's favour), the partial is taken at TP1, and the trailing
+    rule locks in +1R once TP1 is hit. These are rules, not live
+    prices — Phase 4 acts on them as the market moves.
+    """
+
+    breakeven_trigger: float = Field(
+        description="Price at which the stop loss moves to entry (breakeven): entry +/- 1R."
+    )
+    breakeven_action: str = "Move stop loss to entry (breakeven)"
+    partial_target: float = Field(
+        description="Price of the first take-profit target (TP1): the partial is taken here."
+    )
+    partial_percent: float = Field(
+        default=50.0,
+        description="% of the position closed at the partial target.",
+    )
+    partial_action: str = "Close the partial % of the position at TP1"
+    trailing_trigger: float = Field(
+        description="Price at which trailing starts: TP1."
+    )
+    trailing_rule: str = Field(
+        description="What happens after TP1: move the stop loss to lock in +1R, then trail it behind the latest structure. Never move it further from entry."
+    )
+    exit_rule: str = Field(
+        description="When to exit: a close beyond the invalidation level ends the setup premise."
+    )
+
+
+class TradePlanCreateRequest(BaseModel):
+    """Create a trade plan from an approved analysis or manual levels.
+
+    Exactly one source must be given: ``analysis_id`` (the levels,
+    instrument and timeframe come from that analysis) or manual
+    levels (``direction``, ``instrument``, ``timeframe``, ``entry``,
+    ``stop_loss``, ``take_profit``). Either way the levels are
+    re-validated by the risk engine under the plan's rules before a
+    trade plan is created — a vetoed setup never becomes a plan.
+    """
+
+    analysis_id: str | None = None
+    strategy_id: str | None = Field(
+        default=None,
+        description=(
+            "Plan to enforce. Defaults to the analysis's plan, or the "
+            "active plan for manual levels."
+        ),
+    )
+    direction: str | None = Field(default=None, pattern="^(BUY|SELL)$")
+    instrument: str | None = None
+    timeframe: str | None = None
+    entry: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    take_profit_2: float | None = Field(
+        default=None,
+        description="Optional second target, beyond TP1 in the trade direction.",
+    )
+    invalidation: float | None = Field(
+        default=None,
+        description=(
+            "Invalidation level. Defaults to the stop loss when not "
+            "supplied separately."
+        ),
+    )
+    account_balance: float = Field(default=10000.0, gt=0)
+    risk_percent: float = Field(default=1.0, gt=0, le=100)
+    pip_size: float = Field(default=0.0001, gt=0)
+    pip_value_per_lot: float = Field(default=10.0, gt=0)
+    partial_percent: float = Field(default=50.0, gt=0, lt=100)
+    notes: str = ""
+
+
+class TradePlanStatusUpdate(BaseModel):
+    """Move a trade plan through its lifecycle.
+
+    ``outcome_r`` is required when closing (the realised result in R,
+    e.g. +1.5 or -1.0) and must be absent otherwise.
+    """
+
+    status: TradePlanStatus
+    outcome_r: float | None = None
+
+
+class TradePlanStatusEntry(BaseModel):
+    status: TradePlanStatus
+    at: str
+
+
+class TradePlan(BaseModel):
+    """A stored, executable trade plan."""
+
+    id: str
+    created_at: str
+    updated_at: str
+    analysis_id: str | None = None
+    strategy_id: str
+    strategy_name: str
+    direction: str
+    instrument: str
+    timeframe: str
+    entry: float
+    stop_loss: float
+    take_profit: float
+    take_profit_2: float | None = None
+    invalidation: float
+    account_balance: float
+    risk_percent: float
+    pip_size: float
+    pip_value_per_lot: float
+    risk_pips: float
+    reward_pips: float
+    risk_reward_ratio: float
+    risk_amount: float
+    position_size_lots: float
+    reward_pips_2: float | None = None
+    risk_reward_ratio_2: float | None = None
+    management: ManagementRules
+    status: TradePlanStatus = TradePlanStatus.PLANNED
+    outcome_r: float | None = None
+    closed_at: str | None = None
+    status_history: list[TradePlanStatusEntry] = Field(default_factory=list)
+    notes: str = ""
+
+
 class TradingPlanCreate(BaseModel):
     """A trading plan as submitted by the trader (no id yet)."""
 
