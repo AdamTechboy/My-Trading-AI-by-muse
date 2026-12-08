@@ -156,9 +156,11 @@ entries. See [VOICE.md](VOICE.md).
   scraping its data, or automating its interface. Screen analysis is a
   visual input the trader provides; the feed is the authoritative data
   source.
-- Broker integration (Phase 7) is optional and read-only first
-  (positions, balance). Any execution integration requires explicit
-  trader consent per action and hard risk limits.
+- Broker integration (Phase 7) is optional. Paper trading is the
+  default; any live execution requires explicit trader consent per
+  action (credentials configured + live trading explicitly enabled +
+  per-order confirmation) and hard risk limits — the risk engine
+  re-validates every order and a veto means no order.
 
 ## Data flow (live mode)
 

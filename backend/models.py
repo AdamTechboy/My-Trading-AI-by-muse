@@ -569,6 +569,93 @@ class RiskRequest(BaseModel):
 
 
 # ----------------------------------------------------------------------
+# Broker orders (Phase 7)
+#
+# An order is placed only through the execution gate
+# (``execution.py``): from an approved trade plan, or from manual
+# levels re-validated the same way. Paper is the default; a live
+# order needs credentials configured, live trading explicitly
+# enabled, and ``live_trading_confirmed`` true on the order itself.
+# ----------------------------------------------------------------------
+
+
+class BrokerOrderCreate(BaseModel):
+    """Place an order through the execution gate.
+
+    Exactly one source: ``trade_plan_id`` (the levels, instrument
+    and sizing come from that plan) or manual levels (``direction``,
+    ``instrument``, ``entry``, ``stop_loss``, ``take_profit``).
+    ``broker`` is ``paper`` by default; ``live`` is refused without
+    credentials (503) or without live trading enabled + confirmed
+    (403) — never silently downgraded to paper.
+    """
+
+    trade_plan_id: str | None = None
+    strategy_id: str | None = Field(
+        default=None,
+        description=(
+            "Plan to enforce for manual levels. Defaults to the "
+            "active plan."
+        ),
+    )
+    broker: str = Field(default="paper", pattern="^(paper|live)$")
+    entry_type: str = Field(default="market", pattern="^(market|limit)$")
+    direction: str | None = Field(default=None, pattern="^(BUY|SELL)$")
+    instrument: str | None = None
+    entry: float | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    take_profit_2: float | None = None
+    account_balance: float = Field(default=10000.0, gt=0)
+    risk_percent: float = Field(default=1.0, gt=0, le=100)
+    pip_size: float = Field(default=0.0001, gt=0)
+    pip_value_per_lot: float = Field(default=10.0, gt=0)
+    current_price: float | None = Field(
+        default=None,
+        description=(
+            "Current price, when known. A limit order fills "
+            "immediately when this price already crosses it."
+        ),
+    )
+    live_trading_confirmed: bool = Field(
+        default=False,
+        description=(
+            "Explicit confirmation that this is a REAL broker order. "
+            "Required for live orders, ignored for paper."
+        ),
+    )
+
+
+class BrokerPositionCloseRequest(BaseModel):
+    """Close a broker position.
+
+    ``exit_price`` defaults to the position's last seen price (the
+    entry price when no tick has been seen — an outcome of 0.0R).
+    """
+
+    exit_price: float | None = None
+    exit_reason: str = "trader closed the position"
+    direction: str | None = Field(
+        default=None,
+        pattern="^(BUY|SELL)$",
+        description=(
+            "Required only for a live close: OANDA closes by "
+            "instrument and side (long/short)."
+        ),
+    )
+
+
+class BrokerTickRequest(BaseModel):
+    """Feed one price tick to the paper broker (fills pending limit
+    orders whose limit the tick crosses, updates open positions'
+    unrealised P&L in R). An explicit trader-driven tick — the
+    monitoring loop never calls it on its own."""
+
+    instrument: str = Field(min_length=1)
+    price: float
+
+
+# ----------------------------------------------------------------------
 # The seeded default plan — the brief's example, exactly as specified.
 # Kept here (not only in the seed JSON) so the store can always fall
 # back to it when no data files exist yet.

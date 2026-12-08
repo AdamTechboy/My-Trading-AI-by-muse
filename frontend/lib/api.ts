@@ -551,10 +551,12 @@ export async function monitoringTick(
 }
 
 export async function confirmMonitoringEntry(
-  id: string
-): Promise<MonitoringSession> {
+  id: string,
+  placeOrder = false
+): Promise<MonitoringSession & { order?: BrokerOrder; order_placed?: boolean }> {
+  const query = placeOrder ? "?place_order=true" : "";
   return request<MonitoringSession>(
-    `/monitoring/sessions/${id}/confirm-entry`,
+    `/monitoring/sessions/${id}/confirm-entry${query}`,
     { method: "POST" }
   );
 }
@@ -915,4 +917,188 @@ export async function listBacktests(): Promise<BacktestRun[]> {
 
 export async function getBacktest(id: string): Promise<BacktestRun> {
   return request<BacktestRun>(`/backtests/${id}`);
+}
+
+// ----------------------------------------------------------------------
+// Broker (Phase 7)
+//
+// Paper is the default: simulated execution, labelled PAPER everywhere,
+// never presented as real trading. Live (OANDA practice) orders need
+// credentials configured, live trading explicitly enabled, and an
+// explicit per-order confirmation — a refused live order is never
+// silently downgraded to paper. Every order goes through the backend
+// execution gate, which re-validates the levels through the risk
+// engine; a veto means no order.
+// ----------------------------------------------------------------------
+
+export interface BrokerOrder {
+  id: string;
+  broker: "paper" | "live";
+  simulated: boolean;
+  label: string;
+  direction: "BUY" | "SELL";
+  instrument: string;
+  units_lots: number;
+  entry_type: "market" | "limit";
+  entry_price: number;
+  stop_loss: number;
+  take_profit: number;
+  take_profit_2: number | null;
+  trade_plan_id: string | null;
+  strategy_name: string | null;
+  risk_amount: number | null;
+  risk_reward_ratio: number | null;
+  status: "pending" | "filled" | "cancelled";
+  filled_price: number | null;
+  broker_order_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BrokerPosition {
+  id: string;
+  broker: "paper" | "live";
+  simulated: boolean;
+  label: string;
+  order_id: string | null;
+  trade_plan_id: string | null;
+  strategy_name: string | null;
+  direction: "BUY" | "SELL";
+  instrument: string;
+  units_lots: number;
+  entry_price: number;
+  stop_loss: number;
+  take_profit: number;
+  status: "open" | "closed";
+  last_price: number;
+  unrealised_pnl_r: number | null;
+  risk_amount: number | null;
+  risk_reward_ratio: number | null;
+  exit_price: number | null;
+  exit_reason: string | null;
+  outcome_r: number | null;
+  realised_amount: number | null;
+  created_at: string;
+  updated_at: string;
+  closed_at: string | null;
+}
+
+export interface BrokerStatus {
+  paper: { available: boolean; label: string };
+  live: {
+    configured: boolean;
+    live_trading_enabled: boolean;
+    label: string;
+  };
+  live_trading_enabled: boolean;
+  default_broker: string;
+  warning: string;
+}
+
+export interface BrokerAccount {
+  broker: "paper" | "live";
+  simulated: boolean;
+  label: string;
+  balance: number | string | null;
+  currency: string | null;
+  open_positions?: number;
+  nav?: number | string | null;
+  margin_available?: number | string | null;
+  note: string;
+}
+
+export interface BrokerOrderInput {
+  trade_plan_id?: string | null;
+  strategy_id?: string | null;
+  broker?: "paper" | "live";
+  entry_type?: "market" | "limit";
+  direction?: "BUY" | "SELL";
+  instrument?: string;
+  entry?: number;
+  stop_loss?: number;
+  take_profit?: number;
+  take_profit_2?: number | null;
+  account_balance?: number;
+  risk_percent?: number;
+  pip_size?: number;
+  pip_value_per_lot?: number;
+  current_price?: number | null;
+  live_trading_confirmed?: boolean;
+}
+
+export async function getBrokerStatus(): Promise<BrokerStatus> {
+  return request<BrokerStatus>("/broker/status");
+}
+
+export async function getBrokerAccount(
+  broker: "paper" | "live" = "paper"
+): Promise<BrokerAccount> {
+  return request<BrokerAccount>(`/broker/account?broker=${broker}`);
+}
+
+export async function placeBrokerOrder(
+  input: BrokerOrderInput
+): Promise<{ created: boolean; broker: string; order: BrokerOrder }> {
+  return request<{ created: boolean; broker: string; order: BrokerOrder }>(
+    "/broker/orders",
+    { method: "POST", body: JSON.stringify(input) }
+  );
+}
+
+export async function listBrokerOrders(
+  broker: "paper" | "live" = "paper"
+): Promise<BrokerOrder[]> {
+  const body = await request<{ orders: BrokerOrder[] }>(
+    `/broker/orders?broker=${broker}`
+  );
+  return body.orders;
+}
+
+export async function cancelBrokerOrder(
+  id: string,
+  broker: "paper" | "live" = "paper"
+): Promise<BrokerOrder> {
+  return request<BrokerOrder>(
+    `/broker/orders/${id}/cancel?broker=${broker}`,
+    { method: "POST" }
+  );
+}
+
+export async function listBrokerPositions(
+  broker: "paper" | "live" = "paper",
+  openOnly = false
+): Promise<BrokerPosition[]> {
+  const body = await request<{ positions: BrokerPosition[] }>(
+    `/broker/positions?broker=${broker}${openOnly ? "&open_only=true" : ""}`
+  );
+  return body.positions;
+}
+
+export async function closeBrokerPosition(
+  id: string,
+  exitPrice?: number,
+  broker: "paper" | "live" = "paper",
+  direction?: "BUY" | "SELL"
+): Promise<BrokerPosition> {
+  return request<BrokerPosition>(
+    `/broker/positions/${id}/close?broker=${broker}`,
+    {
+      method: "POST",
+      body: JSON.stringify(
+        exitPrice === undefined
+          ? { direction: direction ?? null }
+          : { exit_price: exitPrice, direction: direction ?? null }
+      ),
+    }
+  );
+}
+
+export async function brokerTick(
+  instrument: string,
+  price: number
+): Promise<{ filled: BrokerOrder[]; positions_updated: number }> {
+  return request<{ filled: BrokerOrder[]; positions_updated: number }>(
+    "/broker/tick",
+    { method: "POST", body: JSON.stringify({ instrument, price }) }
+  );
 }

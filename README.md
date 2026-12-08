@@ -76,10 +76,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | 1 | Trading strategy configuration | ✅ Built — strategy API + JSON store + frontend Strategy and Risk calc tabs |
 | 2 | Chart screenshot analysis | ✅ Built — vision read against the active plan, engine-validated verdict, frontend Analyse tab |
 | 3 | Automated entry, SL, TP and RR calculations | ✅ Built — approved setups become executable trade plans with management rules and a lifecycle; engine wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
-| 4 | Live screen-sharing and continuous analysis | ✅ Built — monitoring loop state machine + price feed (simulated, labelled, or live via FEED_API_KEY) + frontend Monitoring tab. Live screen-sharing/WebRTC frame sampling and broker execution are later work, not faked here |
+| 4 | Live screen-sharing and continuous analysis | ✅ Built — monitoring loop state machine + price feed (simulated, labelled, or live via FEED_API_KEY) + frontend Monitoring tab. Live screen-sharing/WebRTC frame sampling is later work, not faked here; broker execution arrived in Phase 7 (paper by default, live gated) |
 | 5 | Voice interaction and notifications | ✅ Built — HTTP-based voice (browser recording + provider STT/TTS) with a grounded command handler, safety rule, opt-in recording, and in-app notifications for monitoring events and analysis verdicts; frontend Voice tab + notifications panel in Monitoring. Full WebRTC live voice/screen-sharing is a later phase, not faked here |
 | 6 | Backtesting and performance tracking | ✅ Built — deterministic backtest engine (no lookahead, next-bar-open fills, Phase 3 management) + journal as the one record of live trades + performance computed only from logged trades; frontend Journal, Performance and Backtest tabs |
-| 7 | Optional broker integration | Not started |
+| 7 | Optional broker integration | ✅ Built — broker abstraction (PaperBroker + OANDA v20 practice adapter), execution gate (risk engine re-validates every order, veto = no order), paper default with live gated on credentials + explicit enable + per-order confirmation, frontend Broker tab; OANDA calls not yet verified against a real practice account |
 
 Phases 1–3 first. Do not attempt a fully autonomous real-time trading
 agent on day one.
@@ -231,10 +231,12 @@ plan, continuously, through the states in
    abandons an open trade.
 
 **What Phase 4 is not:** live screen-sharing over WebRTC (the
-frames the loop would sample in live mode) and broker execution are
-later work. The loop works from ticks, and it never executes a
-trade. Simulated prices are labelled simulation everywhere — they
-are never presented as live market data.
+frames the loop would sample in live mode) is later work. The loop
+works from ticks, and it never executes a trade on its own — the
+only execution from a monitoring session is the trader's explicit
+confirm with "place a paper order on confirm" ticked (Phase 7,
+paper only). Simulated prices are labelled simulation everywhere —
+they are never presented as live market data.
 
 ## The monitoring loop
 
@@ -401,6 +403,94 @@ the run record and in the UI.
 
 See [backend/README.md](backend/README.md).
 
+## Phase 7: how broker integration works
+
+The product can place and manage orders through a broker — with the
+risk engine as the gate and paper trading as the safe default.
+
+**The broker abstraction (`backend/broker.py`).** One interface,
+two implementations, mirroring the feed provider pattern:
+
+- **PaperBroker** — deterministic simulated execution, persisted in
+  `backend/data/runtime/broker.json`. Market orders fill immediately
+  **at the requested price** (the documented simulation assumption —
+  a real market fill is never at a guaranteed price); limit orders
+  fill at their limit price only when a price tick crosses them
+  (BUY: price at or below the limit; SELL: at or above it). No
+  partial fills, no slippage, no commission. Positions track entry,
+  stop loss, take profit, last price, unrealised P&L in R, and close
+  at the exit price the trader gives. Every paper order and position
+  is labelled **PAPER — simulated execution, not a real broker**,
+  and the paper account (starting balance `PAPER_ACCOUNT_BALANCE`,
+  default $10,000) moves only by realised paper closes.
+- **OandaBroker** — an adapter skeleton for the OANDA v20 REST API
+  on the practice host (`api-fxpractice.oanda.com`), configured only
+  by `OANDA_API_KEY` and `OANDA_ACCOUNT_ID`. It maps the interface
+  onto the real v20 calls (`POST /v3/accounts/{id}/orders`,
+  `PUT .../orders/{id}/cancel`, `GET .../orders`,
+  `GET .../openPositions`, `PUT .../positions/{instrument}/close`,
+  `GET .../summary`); units are base-currency units, signed
+  (positive BUY, negative SELL), 1 lot = 100,000 units, and
+  instruments are converted (`EUR/USD` ↔ `EUR_USD`).
+
+**Safety rules — non-negotiable, tested:**
+
+- **Paper is the default.** A real order needs ALL of: broker
+  credentials configured, live trading explicitly enabled
+  (`LIVE_TRADING_ENABLED=true` on the backend), AND the order coming
+  from an approved trade plan (or manual levels re-validated the same
+  way) with an explicit live-trading confirmation on the order
+  itself. A real order attempted without any of those is refused
+  with a clear error — never silently downgraded to paper, never
+  silently executed live.
+- **The risk engine gates every order.** `backend/execution.py`
+  re-validates the levels through `risk_engine.calculate_trade`
+  under the enforcing plan's minimum RR and maximum account risk
+  before anything is placed. A veto means no order, and the veto is
+  returned. Position size comes from that calculation, never from
+  the request.
+- **Nothing auto-executes.** The loop proposes and instructs; an
+  order is placed only when the trader asks for it — from the Broker
+  tab, or by ticking "place a paper order on confirm" when
+  confirming a monitoring CONFIRMATION (paper only, never live from
+  a confirm). A tick never places an order.
+- **A plan is executed once.** A plan that already has an order
+  linked returns that order instead of placing a second one; a
+  closed plan cannot be executed again.
+
+**The API (`GET /broker/status`, `POST /broker/orders`,
+`GET /broker/orders`, `GET /broker/orders/{id}`,
+`POST /broker/orders/{id}/cancel`, `GET /broker/positions`,
+`POST /broker/positions/{id}/close`, `GET /broker/account`,
+`POST /broker/tick`).** Closing a paper position writes the outcome
+in R into the one journal (source `broker_close` — exactly once)
+and closes the linked trade plan with it. `POST /broker/tick` feeds
+one explicit price tick to the paper broker (fills crossing limit
+orders, updates unrealised P&L in R); the monitoring loop never
+calls it on its own.
+
+**OANDA practice setup:**
+
+1. Create a practice account at OANDA.
+2. In the OANDA Hub, generate a personal access token (Manage API
+   Access) and note the account id (format `101-001-1234567-001`).
+3. Set `OANDA_API_KEY` and `OANDA_ACCOUNT_ID` in the backend's
+   `.env` (placeholders only in `.env.example` — never commit a real
+   token).
+4. Only when you want real orders to be possible at all, set
+   `LIVE_TRADING_ENABLED=true`. Even then, each live order still
+   needs its own explicit confirmation in the Broker tab.
+
+**What remains unverified against a real OANDA practice account:**
+no live OANDA call has been made from this code yet. The exact v20
+response shapes (OANDA returns transactions, not a flat order
+object, so the parsing in `OandaBroker.place_order` is the part
+most likely to need adjustment), the cancel response shape, the
+open-positions shape for a hedged account, and error bodies for
+rejected orders (insufficient margin, instrument halted) all need
+a live practice run — see the checklist in
+[backend/README.md](backend/README.md). Until then, use paper.
+
 ## Project layout
 
 ```text
@@ -412,10 +502,12 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, notification routes, journal + performance + backtest routes
-│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models + voice session + notification models + backtest request model
-│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store + voice session store + notification store + journal store + backtest store
+│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, notification routes, journal + performance + backtest routes, broker routes
+│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models + voice session + notification models + backtest request model + broker order models
+│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store + voice session store + notification store + journal store + backtest store + broker store
 │   ├── risk_engine.py
+│   ├── broker.py       # broker abstraction: PaperBroker (deterministic simulated execution) + OandaBroker (v20 practice adapter skeleton)
+│   ├── execution.py    # execution gate: re-validates levels through the risk engine, idempotency, routes paper/live
 │   ├── performance.py  # performance metrics as pure functions over the journal (live trades only)
 │   ├── backtest.py     # deterministic backtest engine: candle structure detection, signals, next-bar-open fills, Phase 3 management
 │   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
@@ -437,6 +529,8 @@ trading-ai/
 │   ├── test_notifications.py
 │   ├── test_backtest.py    # backtest engine (scripted candles, exact trades, no-lookahead, vetoes) + journal/performance/backtest API tests
 │   ├── test_performance.py # performance metric math on a hand-built journal
+│   ├── test_broker.py      # paper broker + broker API tests (fills, limit crossing, vetoes, live refusals, idempotency, position close -> journal + plan close, monitoring confirm place-order)
+│   ├── test_execution.py   # execution gate tests (idempotency, vetoes, closed plans, live refusals)
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -444,13 +538,14 @@ trading-ai/
 │   ├── Dockerfile
 │   └── .env.example
 ├── frontend/           # Next.js + TypeScript
-│   ├── app/page.tsx    # nine-tab shell
+│   ├── app/page.tsx    # ten-tab shell
 │   ├── components/
 │   │   ├── AnalyseTab.tsx
 │   │   ├── StrategyTab.tsx
 │   │   ├── RiskCalcTab.tsx
 │   │   ├── TradePlansTab.tsx
 │   │   ├── MonitoringTab.tsx
+│   │   ├── BrokerTab.tsx
 │   │   ├── VoiceTab.tsx
 │   │   ├── JournalTab.tsx
 │   │   ├── PerformanceTab.tsx

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import AnalyseTab from "../components/AnalyseTab";
 import BacktestTab from "../components/BacktestTab";
+import BrokerTab from "../components/BrokerTab";
 import JournalTab from "../components/JournalTab";
 import MonitoringTab from "../components/MonitoringTab";
 import PerformanceTab from "../components/PerformanceTab";
@@ -17,6 +18,7 @@ const TABS = [
   "Risk calc",
   "Trade plans",
   "Monitoring",
+  "Broker",
   "Voice",
   "Journal",
   "Performance",
@@ -96,6 +98,7 @@ export default function Home() {
         />
       )}
       {activeTab === "Monitoring" && <MonitoringTab />}
+      {activeTab === "Broker" && <BrokerTab />}
       {activeTab === "Voice" && <VoiceTab />}
       {activeTab === "Journal" && <JournalTab />}
       {activeTab === "Performance" && <PerformanceTab />}

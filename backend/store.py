@@ -829,6 +829,190 @@ class BacktestStore:
         return ordered[:limit]
 
 
+# ----------------------------------------------------------------------
+# Broker orders + positions (Phase 7)
+# ----------------------------------------------------------------------
+
+DEFAULT_BROKER_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_BROKER_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "broker.json",
+    )
+)
+
+
+class BrokerStore:
+    """Stored broker orders, positions and the paper account (Phase 7).
+
+    One file: ``backend/data/runtime/broker.json`` (gitignored).
+    Document shape::
+
+        {"account": {"balance": 10000.0, "currency": "USD"},
+         "orders": [...], "positions": [...]}
+
+    Only PAPER orders and positions live here. A live (OANDA) order
+    is never stored as if it were paper: live orders are fetched
+    from the broker when listed, and the paper account is never
+    mixed with a live balance. The paper account starts at
+    ``PAPER_ACCOUNT_BALANCE`` (default 10000) and is adjusted only
+    by realised paper closes (outcome in R x the order's risk
+    amount) — never by a live trade.
+
+    When the database is connected, this is replaced by a Supabase
+    table behind the same method names.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_BROKER_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._account: dict = {
+            "balance": float(
+                os.environ.get("PAPER_ACCOUNT_BALANCE", "10000") or 10000
+            ),
+            "currency": "USD",
+        }
+        self._orders: dict[str, dict] = {}
+        self._positions: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        if isinstance(data.get("account"), dict):
+            self._account = {
+                "balance": float(data["account"].get("balance", 10000.0)),
+                "currency": str(data["account"].get("currency", "USD")),
+            }
+        if isinstance(data.get("orders"), list):
+            for raw in data["orders"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._orders[raw["id"]] = raw
+        if isinstance(data.get("positions"), list):
+            for raw in data["positions"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._positions[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {
+            "account": self._account,
+            "orders": list(self._orders.values()),
+            "positions": list(self._positions.values()),
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="broker-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    # ------------------------------------------------------------ account
+
+    def get_account(self) -> dict:
+        """The paper account (balance + currency). A copy."""
+        return dict(self._account)
+
+    def adjust_balance(self, amount: float) -> dict:
+        """Adjust the paper balance by a realised amount (can be
+        negative) and persist it. Returns the updated account."""
+        self._account["balance"] = round(
+            self._account["balance"] + amount, 2
+        )
+        self._save()
+        return dict(self._account)
+
+    # ------------------------------------------------------------ orders
+
+    def create_order(self, order: dict) -> dict:
+        self._orders[order["id"]] = order
+        self._save()
+        return order
+
+    def get_order(self, order_id: str) -> dict | None:
+        return self._orders.get(order_id)
+
+    def list_orders(self, limit: int = 50) -> list[dict]:
+        ordered = sorted(
+            self._orders.values(),
+            key=lambda o: o.get("created_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
+
+    def update_order(self, order: dict) -> dict:
+        self._orders[order["id"]] = order
+        self._save()
+        return order
+
+    def find_order_for_trade_plan(self, trade_plan_id: str) -> dict | None:
+        """The live (non-cancelled) order placed from one trade plan.
+
+        The idempotency guard for the execution gate: a plan that
+        already has an order linked returns that order instead of
+        placing a second one. A cancelled order does not block a
+        fresh placement.
+        """
+        for order in self._orders.values():
+            if (
+                order.get("trade_plan_id") == trade_plan_id
+                and order.get("status") != "cancelled"
+            ):
+                return order
+        return None
+
+    # ------------------------------------------------------------ positions
+
+    def create_position(self, position: dict) -> dict:
+        self._positions[position["id"]] = position
+        self._save()
+        return position
+
+    def get_position(self, position_id: str) -> dict | None:
+        return self._positions.get(position_id)
+
+    def list_positions(
+        self, limit: int = 50, *, open_only: bool = False
+    ) -> list[dict]:
+        ordered = sorted(
+            self._positions.values(),
+            key=lambda p: p.get("created_at", ""),
+            reverse=True,
+        )
+        if open_only:
+            ordered = [p for p in ordered if p.get("status") == "open"]
+        return ordered[:limit]
+
+    def update_position(self, position: dict) -> dict:
+        self._positions[position["id"]] = position
+        self._save()
+        return position
+
+    def find_open_position_for_trade_plan(
+        self, trade_plan_id: str
+    ) -> dict | None:
+        for position in self._positions.values():
+            if (
+                position.get("trade_plan_id") == trade_plan_id
+                and position.get("status") == "open"
+            ):
+                return position
+        return None
+
+
 class StrategyStore:
     """Load/save trading plans as one JSON document.
 
