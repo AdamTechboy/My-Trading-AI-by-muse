@@ -21,6 +21,7 @@ import monitoring
 from models import MonitoringState
 from store import (
     AnalysisStore,
+    JournalStore,
     MonitoringSessionStore,
     NotificationStore,
     StrategyStore,
@@ -81,6 +82,9 @@ def client(tmp_path):
     notification_store = NotificationStore(
         runtime_path=tmp_path / "runtime" / "notifications.json"
     )
+    journal_store = JournalStore(
+        runtime_path=tmp_path / "runtime" / "journal.json"
+    )
     provider = MockVisionProvider(BUY_READING)
     main.app.dependency_overrides[main.get_store] = lambda: store
     main.app.dependency_overrides[main.get_analysis_store] = (
@@ -94,6 +98,9 @@ def client(tmp_path):
     )
     main.app.dependency_overrides[main.get_notification_store] = (
         lambda: notification_store
+    )
+    main.app.dependency_overrides[main.get_journal_store] = (
+        lambda: journal_store
     )
     main.app.dependency_overrides[main.get_vision_provider_dep] = (
         lambda: provider

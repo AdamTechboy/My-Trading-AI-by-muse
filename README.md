@@ -78,7 +78,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | 3 | Automated entry, SL, TP and RR calculations | ✅ Built — approved setups become executable trade plans with management rules and a lifecycle; engine wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
 | 4 | Live screen-sharing and continuous analysis | ✅ Built — monitoring loop state machine + price feed (simulated, labelled, or live via FEED_API_KEY) + frontend Monitoring tab. Live screen-sharing/WebRTC frame sampling and broker execution are later work, not faked here |
 | 5 | Voice interaction and notifications | ✅ Built — HTTP-based voice (browser recording + provider STT/TTS) with a grounded command handler, safety rule, opt-in recording, and in-app notifications for monitoring events and analysis verdicts; frontend Voice tab + notifications panel in Monitoring. Full WebRTC live voice/screen-sharing is a later phase, not faked here |
-| 6 | Backtesting and performance tracking | Not started |
+| 6 | Backtesting and performance tracking | ✅ Built — deterministic backtest engine (no lookahead, next-bar-open fills, Phase 3 management) + journal as the one record of live trades + performance computed only from logged trades; frontend Journal, Performance and Backtest tabs |
 | 7 | Optional broker integration | Not started |
 
 Phases 1–3 first. Do not attempt a fully autonomous real-time trading
@@ -350,6 +350,57 @@ produced the notification.
 See [docs/VOICE.md](docs/VOICE.md) and
 [backend/README.md](backend/README.md).
 
+## Phase 6: how backtesting + performance work
+
+The trader can test a saved plan against history and see honest
+performance numbers — computed only from their own logged trades,
+never seeded, simulated, or presented as a promise.
+
+**The journal is the one record of every live trade.** Closing a
+trade plan, a monitoring session reaching EXITED, and voice "log
+this trade" / "mark exit" all write to the same journal
+(`GET /journal`, newest first, `?strategy=` and `?instrument=`
+filters, `GET /journal/{id}`, `DELETE /journal/{id}`). A close is
+recorded once — the loop and the status endpoint both observe it,
+and the journal dedupes on the trade plan id. There is no endpoint
+to invent a journal entry. The Journal tab lists live trades only:
+backtest trades are never shown there.
+
+**Performance (`GET /performance`, the Performance tab) is computed
+only from closed live journal entries**: total trades, wins, losses,
+win rate, total/average R, average win/loss R, max drawdown in R,
+max consecutive losses, per-strategy and per-instrument breakdowns,
+and a cumulative-R curve (plain SVG). An empty journal returns all
+zeros, an empty curve and the note "no trades logged yet". Backtest
+trades are never counted — they live in their own store, and the
+filter refuses any entry marked as a backtest.
+
+**The backtest engine (`backend/backtest.py`, the Backtest tab)
+replays a saved plan bar by bar over historical candles.**
+Structure detection is deterministic code — swing highs/lows,
+liquidity sweeps, market structure shifts, displacement, fair value
+gaps, order blocks — so the plan's entry conditions can be evaluated
+on each bar using only candles up to and including that bar: a
+signal never uses a future candle. When all conditions are true,
+the engine proposes levels and passes them through the risk engine
+under the plan's minimum RR and maximum risk — a veto means no trade
+on that bar, and the veto is recorded on the signal. **Fills are at
+the next bar's open** (the price the trader could actually have
+got), with no slippage or commission modelled. Management follows
+the Phase 3 rules: breakeven at +1R, a 50% partial at TP1, exit at
+the stop loss, TP or invalidation. Each completed backtest trade
+records entry/exit bars, levels, outcome in R and the exit reason.
+
+Candle sources: `"simulated"` (the deterministic simulated feed —
+labelled on the run as simulated, never live market data) or
+`"live"` (the configured price feed's candles; without
+`FEED_API_KEY` the run is refused with a 503, never silently
+simulated). **Backtest results describe the tested history only —
+past performance is not a promise** — and are labelled as such on
+the run record and in the UI.
+
+See [backend/README.md](backend/README.md).
+
 ## Project layout
 
 ```text
@@ -361,10 +412,12 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, notification routes
-│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models + voice session + notification models
-│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store + voice session store + notification store + journal store
+│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, notification routes, journal + performance + backtest routes
+│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models + voice session + notification models + backtest request model
+│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store + voice session store + notification store + journal store + backtest store
 │   ├── risk_engine.py
+│   ├── performance.py  # performance metrics as pure functions over the journal (live trades only)
+│   ├── backtest.py     # deterministic backtest engine: candle structure detection, signals, next-bar-open fills, Phase 3 management
 │   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
 │   ├── vision.py       # vision provider abstraction (OpenAI-compatible)
 │   ├── vision_mock.py  # mock provider for tests / offline demos
@@ -382,6 +435,8 @@ trading-ai/
 │   ├── test_monitoring.py
 │   ├── test_voice.py
 │   ├── test_notifications.py
+│   ├── test_backtest.py    # backtest engine (scripted candles, exact trades, no-lookahead, vetoes) + journal/performance/backtest API tests
+│   ├── test_performance.py # performance metric math on a hand-built journal
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -389,7 +444,7 @@ trading-ai/
 │   ├── Dockerfile
 │   └── .env.example
 ├── frontend/           # Next.js + TypeScript
-│   ├── app/page.tsx    # eight-tab shell
+│   ├── app/page.tsx    # nine-tab shell
 │   ├── components/
 │   │   ├── AnalyseTab.tsx
 │   │   ├── StrategyTab.tsx
@@ -397,6 +452,9 @@ trading-ai/
 │   │   ├── TradePlansTab.tsx
 │   │   ├── MonitoringTab.tsx
 │   │   ├── VoiceTab.tsx
+│   │   ├── JournalTab.tsx
+│   │   ├── PerformanceTab.tsx
+│   │   ├── BacktestTab.tsx
 │   │   └── NotificationsPanel.tsx
 │   └── lib/api.ts      # typed API client (no risk maths here)
 ├── supabase/

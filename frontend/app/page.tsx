@@ -2,18 +2,14 @@
 
 import { useState } from "react";
 import AnalyseTab from "../components/AnalyseTab";
+import BacktestTab from "../components/BacktestTab";
+import JournalTab from "../components/JournalTab";
 import MonitoringTab from "../components/MonitoringTab";
+import PerformanceTab from "../components/PerformanceTab";
 import RiskCalcTab from "../components/RiskCalcTab";
 import StrategyTab from "../components/StrategyTab";
 import TradePlansTab from "../components/TradePlansTab";
 import VoiceTab from "../components/VoiceTab";
-
-const PLACEHOLDERS: Record<string, string> = {
-  Journal:
-    "Every analysed setup and its outcome, logged in R. Voice sessions can be attached to entries. (Phase 6)",
-  Performance:
-    "Win rate, total and average R, drawdown and a cumulative-R curve — computed only from your own logged trades. Nothing is seeded or promised. (Phase 6)",
-};
 
 const TABS = [
   "Analyse",
@@ -24,6 +20,7 @@ const TABS = [
   "Voice",
   "Journal",
   "Performance",
+  "Backtest",
 ] as const;
 type Tab = (typeof TABS)[number];
 
@@ -100,22 +97,9 @@ export default function Home() {
       )}
       {activeTab === "Monitoring" && <MonitoringTab />}
       {activeTab === "Voice" && <VoiceTab />}
-      {activeTab !== "Analyse" &&
-        activeTab !== "Strategy" &&
-        activeTab !== "Risk calc" &&
-        activeTab !== "Trade plans" &&
-        activeTab !== "Monitoring" &&
-        activeTab !== "Voice" && (
-          <div>
-            <h2>{activeTab}</h2>
-            <p>{PLACEHOLDERS[activeTab]}</p>
-            <p style={{ fontSize: 13, color: "#555" }}>
-              This tab is a placeholder for now. Phases 1–5 built
-              Analyse, Strategy, Risk calc, Trade plans, Monitoring
-              and Voice; the other tabs arrive with their phases.
-            </p>
-          </div>
-        )}
+      {activeTab === "Journal" && <JournalTab />}
+      {activeTab === "Performance" && <PerformanceTab />}
+      {activeTab === "Backtest" && <BacktestTab />}
     </main>
   );
 }

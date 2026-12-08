@@ -1,21 +1,21 @@
-"""Trading AI backend — FastAPI (Phase 5).
+"""Trading AI backend — FastAPI (Phase 6).
 
-Phase 5: voice + notifications. Voice is the primary interface
-during live monitoring — the trader speaks (HTTP-based recording +
-provider STT/TTS in this phase; full WebRTC transport is later
-work and is not faked here), the assistant answers out loud from a
-grounded command handler, and monitoring events become spoken
-alerts and in-app notifications. Spoken instructions are always
-mirrored as text on screen — voice is never the only record of an
-instruction.
+Phase 6: backtesting + performance tracking. A saved plan can be
+replayed over historical candles by the deterministic engine in
+``backtest.py`` (no lookahead, fills at the next bar's open), the
+journal is the one record of every live trade (trade-plan closes,
+monitoring exits, voice logs), and GET /performance computes
+metrics only from those logged live trades — never seeded,
+simulated, or presented as a promise. Backtest trades live in
+their own store and are never counted in live performance.
 
-Phases 1–4: strategy configuration, chart screenshot analysis,
-executable trade plans, and the live monitoring loop (see
-docs/MONITORING_LOOP.md). Prices come from the feed (``feed.py``):
-a deterministic simulated feed for demos and tests, or an
-authorised broker / licensed market-data feed in live mode. A vetoed
-setup can never become a confirmation, and the loop never moves a
-stop loss further from entry.
+Phases 1–5: strategy configuration, chart screenshot analysis,
+executable trade plans, the live monitoring loop (see
+docs/MONITORING_LOOP.md), and voice + notifications. Prices come
+from the feed (``feed.py``): a deterministic simulated feed for
+demos and tests, or an authorised broker / licensed market-data
+feed in live mode. A vetoed setup can never become a confirmation,
+and the loop never moves a stop loss further from entry.
 
 Storage is the JSON-file store in ``store.py`` (local dev). It is
 replaced by Supabase when the database is connected; the API shapes
@@ -38,6 +38,8 @@ import monitoring
 import notifications
 import voice_commands
 from analysis import build_vision_prompt, evaluate_reading, parse_vision_reading
+from backtest import run_backtest
+from performance import performance_summary
 from feed import (
     FEED_NOT_CONFIGURED_MESSAGE,
     SIMULATED_LABEL,
@@ -48,6 +50,7 @@ from feed import (
     get_price_feed,
 )
 from models import (
+    BacktestCreateRequest,
     MonitoringSession,
     MonitoringSessionCreate,
     MonitoringState,
@@ -71,6 +74,7 @@ from notifications import emit_notification
 from risk_engine import calculate_trade
 from store import (
     AnalysisStore,
+    BacktestStore,
     JournalStore,
     MonitoringSessionStore,
     NotificationStore,
@@ -102,7 +106,7 @@ app = FastAPI(
         "Personal AI trading assistant. Analyses charts against the "
         "trader's own saved plan. Not financial advice."
     ),
-    version="0.6.0",
+    version="0.7.0",
 )
 
 # The frontend (Next.js, localhost:3000 in dev) calls this API from the
@@ -130,6 +134,7 @@ _monitoring_store: MonitoringSessionStore | None = None
 _voice_store: VoiceSessionStore | None = None
 _notification_store: NotificationStore | None = None
 _journal_store: JournalStore | None = None
+_backtest_store: BacktestStore | None = None
 
 
 def get_store() -> StrategyStore:
@@ -186,6 +191,14 @@ def get_journal_store() -> JournalStore:
     if _journal_store is None:
         _journal_store = JournalStore()
     return _journal_store
+
+
+def get_backtest_store() -> BacktestStore:
+    """Return the process-wide backtest store (overridable in tests)."""
+    global _backtest_store
+    if _backtest_store is None:
+        _backtest_store = BacktestStore()
+    return _backtest_store
 
 
 def get_voice_provider_dep() -> VoiceProvider | None:
@@ -265,7 +278,7 @@ def _out(plan, store: StrategyStore) -> dict:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "service": "trading-ai-backend", "version": "0.6.0"}
+    return {"status": "ok", "service": "trading-ai-backend", "version": "0.7.0"}
 
 
 # ---------------------------------------------------------------- risk
@@ -841,12 +854,15 @@ def update_trade_plan_status(
     plan_id: str,
     req: TradePlanStatusUpdate,
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
 ) -> dict:
     """Move a trade plan through its lifecycle.
 
     planned -> active -> managed -> closed (active may also close
     directly). Closing requires ``outcome_r`` — the realised result
-    in R. An invalid transition is a 409.
+    in R. An invalid transition is a 409. Closing also writes the
+    trade to the journal (source ``trade_plan_close``) — once; a
+    close already recorded by the monitoring loop is not duplicated.
     """
     raw = trade_plan_store.get(plan_id)
     if raw is None:
@@ -862,6 +878,24 @@ def update_trade_plan_status(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     trade_plan_store.update(updated.model_dump(mode="json"))
+    if (
+        req.status is TradePlanStatus.CLOSED
+        and updated.outcome_r is not None
+    ):
+        _journal_trade_close(
+            journal_store,
+            source="trade_plan_close",
+            strategy_name=updated.strategy_name,
+            instrument=updated.instrument,
+            timeframe=updated.timeframe,
+            direction=updated.direction,
+            entry=updated.entry,
+            stop_loss=updated.stop_loss,
+            take_profit=updated.take_profit,
+            outcome_r=updated.outcome_r,
+            trade_plan_id=updated.id,
+            analysis_id=updated.analysis_id,
+        )
     return {
         "updated": True,
         "trade_plan": updated.model_dump(mode="json"),
@@ -876,6 +910,59 @@ def delete_trade_plan(
     """Delete a trade plan."""
     if not trade_plan_store.delete(plan_id):
         raise HTTPException(status_code=404, detail="trade plan not found")
+
+
+# ------------------------------------------------------------ journal
+# Phase 6: the journal is the one record of every live trade.
+# Trade-plan closes, monitoring exits and voice logs all land here;
+# backtest trades never do (they live in the backtest store).
+
+
+def _journal_trade_close(
+    journal_store: JournalStore,
+    *,
+    source: str,
+    strategy_name: str,
+    instrument: str,
+    timeframe: str,
+    direction: str,
+    entry: float,
+    stop_loss: float,
+    take_profit: float,
+    outcome_r: float,
+    trade_plan_id: str | None = None,
+    monitoring_session_id: str | None = None,
+    analysis_id: str | None = None,
+) -> dict | None:
+    """Record a closed live trade in the journal, once.
+
+    A trade plan closes once, but two paths can observe the close
+    (the monitoring loop's EXITED sync and the status endpoint), so
+    a closed entry for the same trade plan is never written twice.
+    Returns the entry, or None when one already exists for that plan.
+    """
+    if trade_plan_id is not None:
+        existing = journal_store.find_closed_for_trade_plan(trade_plan_id)
+        if existing is not None:
+            return None
+    return journal_store.create(
+        {
+            "source": source,
+            "strategy_name": strategy_name,
+            "instrument": instrument,
+            "timeframe": timeframe,
+            "direction": direction,
+            "entry": entry,
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "outcome_r": outcome_r,
+            "status": "closed",
+            "closed_at": datetime.now(timezone.utc).isoformat(),
+            "trade_plan_id": trade_plan_id,
+            "monitoring_session_id": monitoring_session_id,
+            "analysis_id": analysis_id,
+        }
+    )
 
 
 # ------------------------------------------------------------ monitoring
@@ -1074,6 +1161,7 @@ def monitoring_tick(
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
     notification_store: NotificationStore = Depends(get_notification_store),
+    journal_store: JournalStore = Depends(get_journal_store),
     feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
 ) -> dict:
     """Feed one observation to a session and advance the loop.
@@ -1196,6 +1284,32 @@ def monitoring_tick(
         updated, prev_state, prev_trade, trade_plan_store
     )
     monitoring_store.update(updated.model_dump(mode="json"))
+    # Phase 6: the EXITED outcome is a live trade — write it to the
+    # journal (source ``monitoring_exit``). The linked trade plan
+    # was already closed by _sync_trade_plan_with_session above; the
+    # journal helper dedupes on the plan id, so the same exit is
+    # never recorded twice.
+    if (
+        updated.state is MonitoringState.EXITED
+        and prev_state is not MonitoringState.EXITED
+        and updated.outcome_r is not None
+        and updated.trade is not None
+    ):
+        trade = updated.trade
+        _journal_trade_close(
+            journal_store,
+            source="monitoring_exit",
+            strategy_name=updated.strategy_name,
+            instrument=updated.instrument,
+            timeframe=updated.timeframe,
+            direction=str(trade.get("direction", "")),
+            entry=float(trade["entry"]),
+            stop_loss=float(trade["stop_loss"]),
+            take_profit=float(trade["take_profit"]),
+            outcome_r=updated.outcome_r,
+            trade_plan_id=updated.trade_plan_id,
+            monitoring_session_id=updated.id,
+        )
     # Phase 5: notify on the loop events that matter — a
     # CONFIRMATION issued, a management instruction, an EXITED
     # outcome. A plain "hold" tick is not a notification.
@@ -1492,6 +1606,15 @@ def _apply_voice_action(
         detail = result.action_detail
         entry = journal_store.create(
             {
+                "source": "voice_log",
+                "strategy_name": (
+                    ctx.plan.name if ctx.plan is not None else None
+                ),
+                "timeframe": (
+                    ctx.monitoring_session.timeframe
+                    if ctx.monitoring_session is not None
+                    else None
+                ),
                 "voice_session_id": voice_session.id,
                 "monitoring_session_id": voice_session.monitoring_session_id,
                 "trade_plan_id": (
@@ -1871,3 +1994,168 @@ def mark_all_notifications_read(
 ) -> dict:
     """Mark every notification read."""
     return {"marked_read": notification_store.mark_all_read()}
+
+
+# ------------------------------------------------------------ journal
+# Phase 6: the journal is the one record of every live trade.
+# Entries are written by trade-plan closes, monitoring exits and
+# voice logs — there is no endpoint to invent a journal entry, so
+# the numbers in GET /performance can only come from real, logged
+# trades. Backtest trades are never stored here.
+
+
+@app.get("/journal")
+def list_journal(
+    strategy: str | None = Query(default=None),
+    instrument: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    journal_store: JournalStore = Depends(get_journal_store),
+) -> dict:
+    """Journal entries, newest first — live trades only.
+
+    ``?strategy=`` matches the plan name exactly, ``?instrument=``
+    the instrument exactly. Backtest trades never appear here.
+    """
+    return {
+        "entries": journal_store.list(
+            limit=limit, strategy=strategy, instrument=instrument
+        )
+    }
+
+
+@app.get("/journal/{entry_id}")
+def get_journal_entry(
+    entry_id: str,
+    journal_store: JournalStore = Depends(get_journal_store),
+) -> dict:
+    """One journal entry by id."""
+    entry = journal_store.get(entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="journal entry not found")
+    return entry
+
+
+@app.delete("/journal/{entry_id}", status_code=204)
+def delete_journal_entry(
+    entry_id: str,
+    journal_store: JournalStore = Depends(get_journal_store),
+) -> None:
+    """Delete a journal entry. The trade is then gone from
+    performance too — the dashboard only ever counts what is
+    logged."""
+    if not journal_store.delete(entry_id):
+        raise HTTPException(status_code=404, detail="journal entry not found")
+
+
+# ------------------------------------------------------------ performance
+# Phase 6: metrics computed only from the trader's own closed live
+# journal entries. Nothing is seeded, simulated, or presented as a
+# promise.
+
+
+@app.get("/performance")
+def get_performance(
+    journal_store: JournalStore = Depends(get_journal_store),
+) -> dict:
+    """Live performance: metrics + cumulative-R series + breakdowns.
+
+    Computed only from closed live journal entries (trade-plan
+    closes, monitoring exits, voice logs). An empty journal returns
+    all zeros, an empty series and the note "no trades logged yet"
+    — never fabricated numbers. Backtest trades are never counted.
+    """
+    return performance_summary(journal_store.list(limit=10000))
+
+
+# ------------------------------------------------------------ backtests
+# Phase 6: replay a saved plan over historical candles. Deterministic
+# (same plan, same candles, same result), no lookahead, fills at the
+# next bar's open. Results are descriptive of the tested history
+# only — past performance is not a promise — and are stored
+# separately from the journal, never counted in live performance.
+
+
+@app.post("/backtests", status_code=201)
+def run_backtest_endpoint(
+    req: BacktestCreateRequest,
+    store: StrategyStore = Depends(get_store),
+    backtest_store: BacktestStore = Depends(get_backtest_store),
+    feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
+) -> dict:
+    """Run a backtest and store the result.
+
+    ``candle_source`` is "simulated" (deterministic simulated feed,
+    labelled — for tests and demos) or "live" (the configured price
+    feed's candles; without FEED_API_KEY this is an honest 503,
+    never a silent fall-back to simulation).
+    """
+    if req.strategy_id is not None:
+        plan = store.get(req.strategy_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="strategy plan not found")
+    else:
+        plan = store.get_active()
+        if plan is None:
+            raise HTTPException(status_code=404, detail="no active trading plan")
+
+    if req.candle_source == "live":
+        if feed is None:
+            raise HTTPException(
+                status_code=503, detail=FEED_NOT_CONFIGURED_MESSAGE
+            )
+        try:
+            candles = feed.recent_candles(
+                req.instrument, req.timeframe, req.candle_limit
+            )
+        except FeedError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"price feed failed: {exc}"
+            ) from exc
+        candle_origin = "live"
+    else:
+        candles = SimulatedFeed().recent_candles(
+            req.instrument, req.timeframe, req.candle_limit
+        )
+        candle_origin = "simulated"
+
+    if not candles:
+        raise HTTPException(
+            status_code=422,
+            detail="the price feed returned no candles for this instrument and timeframe",
+        )
+
+    result = run_backtest(
+        plan,
+        candles,
+        instrument=req.instrument,
+        timeframe=req.timeframe,
+        candle_source=req.candle_source,
+        candle_origin=candle_origin,
+        account_balance=req.account_balance,
+        risk_percent=req.risk_percent,
+        pip_size=req.pip_size,
+        pip_value_per_lot=req.pip_value_per_lot,
+    )
+    stored = backtest_store.create(result)
+    return stored
+
+
+@app.get("/backtests")
+def list_backtests(
+    limit: int = Query(default=20, ge=1, le=100),
+    backtest_store: BacktestStore = Depends(get_backtest_store),
+) -> dict:
+    """Past backtest runs, newest first."""
+    return {"backtests": backtest_store.list(limit=limit)}
+
+
+@app.get("/backtests/{run_id}")
+def get_backtest(
+    run_id: str,
+    backtest_store: BacktestStore = Depends(get_backtest_store),
+) -> dict:
+    """One backtest run by id."""
+    run = backtest_store.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="backtest not found")
+    return run

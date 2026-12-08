@@ -573,15 +573,30 @@ DEFAULT_JOURNAL_FILE = Path(
 
 
 class JournalStore:
-    """Stored journal entries (Phase 5, local dev — minimal).
+    """Stored journal entries (Phase 6: first-class store).
 
     One file: ``backend/data/runtime/journal.json`` (gitignored).
-    Phase 5 only needs the journal as the thing voice commands write
-    to: "log this trade" creates an open entry from the live trade,
-    "mark exit" closes it with the outcome in R. Phase 6 builds the
-    journal tab and the performance dashboard on top of these
-    entries — the record shape is the same as the ``journal_entries``
-    table in ``supabase/schema.sql``.
+    This is the ONE journal every writer lands in:
+
+    * ``trade_plan_close`` — a trade plan closed with an outcome in R
+      (``POST /trade-plans/{id}/status`` to ``closed``).
+    * ``monitoring_exit`` — a monitoring session reached EXITED with
+      an outcome in R (``POST /monitoring/sessions/{id}/tick``).
+    * ``voice_log`` — "log this trade" / "mark exit" from a voice
+      session (Phase 5). The voice-session link is cleared, not the
+      entry, when the voice session is deleted.
+    * ``backtest`` — reserved: backtest trades are stored separately
+      in ``BacktestStore`` and NEVER land in the journal, so live
+      performance can never be polluted by a backtest. The
+      performance module refuses any ``backtest`` entry anyway.
+
+    Entry shape (see the ``journal_entries`` table in
+    ``supabase/schema.sql``): id, created_at, instrument, timeframe,
+    direction, entry, stop_loss, take_profit, strategy_name,
+    outcome_r, status (``open`` | ``closed``), closed_at, source,
+    and links (trade_plan_id, monitoring_session_id,
+    voice_session_id, analysis_id) when one exists. Open entries
+    have ``outcome_r`` None and are never counted in performance.
     """
 
     def __init__(
@@ -639,14 +654,51 @@ class JournalStore:
     def get(self, entry_id: str) -> dict | None:
         return self._entries.get(entry_id)
 
-    def list(self, limit: int = 50) -> list[dict]:
-        """Most recent journal entries first."""
+    def list(
+        self,
+        limit: int = 50,
+        *,
+        strategy: str | None = None,
+        instrument: str | None = None,
+    ) -> list[dict]:
+        """Most recent journal entries first, optionally filtered.
+
+        ``strategy`` matches ``strategy_name`` exactly; ``instrument``
+        matches ``instrument`` exactly. Backtest trades are never
+        stored here, so the list is live trades only.
+        """
         ordered = sorted(
             self._entries.values(),
             key=lambda e: e.get("created_at", ""),
             reverse=True,
         )
+        if strategy is not None:
+            ordered = [e for e in ordered if e.get("strategy_name") == strategy]
+        if instrument is not None:
+            ordered = [e for e in ordered if e.get("instrument") == instrument]
         return ordered[:limit]
+
+    def find_closed_for_trade_plan(self, trade_plan_id: str) -> dict | None:
+        """The closed journal entry for one trade plan, if any.
+
+        A plan closes once — this is the idempotency guard so a
+        close recorded by the monitoring loop is not recorded again
+        by the status endpoint (or vice versa).
+        """
+        for entry in self._entries.values():
+            if (
+                entry.get("trade_plan_id") == trade_plan_id
+                and entry.get("status") == "closed"
+            ):
+                return entry
+        return None
+
+    def delete(self, entry_id: str) -> bool:
+        if entry_id not in self._entries:
+            return False
+        del self._entries[entry_id]
+        self._save()
+        return True
 
     def update(self, entry: dict) -> dict:
         """Persist an updated journal entry (e.g. closed with outcome)."""
@@ -684,6 +736,97 @@ class JournalStore:
                 changed = True
         if changed:
             self._save()
+
+
+# ----------------------------------------------------------------------
+# Backtest runs (Phase 6)
+# ----------------------------------------------------------------------
+
+DEFAULT_BACKTEST_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_BACKTEST_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "backtests.json",
+    )
+)
+
+
+class BacktestStore:
+    """Stored backtest runs (Phase 6, local dev).
+
+    One file: ``backend/data/runtime/backtests.json`` (gitignored).
+    Each record is one ``run_backtest`` result (strategy, instrument,
+    timeframe, candle source + origin, trade list with entry/exit
+    bars and exit reasons, signals, metrics for that run only, and
+    the labelling note) plus id and created_at.
+
+    Backtest trades live ONLY here — never in the journal, and never
+    counted in GET /performance. A backtest result is a description
+    of the tested history, never a promise about live trading.
+
+    When the database is connected, this is replaced by a Supabase
+    table behind the same method names.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_BACKTEST_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._runs: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(data.get("runs"), list):
+            for raw in data["runs"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._runs[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"runs": list(self._runs.values())}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="backtests-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def create(self, run: dict) -> dict:
+        """Store a backtest run; adds id and created_at."""
+        from datetime import datetime, timezone
+
+        stored = {
+            "id": _new_id(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            **run,
+        }
+        self._runs[stored["id"]] = stored
+        self._save()
+        return stored
+
+    def get(self, run_id: str) -> dict | None:
+        return self._runs.get(run_id)
+
+    def list(self, limit: int = 50) -> list[dict]:
+        """Most recent backtest runs first."""
+        ordered = sorted(
+            self._runs.values(),
+            key=lambda r: r.get("created_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
 
 
 class StrategyStore:

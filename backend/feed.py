@@ -163,17 +163,26 @@ class SimulatedFeed:
     def recent_candles(
         self, instrument: str, timeframe: str, limit: int = 20
     ) -> list[Candle]:
-        # Candles are derived from the walk: one candle per tick, with
-        # the close at the walk price. Deterministic, labelled.
+        # Candles are derived from the walk: one candle per tick,
+        # the open at the walk price, the close at the next walk
+        # price (so the series is continuous), and a small
+        # deterministic wick each side so the candles have a real
+        # range — structure (swings, sweeps, shifts) can actually
+        # form, which a flat candle series could never produce.
+        # Deterministic: the same (start_price, seed, pip_size)
+        # always produces the same candles. Labelled simulated.
         candles: list[Candle] = []
         for i in range(max(limit, 0)):
-            close = self._walk_price(i)
+            open_price = self._walk_price(i)
+            close = self._walk_price(i + 1)
+            wick_rng = random.Random(self.seed * 1000 + i)
+            wick = wick_rng.randint(0, 3) * self.pip_size
             candles.append(
                 Candle(
                     time=f"simulated-tick-{i}",
-                    open=close,
-                    high=close,
-                    low=close,
+                    open=open_price,
+                    high=round(max(open_price, close) + wick, 5),
+                    low=round(min(open_price, close) - wick, 5),
                     close=close,
                 )
             )

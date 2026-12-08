@@ -18,7 +18,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from store import AnalysisStore, StrategyStore, TradePlanStore
+from store import (
+    AnalysisStore,
+    JournalStore,
+    NotificationStore,
+    StrategyStore,
+    TradePlanStore,
+)
 from test_analysis import BUY_READING, LOW_RR_READING, PNG_1X1, set_provider
 from vision_mock import MockVisionProvider
 
@@ -61,6 +67,12 @@ def client(tmp_path):
     trade_plan_store = TradePlanStore(
         runtime_path=tmp_path / "runtime" / "trade_plans.json"
     )
+    journal_store = JournalStore(
+        runtime_path=tmp_path / "runtime" / "journal.json"
+    )
+    notification_store = NotificationStore(
+        runtime_path=tmp_path / "runtime" / "notifications.json"
+    )
     provider = MockVisionProvider(BUY_READING)
     main.app.dependency_overrides[main.get_store] = lambda: store
     main.app.dependency_overrides[main.get_analysis_store] = (
@@ -68,6 +80,12 @@ def client(tmp_path):
     )
     main.app.dependency_overrides[main.get_trade_plan_store] = (
         lambda: trade_plan_store
+    )
+    main.app.dependency_overrides[main.get_journal_store] = (
+        lambda: journal_store
+    )
+    main.app.dependency_overrides[main.get_notification_store] = (
+        lambda: notification_store
     )
     main.app.dependency_overrides[main.get_vision_provider_dep] = (
         lambda: provider

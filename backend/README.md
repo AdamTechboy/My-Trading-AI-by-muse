@@ -13,7 +13,12 @@ instructing the trader at each step, with prices from a simulated
 feed (labelled) or a licensed market-data feed. Phase 5: voice +
 notifications — HTTP-based voice (browser recording + provider
 STT/TTS) with a grounded command handler, and in-app notifications
-for monitoring events and analysis verdicts.
+for monitoring events and analysis verdicts. Phase 6: backtesting +
+performance tracking — a deterministic engine replays a saved plan
+over historical candles (no lookahead, fills at the next bar's
+open), the journal is the one record of every live trade, and
+performance is computed only from those logged trades; backtest
+trades live separately and are never counted as live performance.
 
 ## Run
 
@@ -72,6 +77,13 @@ python3 -m pytest . -v
 | `GET /notifications` | Most recent notifications, newest first (`?unread_only=1`) |
 | `POST /notifications/{id}/read` | Mark one notification read |
 | `POST /notifications/read-all` | Mark every notification read |
+| `GET /journal` | Journal entries, newest first (`?strategy=`, `?instrument=`) — live trades only |
+| `GET /journal/{id}` | One journal entry |
+| `DELETE /journal/{id}` | Delete a journal entry (204) |
+| `GET /performance` | Live performance: metrics + cumulative-R series + breakdowns |
+| `POST /backtests` | Run a backtest: replay a plan over candles (201) |
+| `GET /backtests` | Past backtest runs, newest first |
+| `GET /backtests/{id}` | One backtest run |
 
 ### Strategy enforcement
 
@@ -406,6 +418,79 @@ An optional webhook forwards every notification as JSON:
 A failed webhook delivery is logged (`trading_ai.notifications`)
 and never breaks the request that produced the notification.
 
+### Journal, performance and backtests (`GET /journal`, `GET /performance`, `POST /backtests`)
+
+**The journal is the one record of every live trade.** Entries are
+written by three writers only — closing a trade plan
+(`source: trade_plan_close`), a monitoring session reaching EXITED
+(`monitoring_exit`), and voice "log this trade" / "mark exit"
+(`voice_log`). There is no endpoint to invent a journal entry, so
+the numbers in `GET /performance` can only come from real, logged
+trades. A plan's close is recorded once: the monitoring loop and
+the status endpoint both observe it, and the journal dedupes on the
+trade plan id. Entries carry the levels, the outcome in R, the
+strategy/plan name, and links to the trade plan, monitoring session,
+voice session or analysis when one exists.
+
+**Performance (`GET /performance`) is computed only from closed
+live journal entries** — `performance.py` is pure functions over
+the journal: total trades, wins, losses, win rate, total/average R,
+average win/loss R, max drawdown in R (from the cumulative-R curve),
+max consecutive losses, per-strategy and per-instrument breakdowns,
+and the cumulative-R series (one point per trade, in trade order).
+An empty journal returns all zeros, an empty series and the note
+"no trades logged yet" — never fabricated numbers. Backtest trades
+are never counted: they live in their own store, and the filter
+refuses any entry whose source is `backtest`.
+
+**The backtest engine (`backtest.py`) is deterministic and has no
+lookahead.** It replays a saved plan bar by bar over historical
+candles:
+
+* **Structure detection** is deterministic code: swing highs/lows
+  over a 2-bar lookback (a swing is only confirmed once the lookback
+  bars after it have closed), liquidity sweeps (a wick beyond a
+  prior swing level that closes back inside), market structure
+  shifts (a close beyond the most recent swing level), displacement
+  (a strong impulsive candle, ≥1.5× the median range of the previous
+  10 bars with a body of at least half the range), fair value gaps
+  and order blocks from displacement candles. A condition key the
+  engine cannot detect is reported as unevaluated — it can never
+  trigger a trade.
+* **Signals** are evaluated on each bar using only candles up to and
+  including that bar. When every entry condition is true for one
+  direction, the engine proposes a setup: invalidation is the swept
+  swing level, the stop loss sits 2 pips beyond it, and the fill is
+  at the **next bar's open** — the price the trader could actually
+  have got. The take profit is set at the plan's minimum RR from
+  the filled entry.
+* **Validation** goes through `risk_engine.calculate_trade` under the
+  plan's minimum RR and maximum account risk. A veto means no trade
+  on that bar, and the veto is recorded on the signal.
+* **Management** follows the Phase 3 rules exactly as the live loop
+  applies them: breakeven at +1R, a 50% partial at TP1 (which moves
+  the stop loss to entry), exit at the stop loss, at TP1/TP2, or on
+  a close beyond invalidation. Triggers are checked against each
+  bar's high/low (a wick through the stop really does stop you out).
+  One trade at a time; a trade still open at the last candle closes
+  at the last close, reason `end_of_data`. R accounting: the full
+  position risks 1R; a 50% partial at TP1 realises 0.5 × the TP1 RR
+  and the remainder is scored against the original stop loss, then
+  halved.
+* **Candle source** (`POST /backtests`: `candle_source`):
+  `"simulated"` uses the deterministic simulated feed — candles
+  derived from the seeded walk, labelled `simulated` on the run;
+  `"live"` uses the configured price feed's candles and is an honest
+  503 without `FEED_API_KEY`, never a silent fall-back to
+  simulation. Every candle's origin is labelled on the run.
+* **Honesty rules:** fills are at the next bar's open with no
+  slippage or commission modelled (the run record says so); the
+  daily-trade limit is a live-session rule and is not enforced on a
+  historical replay; backtest results describe the tested history
+  only — past performance is not a promise — and are stored in
+  their own store (`backend/data/runtime/backtests.json`), never in
+  the journal and never counted in `GET /performance`.
+
 ### CORS
 
 The frontend runs on `http://localhost:3000` in dev and calls this
@@ -430,6 +515,14 @@ product works with no database yet.
   otherwise the built-in default plan in `models.py`. A corrupt entry
   is skipped, never fatal.
 
+The same pattern holds for the other stores, all under
+`backend/data/runtime/` (gitignored): `analyses.json`,
+`trade_plans.json`, `monitoring_sessions.json`,
+`voice_sessions.json`, `notifications.json`, `journal.json` (the one
+journal — trade-plan closes, monitoring exits, voice logs) and
+`backtests.json` (backtest runs, kept separate from the journal so
+backtest trades can never be counted as live performance).
+
 ### Migration path to Supabase
 
 The tables already exist in `supabase/schema.sql` (`strategies`,
@@ -452,10 +545,12 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 
 | File | What it is |
 | --- | --- |
-| `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes |
-| `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan and monitoring session models |
-| `store.py` | JSON-file store for plans (seed + runtime), analysis log, trade plan store, monitoring session store |
+| `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, journal + performance + backtest routes |
+| `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan, monitoring session, voice and backtest request models |
+| `store.py` | JSON-file store for plans (seed + runtime), analysis log, trade plan store, monitoring session store, journal store, backtest store |
 | `risk_engine.py` | The deterministic risk engine — the only place risk numbers are computed |
+| `performance.py` | Performance metrics as pure functions over the journal (live trades only) |
+| `backtest.py` | Deterministic backtest engine: candle structure detection, signals, next-bar-open fills, Phase 3 management |
 | `analysis.py` | Vision prompt builder, strict reading parser, rule evaluation |
 | `vision.py` | Vision provider abstraction + OpenAI-compatible implementation |
 | `vision_mock.py` | Mock vision provider for tests and offline demos |
@@ -474,6 +569,8 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `test_monitoring.py` | Monitoring loop tests — states, vetoes, management, feed honesty |
 | `test_voice.py` | Voice session + command handler tests (mock provider, no API key needed) |
 | `test_notifications.py` | Notification creation + webhook + read tests |
+| `test_backtest.py` | Backtest engine tests (scripted candles, exact trades, no-lookahead, vetoes) + journal/performance/backtest API tests |
+| `test_performance.py` | Performance metric math on a hand-built journal |
 | `data/strategies.json` | Seed: the default plan |
 | `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx, python-multipart |
 | `Dockerfile` | python:3.12-slim, uvicorn on port 8000 |

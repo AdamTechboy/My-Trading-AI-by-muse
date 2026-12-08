@@ -154,6 +154,44 @@ class TradePlanStatusEntry(BaseModel):
     at: str
 
 
+# ----------------------------------------------------------------------
+# Backtests (Phase 6)
+#
+# A backtest replays a saved plan over historical candles. The
+# request names the plan and the candle source; the engine in
+# ``backtest.py`` does the work. ``candle_source`` is "simulated"
+# (the deterministic simulated feed — labelled, for tests and
+# demos) or "live" (the configured price feed's candles, which
+# requires FEED_API_KEY; a live run is a 503 without it).
+# ----------------------------------------------------------------------
+
+
+class BacktestCreateRequest(BaseModel):
+    """Run a backtest: replay a saved plan over historical candles."""
+
+    strategy_id: str | None = Field(
+        default=None,
+        description="Saved plan to test. Defaults to the active plan.",
+    )
+    instrument: str = Field(default="EUR/USD", min_length=1)
+    timeframe: str = Field(default="15M", min_length=1)
+    candle_source: str = Field(
+        default="simulated",
+        pattern="^(simulated|live)$",
+        description=(
+            '"simulated" uses the deterministic simulated feed '
+            "(labelled); \"live\" uses the configured price feed."
+        ),
+    )
+    candle_limit: int = Field(
+        default=100, ge=20, le=500, description="How many candles to replay."
+    )
+    account_balance: float = Field(default=10000.0, gt=0)
+    risk_percent: float = Field(default=1.0, gt=0, le=100)
+    pip_size: float = Field(default=0.0001, gt=0)
+    pip_value_per_lot: float = Field(default=10.0, gt=0)
+
+
 class TradePlan(BaseModel):
     """A stored, executable trade plan."""
 

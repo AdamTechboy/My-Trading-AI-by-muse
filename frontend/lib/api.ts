@@ -745,3 +745,174 @@ export async function markAllNotificationsRead(): Promise<{
     method: "POST",
   });
 }
+
+// ----------------------------------------------------------------------
+// Journal + performance + backtests (Phase 6)
+//
+// The journal is the one record of every live trade (trade-plan
+// closes, monitoring exits, voice logs). Performance is computed
+// only from those logged trades — never seeded, simulated, or
+// presented as a promise. Backtest trades live separately and are
+// never counted in live performance.
+// ----------------------------------------------------------------------
+
+export interface JournalEntry {
+  id: string;
+  created_at: string;
+  instrument: string;
+  timeframe: string | null;
+  direction: string;
+  entry: number | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  strategy_name: string | null;
+  outcome_r: number | null;
+  status: "open" | "closed";
+  closed_at: string | null;
+  source: string | null;
+  trade_plan_id: string | null;
+  monitoring_session_id: string | null;
+  voice_session_id: string | null;
+  analysis_id: string | null;
+  note?: string | null;
+}
+
+export async function listJournal(filters?: {
+  strategy?: string;
+  instrument?: string;
+}): Promise<JournalEntry[]> {
+  const params = new URLSearchParams();
+  if (filters?.strategy) params.set("strategy", filters.strategy);
+  if (filters?.instrument) params.set("instrument", filters.instrument);
+  const query = params.toString();
+  const body = await request<{ entries: JournalEntry[] }>(
+    `/journal${query ? `?${query}` : ""}`
+  );
+  return body.entries;
+}
+
+export async function getJournalEntry(id: string): Promise<JournalEntry> {
+  return request<JournalEntry>(`/journal/${id}`);
+}
+
+export async function deleteJournalEntry(id: string): Promise<void> {
+  await request<void>(`/journal/${id}`, { method: "DELETE" });
+}
+
+export interface PerformanceBreakdown {
+  trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  total_r: number;
+  average_r: number;
+}
+
+export interface CumulativeRPoint {
+  trade: number;
+  cumulative_r: number;
+  journal_entry_id: string | null;
+}
+
+export interface PerformanceSummary {
+  total_trades: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  win_rate: number;
+  total_r: number;
+  average_r: number;
+  average_win_r: number;
+  average_loss_r: number;
+  max_drawdown_r: number;
+  max_consecutive_losses: number;
+  cumulative_r: CumulativeRPoint[];
+  by_strategy: Record<string, PerformanceBreakdown>;
+  by_instrument: Record<string, PerformanceBreakdown>;
+  open_trades: number;
+  note: string;
+}
+
+export async function getPerformance(): Promise<PerformanceSummary> {
+  return request<PerformanceSummary>("/performance");
+}
+
+export interface BacktestTrade {
+  entry_bar: number;
+  entry_time: string;
+  signal_bar: number;
+  exit_bar: number;
+  exit_time: string;
+  direction: string;
+  entry: number;
+  stop_loss: number;
+  take_profit: number;
+  invalidation: number;
+  risk_pips: number;
+  risk_reward_ratio: number;
+  risk_amount: number;
+  position_size_lots: number;
+  partial_taken: boolean;
+  partial_price: number | null;
+  partial_r: number;
+  exit_price: number;
+  exit_reason: string;
+  outcome_r: number;
+  conditions: { rule: string; passed: boolean; evidence: string }[];
+}
+
+export interface BacktestSignal {
+  bar: number;
+  time: string;
+  direction: string;
+  conditions: { rule: string; passed: boolean; evidence: string }[];
+  outcome: "taken" | "vetoed" | "blocked" | "skipped" | "pending";
+  reasons: string[];
+}
+
+export interface BacktestRun {
+  id: string;
+  created_at: string;
+  strategy_id: string;
+  strategy_name: string;
+  instrument: string;
+  timeframe: string;
+  candle_source: string;
+  candle_origin: string;
+  candle_count: number;
+  candles_start: string | null;
+  candles_end: string | null;
+  trades: BacktestTrade[];
+  signals: BacktestSignal[];
+  metrics: PerformanceSummary;
+  unevaluated_conditions: string[];
+  note: string;
+}
+
+export interface BacktestInput {
+  strategy_id?: string | null;
+  instrument: string;
+  timeframe: string;
+  candle_source: "simulated" | "live";
+  candle_limit: number;
+  account_balance?: number;
+  risk_percent?: number;
+  pip_size?: number;
+  pip_value_per_lot?: number;
+}
+
+export async function runBacktest(input: BacktestInput): Promise<BacktestRun> {
+  return request<BacktestRun>("/backtests", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listBacktests(): Promise<BacktestRun[]> {
+  const body = await request<{ backtests: BacktestRun[] }>("/backtests");
+  return body.backtests;
+}
+
+export async function getBacktest(id: string): Promise<BacktestRun> {
+  return request<BacktestRun>(`/backtests/${id}`);
+}
