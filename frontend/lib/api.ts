@@ -582,3 +582,166 @@ export async function resetMonitoringSession(
     method: "POST",
   });
 }
+
+// ----------------------------------------------------------------------
+// Voice (Phase 5)
+// ----------------------------------------------------------------------
+
+// HTTP-based voice: the browser records audio (MediaRecorder,
+// push-to-talk), the backend transcribes it, the grounded command
+// handler answers from live state, and the reply is synthesised and
+// returned as base64 audio alongside the reply text. Full WebRTC
+// transport is a later phase and is not faked here. The transcript is
+// always kept and shown — voice is never the only record.
+
+export interface VoiceTurn {
+  speaker: "trader" | "assistant";
+  text: string;
+  at: string;
+  audio_file: string | null;
+}
+
+export interface VoiceSession {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  ended_at: string | null;
+  status: "active" | "ended";
+  monitoring_session_id: string | null;
+  recording_enabled: boolean;
+  mode: "push_to_talk" | "continuous";
+  turns: VoiceTurn[];
+  journal_entry_ids: string[];
+}
+
+export interface VoiceTurnResponse {
+  transcript: string;
+  reply_text: string;
+  reply_audio_base64: string;
+  audio_content_type: string;
+  command: string;
+  action: string | null;
+  session: VoiceSession;
+}
+
+export interface SpeakResponse {
+  text: string;
+  audio_base64: string;
+  audio_content_type: string;
+}
+
+export async function createVoiceSession(input: {
+  monitoring_session_id?: string | null;
+  recording_enabled?: boolean;
+  mode?: "push_to_talk" | "continuous";
+}): Promise<VoiceSession> {
+  const body = await request<{ session: VoiceSession }>("/voice/sessions", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return body.session;
+}
+
+export async function listVoiceSessions(
+  limit = 20
+): Promise<VoiceSession[]> {
+  const body = await request<{ sessions: VoiceSession[] }>(
+    `/voice/sessions?limit=${limit}`
+  );
+  return body.sessions;
+}
+
+export async function getVoiceSession(id: string): Promise<VoiceSession> {
+  return request<VoiceSession>(`/voice/sessions/${id}`);
+}
+
+export async function sendVoiceTurn(
+  id: string,
+  audio: Blob
+): Promise<VoiceTurnResponse> {
+  const form = new FormData();
+  form.append("file", audio, "voice.webm");
+  return request<VoiceTurnResponse>(`/voice/sessions/${id}/turns`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function sendVoiceCommand(
+  id: string,
+  text: string
+): Promise<VoiceTurnResponse> {
+  return request<VoiceTurnResponse>(`/voice/sessions/${id}/commands`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export async function endVoiceSession(id: string): Promise<VoiceSession> {
+  return request<VoiceSession>(`/voice/sessions/${id}/end`, {
+    method: "POST",
+  });
+}
+
+export async function deleteVoiceSession(id: string): Promise<void> {
+  await request<void>(`/voice/sessions/${id}`, { method: "DELETE" });
+}
+
+export async function speakText(text: string): Promise<SpeakResponse> {
+  return request<SpeakResponse>("/voice/speak", {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+/** Decode a base64 audio payload into a playable blob URL. */
+export function audioBase64ToUrl(
+  base64: string,
+  contentType: string
+): string {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  return URL.createObjectURL(new Blob([bytes], { type: contentType }));
+}
+
+// ----------------------------------------------------------------------
+// Notifications (Phase 5)
+// ----------------------------------------------------------------------
+
+export interface Notification {
+  id: string;
+  created_at: string;
+  type: "confirmation" | "management" | "exit" | "analysis";
+  title: string;
+  body: string;
+  monitoring_session_id: string | null;
+  trade_plan_id: string | null;
+  analysis_id: string | null;
+  read: boolean;
+}
+
+export async function listNotifications(
+  unreadOnly = false,
+  limit = 50
+): Promise<Notification[]> {
+  const query = unreadOnly ? "?unread_only=1" : `?limit=${limit}`;
+  const body = await request<{ notifications: Notification[] }>(
+    `/notifications${query}`
+  );
+  return body.notifications;
+}
+
+export async function markNotificationRead(
+  id: string
+): Promise<Notification> {
+  return request<Notification>(`/notifications/${id}/read`, {
+    method: "POST",
+  });
+}
+
+export async function markAllNotificationsRead(): Promise<{
+  marked_read: number;
+}> {
+  return request<{ marked_read: number }>("/notifications/read-all", {
+    method: "POST",
+  });
+}

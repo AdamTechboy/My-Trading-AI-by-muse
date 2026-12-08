@@ -77,7 +77,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | 2 | Chart screenshot analysis | ✅ Built — vision read against the active plan, engine-validated verdict, frontend Analyse tab |
 | 3 | Automated entry, SL, TP and RR calculations | ✅ Built — approved setups become executable trade plans with management rules and a lifecycle; engine wired to the active plan in Phase 1 and to screenshot analysis in Phase 2 |
 | 4 | Live screen-sharing and continuous analysis | ✅ Built — monitoring loop state machine + price feed (simulated, labelled, or live via FEED_API_KEY) + frontend Monitoring tab. Live screen-sharing/WebRTC frame sampling and broker execution are later work, not faked here |
-| 5 | Voice interaction and notifications | Not started |
+| 5 | Voice interaction and notifications | ✅ Built — HTTP-based voice (browser recording + provider STT/TTS) with a grounded command handler, safety rule, opt-in recording, and in-app notifications for monitoring events and analysis verdicts; frontend Voice tab + notifications panel in Monitoring. Full WebRTC live voice/screen-sharing is a later phase, not faked here |
 | 6 | Backtesting and performance tracking | Not started |
 | 7 | Optional broker integration | Not started |
 
@@ -261,12 +261,94 @@ registry without code changes.
 See [docs/STRATEGIES.md](docs/STRATEGIES.md) and
 [backend/strategy_schema.json](backend/strategy_schema.json).
 
-## Voice
+## Phase 5: how voice + notifications work
 
-Voice-to-voice chat over WebRTC, with push-to-talk and continuous modes,
-and optional session recording linked to journal entries.
+Voice is the primary interface during live monitoring — the trader
+speaks, the assistant answers out loud, and monitoring events become
+spoken alerts. This phase is **HTTP-based voice, not WebRTC**: the
+browser records audio (MediaRecorder, push-to-talk), the backend
+transcribes it (provider STT), the grounded command handler answers
+from live state, and the reply is synthesised (provider TTS) and
+returned as audio alongside the reply text. Full WebRTC live
+voice/screen-sharing is a later phase and is **not faked here**.
 
-See [docs/VOICE.md](docs/VOICE.md).
+### Voice sessions
+
+1. Start a session on the Voice tab (`POST /voice/sessions`),
+   optionally linked to a monitoring session. Recording is **off by
+   default** — opt-in only — and the session shows a clearly visible
+   RECORDING ON / off indicator.
+2. Hold the button to talk (`POST /voice/sessions/{id}/turns` —
+   multipart audio, webm/mp3/wav/ogg/m4a, max 10 MB), or send a
+   quick command as text (`POST /voice/sessions/{id}/commands`).
+   `POST /voice/speak` synthesises any instruction text (spoken
+   alerts).
+3. Every turn returns the transcript, the reply text, and the reply
+   audio. The transcript is always kept on the session and shown on
+   screen — **voice is never the only record of an instruction**.
+4. End a session (`POST /voice/sessions/{id}/end`, idempotent).
+   Delete it (`DELETE /voice/sessions/{id}`) and the transcript, the
+   recordings and the journal link are deleted; the journal entries
+   themselves survive.
+
+### The command handler (grounded, not free-form)
+
+The assistant's reply comes from a small command handler
+(`backend/voice_commands.py`) built from live state — the linked
+monitoring session, its plan, and its trade plan. It is never a
+free-form model answer:
+
+| Command | Reply |
+| --- | --- |
+| "What are you seeing?" | Bias, key levels, loop state, last price |
+| "Why no trade?" | The current veto reason(s), in plain language |
+| "What are you waiting for?" | The missing condition(s), what to watch for, what kills the setup |
+| "Explain the setup" | The per-rule checklist, levels, risk numbers, vetoes |
+| "Pause monitoring" / "Resume monitoring" | Pauses / resumes the linked loop (ticks are refused with a 409 while paused) |
+| "Log this trade" / "Mark exit" | Journal actions — creates / closes a journal entry for the open trade |
+
+Unknown speech gets a plain "I didn't understand that" — never an
+invented answer.
+
+**Safety rule, tested:** the assistant NEVER accepts a voice command
+that increases risk. "Widen my stop", "double my size", "enter now
+anyway", "remove the stop loss", "risk more" are refused — the reply
+names the rule (the stop loss is fixed by the plan, size comes from
+the risk engine, entry needs every condition plus engine approval)
+and offers the compliant alternative (change the plan on the Strategy
+tab first).
+
+**Honesty rules:** without `OPENAI_API_KEY`, voice turns, commands
+and `/voice/speak` return HTTP 503 — never a fabricated transcript
+or fake audio. The voice provider shares that key with vision
+(`VOICE_STT_MODEL` default `whisper-1`, `VOICE_TTS_MODEL` default
+`tts-1`, `VOICE_TTS_VOICE` default `alloy`).
+
+**Recording privacy:** audio files are stored only when recording is
+enabled, under `backend/data/runtime/voice/<session_id>/`
+(gitignored, local dev). Production storage is the trader's private
+Supabase storage bucket (see [docs/VOICE.md](docs/VOICE.md)).
+
+### Notifications
+
+In-app by default, created inline where the events happen — never by
+a separate polling job. A notification is raised when a monitoring
+tick issues a CONFIRMATION, when it issues a management instruction
+(partial, breakeven, stop loss hit, invalidation, TP2), when a
+session exits (outcome in R), and when a chart analysis returns a
+verdict. A plain "hold" tick is not a notification. The panel inside
+the Monitoring tab lists them newest first, with read/unread state,
+mark-read actions, and the related session / plan / analysis shown.
+`GET /notifications` (`?unread_only=1`), `POST
+/notifications/{id}/read`, `POST /notifications/read-all`.
+
+An optional webhook (`NOTIFY_WEBHOOK_URL`) forwards every
+notification as JSON. When unset, notifications are in-app only. A
+failed webhook delivery is logged and never breaks the request that
+produced the notification.
+
+See [docs/VOICE.md](docs/VOICE.md) and
+[backend/README.md](backend/README.md).
 
 ## Project layout
 
@@ -279,9 +361,9 @@ trading-ai/
 │   ├── STRATEGIES.md
 │   └── VOICE.md
 ├── backend/            # FastAPI + deterministic risk engine
-│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes
-│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models
-│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store
+│   ├── main.py         # health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, notification routes
+│   ├── models.py       # Pydantic models (mirror strategy_schema.json) + trade plan + monitoring session models + voice session + notification models
+│   ├── store.py        # JSON-file plan store (seed + runtime) + analysis log + trade plan store + monitoring session store + voice session store + notification store + journal store
 │   ├── risk_engine.py
 │   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
 │   ├── vision.py       # vision provider abstraction (OpenAI-compatible)
@@ -289,11 +371,17 @@ trading-ai/
 │   ├── trade_plans.py  # trade plan management rules + status lifecycle
 │   ├── monitoring.py   # monitoring loop state machine — states, transitions, vetoes, management
 │   ├── feed.py         # price-feed interface + deterministic simulated feed + REST adapter skeleton
+│   ├── voice.py        # voice provider abstraction — STT + TTS (OpenAI-compatible)
+│   ├── voice_mock.py   # mock voice provider for tests / offline demos
+│   ├── voice_commands.py  # grounded voice command handler — replies from live state, risk-increase refusal
+│   ├── notifications.py   # notification emit + optional webhook delivery (best-effort)
 │   ├── test_risk_engine.py
 │   ├── test_strategies.py
 │   ├── test_analysis.py
 │   ├── test_trade_plans.py
 │   ├── test_monitoring.py
+│   ├── test_voice.py
+│   ├── test_notifications.py
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -301,13 +389,15 @@ trading-ai/
 │   ├── Dockerfile
 │   └── .env.example
 ├── frontend/           # Next.js + TypeScript
-│   ├── app/page.tsx    # seven-tab shell
+│   ├── app/page.tsx    # eight-tab shell
 │   ├── components/
 │   │   ├── AnalyseTab.tsx
 │   │   ├── StrategyTab.tsx
 │   │   ├── RiskCalcTab.tsx
 │   │   ├── TradePlansTab.tsx
-│   │   └── MonitoringTab.tsx
+│   │   ├── MonitoringTab.tsx
+│   │   ├── VoiceTab.tsx
+│   │   └── NotificationsPanel.tsx
 │   └── lib/api.ts      # typed API client (no risk maths here)
 ├── supabase/
 │   └── schema.sql

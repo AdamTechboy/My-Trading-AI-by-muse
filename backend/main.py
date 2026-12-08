@@ -1,15 +1,21 @@
-"""Trading AI backend — FastAPI (Phase 4).
+"""Trading AI backend — FastAPI (Phase 5).
 
-Phase 4: the live monitoring loop. A session watches one instrument
-and timeframe against a trading plan, continuously, through the
-states in ``docs/MONITORING_LOOP.md`` — IDLE -> WATCHING -> WAITING
--> CONFIRMATION -> IN_TRADE -> MANAGING -> EXITED — and instructs
-the trader at each step: wait (naming what is missing), confirm,
-enter, manage, exit. Prices come from the feed (``feed.py``): a
-deterministic simulated feed for demos and tests, or an authorised
-broker / licensed market-data feed in live mode. A vetoed setup can
-never become a confirmation, and the loop never moves a stop loss
-further from entry.
+Phase 5: voice + notifications. Voice is the primary interface
+during live monitoring — the trader speaks (HTTP-based recording +
+provider STT/TTS in this phase; full WebRTC transport is later
+work and is not faked here), the assistant answers out loud from a
+grounded command handler, and monitoring events become spoken
+alerts and in-app notifications. Spoken instructions are always
+mirrored as text on screen — voice is never the only record of an
+instruction.
+
+Phases 1–4: strategy configuration, chart screenshot analysis,
+executable trade plans, and the live monitoring loop (see
+docs/MONITORING_LOOP.md). Prices come from the feed (``feed.py``):
+a deterministic simulated feed for demos and tests, or an
+authorised broker / licensed market-data feed in live mode. A vetoed
+setup can never become a confirmation, and the loop never moves a
+stop loss further from entry.
 
 Storage is the JSON-file store in ``store.py`` (local dev). It is
 replaced by Supabase when the database is connected; the API shapes
@@ -19,6 +25,7 @@ Risk numbers come only from ``risk_engine.py``. This module validates
 inputs and enforces plan rules — it never computes a risk figure itself.
 """
 
+import base64
 import os
 import uuid
 from datetime import datetime, timezone
@@ -28,6 +35,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 import monitoring
+import notifications
+import voice_commands
 from analysis import build_vision_prompt, evaluate_reading, parse_vision_reading
 from feed import (
     FEED_NOT_CONFIGURED_MESSAGE,
@@ -43,21 +52,31 @@ from models import (
     MonitoringSessionCreate,
     MonitoringState,
     MonitoringTickRequest,
+    NotificationType,
     RiskRequest,
+    SpeakRequest,
     TradePlan,
     TradePlanCreateRequest,
     TradePlanStatus,
     TradePlanStatusUpdate,
     TradingPlanCreate,
     TradingPlanOut,
+    VoiceCommandRequest,
+    VoiceSession,
+    VoiceSessionCreate,
+    VoiceTurn,
 )
 from monitoring import TickObservation
+from notifications import emit_notification
 from risk_engine import calculate_trade
 from store import (
     AnalysisStore,
+    JournalStore,
     MonitoringSessionStore,
+    NotificationStore,
     StrategyStore,
     TradePlanStore,
+    VoiceSessionStore,
 )
 from trade_plans import apply_status_transition, build_trade_plan
 from vision import (
@@ -68,6 +87,14 @@ from vision import (
     VisionProviderError,
     get_vision_provider,
 )
+from voice import (
+    VOICE_NOT_CONFIGURED_MESSAGE,
+    VoiceNotConfiguredError,
+    VoiceProvider,
+    VoiceProviderError,
+    get_voice_provider,
+)
+from voice_commands import CommandResult, VoiceContext, handle_command
 
 app = FastAPI(
     title="Trading AI API",
@@ -75,7 +102,7 @@ app = FastAPI(
         "Personal AI trading assistant. Analyses charts against the "
         "trader's own saved plan. Not financial advice."
     ),
-    version="0.5.0",
+    version="0.6.0",
 )
 
 # The frontend (Next.js, localhost:3000 in dev) calls this API from the
@@ -100,6 +127,9 @@ _store: StrategyStore | None = None
 _analysis_store: AnalysisStore | None = None
 _trade_plan_store: TradePlanStore | None = None
 _monitoring_store: MonitoringSessionStore | None = None
+_voice_store: VoiceSessionStore | None = None
+_notification_store: NotificationStore | None = None
+_journal_store: JournalStore | None = None
 
 
 def get_store() -> StrategyStore:
@@ -132,6 +162,73 @@ def get_monitoring_store() -> MonitoringSessionStore:
     if _monitoring_store is None:
         _monitoring_store = MonitoringSessionStore()
     return _monitoring_store
+
+
+def get_voice_store() -> VoiceSessionStore:
+    """Return the process-wide voice session store (overridable in tests)."""
+    global _voice_store
+    if _voice_store is None:
+        _voice_store = VoiceSessionStore()
+    return _voice_store
+
+
+def get_notification_store() -> NotificationStore:
+    """Return the process-wide notification store (overridable in tests)."""
+    global _notification_store
+    if _notification_store is None:
+        _notification_store = NotificationStore()
+    return _notification_store
+
+
+def get_journal_store() -> JournalStore:
+    """Return the process-wide journal store (overridable in tests)."""
+    global _journal_store
+    if _journal_store is None:
+        _journal_store = JournalStore()
+    return _journal_store
+
+
+def get_voice_provider_dep() -> VoiceProvider | None:
+    """Return the configured voice provider, or None when unconfigured.
+
+    Returning None (instead of raising here) lets the endpoint decide
+    the honest response — a voice turn with no provider is a 503.
+    """
+    try:
+        return get_voice_provider()
+    except VoiceNotConfiguredError:
+        return None
+
+
+def _emit_notification(
+    notification_store: NotificationStore,
+    *,
+    type: NotificationType,
+    title: str,
+    body: str,
+    monitoring_session_id: str | None = None,
+    trade_plan_id: str | None = None,
+    analysis_id: str | None = None,
+) -> dict:
+    """Store one notification and forward it to the webhook, if set.
+
+    The webhook URL is read from the environment at call time. A
+    failed webhook delivery is logged inside
+    ``notifications.emit_notification`` and never raises here — the
+    request that produced the notification is unaffected.
+    """
+    return emit_notification(
+        notification_store,
+        {
+            "type": type.value,
+            "title": title,
+            "body": body,
+            "monitoring_session_id": monitoring_session_id,
+            "trade_plan_id": trade_plan_id,
+            "analysis_id": analysis_id,
+        },
+        webhook_url=os.environ.get("NOTIFY_WEBHOOK_URL") or None,
+    )
 
 
 def get_feed_provider_dep() -> RestFeedAdapter | None:
@@ -168,7 +265,7 @@ def _out(plan, store: StrategyStore) -> dict:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "service": "trading-ai-backend", "version": "0.5.0"}
+    return {"status": "ok", "service": "trading-ai-backend", "version": "0.6.0"}
 
 
 # ---------------------------------------------------------------- risk
@@ -311,6 +408,7 @@ async def analyse_screenshot(
     pip_value_per_lot: float = Form(default=10.0, gt=0),
     store: StrategyStore = Depends(get_store),
     analysis_store: AnalysisStore = Depends(get_analysis_store),
+    notification_store: NotificationStore = Depends(get_notification_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
 ) -> dict:
     """Analyse one chart screenshot against a trading plan.
@@ -459,6 +557,39 @@ async def analyse_screenshot(
             "reasons": reasons,
         }
     )
+    # Phase 5: every analysis verdict is a notification (in-app by
+    # default; forwarded to the webhook when configured).
+    if verdict in ("BUY", "SELL") and levels is not None and risk_numbers is not None:
+        _emit_notification(
+            notification_store,
+            type=NotificationType.ANALYSIS,
+            title=(
+                f"{verdict} {reading.instrument} {reading.timeframe} — "
+                "chart analysis approved"
+            ),
+            body=(
+                f"Entry {levels['entry']}, stop loss "
+                f"{levels['stop_loss']}, take profit "
+                f"{levels['take_profit']}, risk-to-reward "
+                f"1:{risk_numbers['risk_reward_ratio']}, "
+                f"{risk_numbers['position_size_lots']} lots."
+            ),
+            analysis_id=record["id"],
+        )
+    else:
+        _emit_notification(
+            notification_store,
+            type=NotificationType.ANALYSIS,
+            title=(
+                f"NO TRADE — {reading.instrument} "
+                f"{reading.timeframe}"
+            ),
+            body=(
+                "No trade: "
+                + ("; ".join(reasons) if reasons else "no tradable setup")
+            ),
+            analysis_id=record["id"],
+        )
     return {
         "id": record["id"],
         "created_at": record["created_at"],
@@ -942,6 +1073,7 @@ def monitoring_tick(
     analysis_store: AnalysisStore = Depends(get_analysis_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    notification_store: NotificationStore = Depends(get_notification_store),
     feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
 ) -> dict:
     """Feed one observation to a session and advance the loop.
@@ -957,6 +1089,14 @@ def monitoring_tick(
     if session.stopped:
         raise HTTPException(
             status_code=409, detail="session is stopped — start a new session"
+        )
+    if session.paused:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "session is paused — resume monitoring to advance the "
+                "loop (voice: 'resume monitoring')"
+            ),
         )
     plan = store.get(session.strategy_id)
     if plan is None:
@@ -1050,11 +1190,78 @@ def monitoring_tick(
 
     prev_state = session.state
     prev_trade = dict(session.trade) if session.trade else None
+    prev_log_len = len(session.instruction_log)
     updated = monitoring.advance(session, plan, obs, linked)
     _sync_trade_plan_with_session(
         updated, prev_state, prev_trade, trade_plan_store
     )
     monitoring_store.update(updated.model_dump(mode="json"))
+    # Phase 5: notify on the loop events that matter — a
+    # CONFIRMATION issued, a management instruction, an EXITED
+    # outcome. A plain "hold" tick is not a notification.
+    if (
+        updated.state is MonitoringState.CONFIRMATION
+        and prev_state is not MonitoringState.CONFIRMATION
+        and updated.trade is not None
+    ):
+        trade = updated.trade
+        _emit_notification(
+            notification_store,
+            type=NotificationType.CONFIRMATION,
+            title=(
+                f"{trade['direction']} {updated.instrument} "
+                f"{updated.timeframe} confirmed — entry {trade['entry']}"
+            ),
+            body=(
+                f"{trade['direction']} {updated.instrument} at "
+                f"{trade['entry']}, stop loss {trade['stop_loss']}, "
+                f"take profit {trade['take_profit']}, risk-to-reward "
+                f"1:{trade['risk_reward_ratio']}"
+                + (
+                    f", {updated.risk['position_size_lots']} lots"
+                    if updated.risk is not None
+                    else ""
+                )
+                + ". Confirm to enter, or decline — no chasing."
+            ),
+            monitoring_session_id=updated.id,
+            trade_plan_id=updated.trade_plan_id,
+        )
+    elif (
+        updated.state is MonitoringState.EXITED
+        and prev_state is not MonitoringState.EXITED
+    ):
+        _emit_notification(
+            notification_store,
+            type=NotificationType.EXIT,
+            title=(
+                f"Trade exited — {updated.outcome_r:+.2f}R"
+                if updated.outcome_r is not None
+                else "Trade exited"
+            ),
+            body=(
+                f"Outcome: {updated.outcome_r:+.2f}R. "
+                f"Exit reason: {updated.exit_reason}."
+                if updated.outcome_r is not None
+                else (updated.exit_reason or "The trade closed.")
+            ),
+            monitoring_session_id=updated.id,
+            trade_plan_id=updated.trade_plan_id,
+        )
+    elif (
+        updated.state is MonitoringState.MANAGING
+        and len(updated.instruction_log) > prev_log_len
+    ):
+        latest = updated.instruction_log[-1]
+        if latest.rule in monitoring.MANAGEMENT_ALERT_RULES:
+            _emit_notification(
+                notification_store,
+                type=NotificationType.MANAGEMENT,
+                title=latest.instruction,
+                body=f"Rule: {latest.rule}",
+                monitoring_session_id=updated.id,
+                trade_plan_id=updated.trade_plan_id,
+            )
     return updated.model_dump(mode="json")
 
 
@@ -1151,3 +1358,516 @@ def reset_monitoring_session(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     monitoring_store.update(updated.model_dump(mode="json"))
     return updated.model_dump(mode="json")
+
+
+# ------------------------------------------------------------ voice
+# Phase 5: voice + notifications. HTTP-based voice in this phase:
+# the browser records audio (MediaRecorder, push-to-talk), the
+# backend transcribes it (provider STT), the grounded command
+# handler in voice_commands.py answers from live state, and the
+# reply is synthesised (provider TTS) and returned as audio. Full
+# WebRTC transport is a later phase and is not faked here. The
+# transcript is always kept — voice is never the only record of an
+# instruction — and audio files are stored only when recording is
+# enabled (opt-in, off by default).
+
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+ALLOWED_AUDIO_TYPES = {
+    "audio/webm",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/x-m4a",
+}
+
+_AUDIO_EXTENSIONS = {
+    "audio/webm": "webm",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/ogg": "ogg",
+    "audio/mp4": "mp4",
+    "audio/x-m4a": "m4a",
+}
+
+
+def _load_voice_session(
+    session_id: str, voice_store: VoiceSessionStore
+) -> VoiceSession:
+    raw = voice_store.get(session_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="voice session not found")
+    try:
+        return VoiceSession(**raw)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"stored voice session is corrupt: {exc}"
+        ) from exc
+
+
+def _voice_context(
+    voice_session: VoiceSession,
+    store: StrategyStore,
+    monitoring_store: MonitoringSessionStore,
+    trade_plan_store: TradePlanStore,
+    journal_store: JournalStore,
+) -> VoiceContext:
+    """Build the live state a voice command is answered from."""
+    session: MonitoringSession | None = None
+    plan = None
+    trade_plan: TradePlan | None = None
+    if voice_session.monitoring_session_id is not None:
+        raw = monitoring_store.get(voice_session.monitoring_session_id)
+        if raw is not None:
+            try:
+                session = MonitoringSession(**raw)
+            except Exception:
+                session = None
+        if session is not None:
+            plan = store.get(session.strategy_id)
+            if session.trade_plan_id is not None:
+                raw_tp = trade_plan_store.get(session.trade_plan_id)
+                if raw_tp is not None:
+                    try:
+                        trade_plan = TradePlan(**raw_tp)
+                    except Exception:
+                        trade_plan = None
+    open_entries = journal_store.open_entries(
+        voice_session_id=voice_session.id
+    )
+    return VoiceContext(
+        monitoring_session=session,
+        plan=plan,
+        trade_plan=trade_plan,
+        open_journal_entries=open_entries,
+    )
+
+
+def _apply_voice_action(
+    result: CommandResult,
+    ctx: VoiceContext,
+    voice_session: VoiceSession,
+    monitoring_store: MonitoringSessionStore,
+    journal_store: JournalStore,
+) -> str | None:
+    """Apply a voice command's side effect.
+
+    Returns None when the action was applied (or there was none),
+    or a full sentence explaining why it could not be performed —
+    the caller speaks that sentence instead of the planned reply.
+    """
+    if result.action is None:
+        return None
+
+    if result.action in ("pause", "resume"):
+        session = ctx.monitoring_session
+        if session is None:
+            return "There's no monitoring session linked, so there's nothing to pause or resume."
+        if result.action == "pause":
+            if session.paused:
+                return "Monitoring is already paused."
+            session.paused = True
+            monitoring.log_instruction(
+                session,
+                "Monitoring paused by voice.",
+                rule="trader paused monitoring",
+            )
+        else:
+            if not session.paused:
+                return "Monitoring isn't paused."
+            session.paused = False
+            monitoring.log_instruction(
+                session,
+                "Monitoring resumed by voice.",
+                rule="trader resumed monitoring",
+            )
+        monitoring_store.update(session.model_dump(mode="json"))
+        return None
+
+    if result.action == "log_trade":
+        detail = result.action_detail
+        entry = journal_store.create(
+            {
+                "voice_session_id": voice_session.id,
+                "monitoring_session_id": voice_session.monitoring_session_id,
+                "trade_plan_id": (
+                    ctx.trade_plan.id if ctx.trade_plan is not None else None
+                ),
+                "instrument": detail["instrument"],
+                "direction": detail["direction"],
+                "entry": detail["entry"],
+                "stop_loss": detail["stop_loss"],
+                "take_profit": detail["take_profit"],
+                "note": "Logged by voice.",
+            }
+        )
+        voice_session.journal_entry_ids.append(entry["id"])
+        return None
+
+    if result.action == "mark_exit":
+        entry_id = result.action_detail.get("journal_entry_id")
+        entry = journal_store.get(entry_id) if entry_id else None
+        if entry is None or entry.get("status") != "open":
+            return (
+                "There's no open journal entry to mark exited. Log a "
+                "trade first with 'log this trade'."
+            )
+        entry["status"] = "closed"
+        entry["outcome_r"] = result.action_detail.get("outcome_r")
+        entry["closed_at"] = datetime.now(timezone.utc).isoformat()
+        journal_store.update(entry)
+        return None
+
+    return None
+
+
+async def _process_voice_turn(
+    *,
+    voice_session: VoiceSession,
+    transcript: str,
+    provider: VoiceProvider,
+    store: StrategyStore,
+    monitoring_store: MonitoringSessionStore,
+    trade_plan_store: TradePlanStore,
+    journal_store: JournalStore,
+    voice_store: VoiceSessionStore,
+    trader_audio: tuple[bytes, str] | None = None,
+) -> dict:
+    """Run one voice turn: command → action → spoken reply.
+
+    The reply text comes from the grounded command handler; the
+    audio comes from the provider's TTS. The transcript and the
+    reply text are always recorded on the session. Audio files are
+    stored only when recording is enabled. If TTS fails, the turns
+    are still recorded (the conversation happened) and the endpoint
+    reports the failure.
+    """
+    ctx = _voice_context(
+        voice_session, store, monitoring_store, trade_plan_store, journal_store
+    )
+    result = handle_command(transcript, ctx)
+    error = _apply_voice_action(
+        result, ctx, voice_session, monitoring_store, journal_store
+    )
+    reply = error if error is not None else result.reply
+
+    # Synthesise the spoken reply. A TTS failure does not lose the
+    # turns — they are recorded below before the error is raised.
+    audio_bytes: bytes | None = None
+    content_type = "audio/mpeg"
+    tts_error: Exception | None = None
+    try:
+        audio_bytes, content_type = await run_in_threadpool(
+            provider.synthesize, reply
+        )
+    except VoiceProviderError as exc:
+        tts_error = exc
+
+    now = datetime.now(timezone.utc).isoformat()
+    turn_no = len(voice_session.turns) // 2 + 1
+    trader_audio_file: str | None = None
+    if trader_audio is not None and voice_session.recording_enabled:
+        audio, ext = trader_audio
+        trader_audio_file = voice_store.save_recording(
+            voice_session.id, f"turn-{turn_no}-trader.{ext}", audio
+        )
+    reply_audio_file: str | None = None
+    if audio_bytes is not None and voice_session.recording_enabled:
+        reply_audio_file = voice_store.save_recording(
+            voice_session.id, f"turn-{turn_no}-reply.mp3", audio_bytes
+        )
+    voice_session.turns.append(
+        VoiceTurn(
+            speaker="trader",
+            text=transcript,
+            at=now,
+            audio_file=trader_audio_file,
+        )
+    )
+    voice_session.turns.append(
+        VoiceTurn(
+            speaker="assistant",
+            text=reply,
+            at=now,
+            audio_file=reply_audio_file,
+        )
+    )
+    voice_session.updated_at = now
+    voice_store.update(voice_session.model_dump(mode="json"))
+
+    if tts_error is not None:
+        raise HTTPException(
+            status_code=502, detail=f"text-to-speech failed: {tts_error}"
+        ) from tts_error
+    assert audio_bytes is not None
+    return {
+        "transcript": transcript,
+        "reply_text": reply,
+        "reply_audio_base64": base64.b64encode(audio_bytes).decode("ascii"),
+        "audio_content_type": content_type,
+        "command": result.command,
+        "action": result.action,
+        "session": voice_session.model_dump(mode="json"),
+    }
+
+
+@app.post("/voice/sessions", status_code=201)
+def create_voice_session(
+    req: VoiceSessionCreate,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+) -> dict:
+    """Start a voice session.
+
+    Recording is off by default (opt-in). The mode is push-to-talk
+    by default; continuous must be explicitly enabled. Linking a
+    monitoring session lets the voice commands answer from its live
+    state.
+    """
+    if req.monitoring_session_id is not None:
+        _load_session(req.monitoring_session_id, monitoring_store)
+    now = datetime.now(timezone.utc).isoformat()
+    session = VoiceSession(
+        id=uuid.uuid4().hex[:12],
+        created_at=now,
+        updated_at=now,
+        monitoring_session_id=req.monitoring_session_id,
+        recording_enabled=req.recording_enabled,
+        mode=req.mode,
+    )
+    voice_store.create(session.model_dump(mode="json"))
+    return {"created": True, "session": session.model_dump(mode="json")}
+
+
+@app.get("/voice/sessions")
+def list_voice_sessions(
+    limit: int = Query(default=20, ge=1, le=100),
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+) -> dict:
+    """Most recent voice sessions first."""
+    return {"sessions": voice_store.list(limit=limit)}
+
+
+@app.get("/voice/sessions/{session_id}")
+def get_voice_session(
+    session_id: str,
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+) -> dict:
+    """One voice session, with its transcript."""
+    return _load_voice_session(session_id, voice_store).model_dump(mode="json")
+
+
+@app.post("/voice/sessions/{session_id}/turns")
+async def voice_turn(
+    session_id: str,
+    file: UploadFile = File(...),
+    store: StrategyStore = Depends(get_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+    provider: VoiceProvider | None = Depends(get_voice_provider_dep),
+) -> dict:
+    """One spoken turn: record, transcribe, answer out loud.
+
+    Multipart audio upload (webm, mp3, wav, ogg, m4a — max 10 MB).
+    The audio is transcribed by the provider, the transcript is
+    answered by the grounded command handler, and the reply is
+    synthesised and returned as base64 audio alongside the reply
+    text. Without a configured provider this is an honest 503 —
+    never a fabricated transcript.
+    """
+    session = _load_voice_session(session_id, voice_store)
+    if session.status != "active":
+        raise HTTPException(
+            status_code=409, detail="voice session has ended"
+        )
+    if file.content_type not in ALLOWED_AUDIO_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Only audio uploads are accepted "
+                f"(got {file.content_type or 'unknown type'})."
+            ),
+        )
+    audio_bytes = await file.read()
+    if len(audio_bytes) == 0:
+        raise HTTPException(status_code=422, detail="Uploaded audio is empty.")
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Audio is too large ({len(audio_bytes)} bytes). "
+                "Maximum is 10 MB."
+            ),
+        )
+    if provider is None:
+        # No provider configured: honest 503, never a fabricated
+        # transcript. Checked after upload validation so a bad upload
+        # is still a 422.
+        raise HTTPException(status_code=503, detail=VOICE_NOT_CONFIGURED_MESSAGE)
+    try:
+        transcript = await run_in_threadpool(
+            provider.transcribe, audio_bytes, file.content_type
+        )
+    except VoiceProviderError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"speech-to-text failed: {exc}"
+        ) from exc
+    return await _process_voice_turn(
+        voice_session=session,
+        transcript=transcript,
+        provider=provider,
+        store=store,
+        monitoring_store=monitoring_store,
+        trade_plan_store=trade_plan_store,
+        journal_store=journal_store,
+        voice_store=voice_store,
+        trader_audio=(
+            audio_bytes,
+            _AUDIO_EXTENSIONS.get(file.content_type, "webm"),
+        ),
+    )
+
+
+@app.post("/voice/sessions/{session_id}/commands")
+async def voice_text_command(
+    session_id: str,
+    req: VoiceCommandRequest,
+    store: StrategyStore = Depends(get_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+    provider: VoiceProvider | None = Depends(get_voice_provider_dep),
+) -> dict:
+    """Send a voice command as text (quick-command buttons).
+
+    The same path as a spoken turn — the text is the transcript —
+    without recording audio. The reply is still synthesised, so the
+    trader hears it. Without a configured provider this is a 503.
+    """
+    session = _load_voice_session(session_id, voice_store)
+    if session.status != "active":
+        raise HTTPException(
+            status_code=409, detail="voice session has ended"
+        )
+    if provider is None:
+        raise HTTPException(status_code=503, detail=VOICE_NOT_CONFIGURED_MESSAGE)
+    return await _process_voice_turn(
+        voice_session=session,
+        transcript=req.text,
+        provider=provider,
+        store=store,
+        monitoring_store=monitoring_store,
+        trade_plan_store=trade_plan_store,
+        journal_store=journal_store,
+        voice_store=voice_store,
+    )
+
+
+@app.post("/voice/sessions/{session_id}/end")
+def end_voice_session(
+    session_id: str,
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+) -> dict:
+    """End a voice session. Idempotent — ending an ended session
+    returns it unchanged. Recording stops with the session."""
+    session = _load_voice_session(session_id, voice_store)
+    if session.status == "ended":
+        return session.model_dump(mode="json")
+    now = datetime.now(timezone.utc).isoformat()
+    session.status = "ended"
+    session.ended_at = now
+    session.updated_at = now
+    voice_store.update(session.model_dump(mode="json"))
+    return session.model_dump(mode="json")
+
+
+@app.delete("/voice/sessions/{session_id}", status_code=204)
+def delete_voice_session(
+    session_id: str,
+    voice_store: VoiceSessionStore = Depends(get_voice_store),
+    journal_store: JournalStore = Depends(get_journal_store),
+) -> None:
+    """Delete a voice session: transcript, recordings, and the
+    journal link. The journal entries themselves survive — only the
+    link to this voice session is cleared."""
+    if voice_store.get(session_id) is None:
+        raise HTTPException(status_code=404, detail="voice session not found")
+    voice_store.delete(session_id)
+    journal_store.clear_voice_link(session_id)
+
+
+@app.post("/voice/speak")
+async def speak_instruction(
+    req: SpeakRequest,
+    provider: VoiceProvider | None = Depends(get_voice_provider_dep),
+) -> dict:
+    """Speak one instruction out loud (spoken alerts).
+
+    Returns the text and the synthesised audio as base64. Without a
+    configured provider this is an honest 503 — never fake audio.
+    """
+    if provider is None:
+        raise HTTPException(status_code=503, detail=VOICE_NOT_CONFIGURED_MESSAGE)
+    try:
+        audio_bytes, content_type = await run_in_threadpool(
+            provider.synthesize, req.text
+        )
+    except VoiceProviderError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"text-to-speech failed: {exc}"
+        ) from exc
+    return {
+        "text": req.text,
+        "audio_base64": base64.b64encode(audio_bytes).decode("ascii"),
+        "audio_content_type": content_type,
+    }
+
+
+# ------------------------------------------------------------ notifications
+# Phase 5: in-app notifications for monitoring events and analysis
+# verdicts. Created inline where the events happen (analysis
+# endpoint, monitoring tick) — not by a separate polling job. An
+# optional webhook (NOTIFY_WEBHOOK_URL) forwards them; a failed
+# webhook delivery never breaks the request that produced the
+# notification.
+
+
+@app.get("/notifications")
+def list_notifications(
+    unread_only: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=100),
+    notification_store: NotificationStore = Depends(get_notification_store),
+) -> dict:
+    """Most recent notifications first (`?unread_only=1` for unread)."""
+    return {
+        "notifications": notification_store.list(
+            limit=limit, unread_only=unread_only
+        )
+    }
+
+
+@app.post("/notifications/{notification_id}/read")
+def mark_notification_read(
+    notification_id: str,
+    notification_store: NotificationStore = Depends(get_notification_store),
+) -> dict:
+    """Mark one notification read."""
+    raw = notification_store.mark_read(notification_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="notification not found")
+    return raw
+
+
+@app.post("/notifications/read-all")
+def mark_all_notifications_read(
+    notification_store: NotificationStore = Depends(get_notification_store),
+) -> dict:
+    """Mark every notification read."""
+    return {"marked_read": notification_store.mark_all_read()}

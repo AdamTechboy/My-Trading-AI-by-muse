@@ -64,6 +64,21 @@ from risk_engine import calculate_trade, pips_between
 from trade_plans import derive_management_rules
 
 
+# Rules whose instructions are worth a notification (Phase 5):
+# management actions on an open trade — partial taken, stop loss
+# moved to breakeven, stop loss hit, invalidation hit, second
+# target reached. A plain "hold" is not an alert.
+MANAGEMENT_ALERT_RULES = frozenset(
+    {
+        "partial at first target (TP1)",
+        "breakeven at +1R",
+        "stop loss hit",
+        "invalidation hit",
+        "second target (TP2) reached",
+    }
+)
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -298,7 +313,10 @@ def advance(
     status changed, syncs it through the trade plan store.
     """
     session = session.model_copy(deep=True)
-    if session.stopped or session.state is MonitoringState.IDLE:
+    if session.stopped or session.paused or session.state is MonitoringState.IDLE:
+        # Paused: the loop holds exactly where it is — no tick
+        # advances it until the trader resumes (voice command or
+        # API). A paused session is not stopped; its state is kept.
         return session
 
     # The tick price is the close of this tick.
@@ -897,6 +915,7 @@ def stop_session(session: MonitoringSession) -> MonitoringSession:
     )
     session.state = MonitoringState.IDLE
     session.stopped = True
+    session.paused = False
     extra = (
         " The open trade plan is left as-is — manage it manually."
         if was_open
@@ -916,6 +935,7 @@ def reset_session(session: MonitoringSession) -> MonitoringSession:
     if session.stopped or session.state is MonitoringState.IDLE:
         raise ValueError("cannot reset a stopped session")
     session.state = MonitoringState.WATCHING
+    session.paused = False
     _clear_setup(session)
     log_instruction(
         session,

@@ -10,7 +10,10 @@ monitoring loop acts on. Phase 4: the live monitoring loop — a
 session watches one instrument against a plan through
 WATCHING → WAITING → CONFIRMATION → IN_TRADE → MANAGING → EXITED,
 instructing the trader at each step, with prices from a simulated
-feed (labelled) or a licensed market-data feed.
+feed (labelled) or a licensed market-data feed. Phase 5: voice +
+notifications — HTTP-based voice (browser recording + provider
+STT/TTS) with a grounded command handler, and in-app notifications
+for monitoring events and analysis verdicts.
 
 ## Run
 
@@ -58,6 +61,17 @@ python3 -m pytest . -v
 | `POST /monitoring/sessions/{id}/decline` | Decline the instructed entry |
 | `POST /monitoring/sessions/{id}/stop` | Stop the session (idempotent) |
 | `POST /monitoring/sessions/{id}/reset` | Reset to WATCHING, setup forgotten |
+| `POST /voice/sessions` | Start a voice session (201) |
+| `GET /voice/sessions` | Most recent voice sessions, newest first |
+| `GET /voice/sessions/{id}` | One voice session, with its transcript |
+| `POST /voice/sessions/{id}/turns` | One spoken turn: record, transcribe, answer out loud (multipart audio) |
+| `POST /voice/sessions/{id}/commands` | Send a voice command as text (quick-command buttons) |
+| `POST /voice/sessions/{id}/end` | End a voice session (idempotent) |
+| `DELETE /voice/sessions/{id}` | Delete a voice session: transcript, recordings, journal link (204) |
+| `POST /voice/speak` | Speak one instruction out loud (spoken alerts) |
+| `GET /notifications` | Most recent notifications, newest first (`?unread_only=1`) |
+| `POST /notifications/{id}/read` | Mark one notification read |
+| `POST /notifications/read-all` | Mark every notification read |
 
 ### Strategy enforcement
 
@@ -281,6 +295,117 @@ Live screen-sharing (WebRTC frame sampling) and broker execution
 are later phases (4–5 and 7) — this loop works from ticks, not from
 a live screen share, and it never executes a trade.
 
+### Voice (`POST /voice/sessions`, `/turns`, `/commands`, `/speak`)
+
+HTTP-based voice in this phase: the browser records audio
+(MediaRecorder, push-to-talk), the backend transcribes it (provider
+STT), the grounded command handler in `voice_commands.py` answers
+from live state, and the reply is synthesised (provider TTS) and
+returned as base64 audio alongside the reply text. Full WebRTC
+transport is a later phase — this is not faked here.
+
+Start a session with `POST /voice/sessions`:
+
+| Field | Default | What it is |
+| --- | --- | --- |
+| `monitoring_session_id` | — | Optional linked monitoring session — voice commands are answered from its live state |
+| `recording_enabled` | `false` | Opt-in recording. Off by default, per docs/VOICE.md |
+| `mode` | `push_to_talk` | `push_to_talk` (default) or `continuous` (must be explicitly enabled) |
+
+One spoken turn is `POST /voice/sessions/{id}/turns` — multipart
+audio upload (webm, mp3, wav, ogg, m4a — max 10 MB). Response:
+`transcript`, `reply_text`, `reply_audio_base64`,
+`audio_content_type`, `command`, `action`, and the updated
+`session`. `POST /voice/sessions/{id}/commands` takes the same
+turn as JSON `{"text": "..."}` (quick-command buttons, no
+recording). `POST /voice/speak` takes `{"text": "..."}` and returns
+the text with synthesised audio (spoken alerts, e.g. a monitoring
+instruction read aloud).
+
+**The command handler is grounded, not free-form.** Replies are
+built from the linked monitoring session, its plan, and the linked
+trade plan:
+
+| Command | Reply |
+| --- | --- |
+| "What are you seeing?" | Bias, key levels, loop state, last price |
+| "Why no trade?" | The current veto reason(s), in plain language |
+| "What are you waiting for?" | The missing condition(s), what to watch for, what kills the setup |
+| "Explain the setup" | The per-rule checklist, levels, risk numbers, vetoes |
+| "Pause monitoring" / "Resume monitoring" | Pauses / resumes the linked loop (ticks are refused with a 409 while paused) |
+| "Log this trade" / "Mark exit" | Journal actions — creates / closes a journal entry for the open trade |
+
+Unknown speech gets "I didn't understand that" — never an invented
+answer.
+
+**Safety rule, tested:** the assistant NEVER accepts a voice
+command that increases risk. "Widen my stop", "double my size",
+"enter now anyway", "remove the stop", "risk more" are refused —
+the reply names the rule (the stop loss is fixed by the plan, size
+comes from the risk engine, entry needs every condition plus engine
+approval) and offers the compliant alternative (change the plan on
+the Strategy tab first).
+
+**Honesty rules, enforced in code:**
+
+- **No provider, no voice.** Without `OPENAI_API_KEY`, turns,
+  commands and `/voice/speak` return HTTP 503 — never a fabricated
+  transcript or fake audio. A bad upload is still a 422 first.
+- **Voice is never the only record.** The transcript (trader +
+  assistant turns) is always kept on the session and shown on
+  screen; the spoken reply is a mirror of the text.
+- **Recording is opt-in and visible.** Audio files are stored only
+  when `recording_enabled` is true, under
+  `backend/data/runtime/voice/<session_id>/` (gitignored, local
+  dev). Production storage is the trader's private Supabase storage
+  bucket (see docs/VOICE.md). The session UI must show whether
+  recording is on or off — a visible indicator, not a buried
+  setting.
+- **Delete removes everything.** `DELETE /voice/sessions/{id}`
+  deletes the transcript, the recorded audio files, and the journal
+  link. The journal entries themselves survive — only the link to
+  the deleted voice session is cleared.
+
+### Voice provider configuration
+
+The provider is any OpenAI-compatible audio endpoint, sharing the
+`OPENAI_API_KEY` already used for vision:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | — (required) | API key. Absent → HTTP 503 on voice |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Audio endpoint |
+| `VOICE_STT_MODEL` | `whisper-1` | Speech-to-text model |
+| `VOICE_TTS_MODEL` | `tts-1` | Text-to-speech model |
+| `VOICE_TTS_VOICE` | `alloy` | TTS voice |
+
+The provider is `voice.OpenAIVoiceProvider`; the command handler is
+`voice_commands.handle_command`. Tests use
+`voice_mock.MockVoiceProvider` injected through FastAPI's dependency
+override — no API key needed.
+
+### Notifications (`GET /notifications`, ...)
+
+In-app by default. Created inline where the events happen — not by
+a separate polling job:
+
+| Event | Notification |
+| --- | --- |
+| Monitoring tick issues a CONFIRMATION | `confirmation` — direction, entry, SL, TP, RR, lots |
+| Monitoring tick issues a management instruction (partial, breakeven, stop loss hit, invalidation, TP2) | `management` — the instruction and the rule that triggered it |
+| Monitoring session exits | `exit` — the outcome in R and the exit reason |
+| Chart analysis returns a verdict | `analysis` — BUY/SELL with levels, or NO TRADE with reasons |
+
+A plain "hold" tick is not a notification. `GET /notifications`
+lists newest first (`?unread_only=1` for unread);
+`POST /notifications/{id}/read` and `POST /notifications/read-all`
+mark them read.
+
+An optional webhook forwards every notification as JSON:
+`NOTIFY_WEBHOOK_URL`. When unset, notifications are in-app only.
+A failed webhook delivery is logged (`trading_ai.notifications`)
+and never breaks the request that produced the notification.
+
 ### CORS
 
 The frontend runs on `http://localhost:3000` in dev and calls this
@@ -337,12 +462,18 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `trade_plans.py` | Trade plan management rules + status lifecycle |
 | `monitoring.py` | Monitoring loop state machine — states, transitions, vetoes, management |
 | `feed.py` | Price-feed interface + deterministic simulated feed + REST adapter skeleton |
+| `voice.py` | Voice provider abstraction (STT + TTS, OpenAI-compatible) |
+| `voice_mock.py` | Mock voice provider for tests and offline demos |
+| `voice_commands.py` | Grounded voice command handler — replies from live state, risk-increase refusal |
+| `notifications.py` | Notification emit + optional webhook delivery (best-effort) |
 | `strategy_schema.json` | JSON Schema contract for a trading plan |
 | `test_risk_engine.py` | Engine tests, including the verified worked example |
 | `test_strategies.py` | API tests via FastAPI TestClient |
 | `test_analysis.py` | Analysis endpoint tests (mock provider, no API key needed) |
 | `test_trade_plans.py` | Trade plan endpoint + lifecycle tests (mock provider) |
 | `test_monitoring.py` | Monitoring loop tests — states, vetoes, management, feed honesty |
+| `test_voice.py` | Voice session + command handler tests (mock provider, no API key needed) |
+| `test_notifications.py` | Notification creation + webhook + read tests |
 | `data/strategies.json` | Seed: the default plan |
 | `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx, python-multipart |
 | `Dockerfile` | python:3.12-slim, uvicorn on port 8000 |
@@ -357,9 +488,17 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `TRADING_AI_ANALYSIS_FILE` | `backend/data/runtime/analyses.json` | Analysis log path |
 | `TRADING_AI_TRADE_PLAN_FILE` | `backend/data/runtime/trade_plans.json` | Trade plan store path |
 | `TRADING_AI_MONITORING_FILE` | `backend/data/runtime/monitoring_sessions.json` | Monitoring session store path |
+| `TRADING_AI_VOICE_FILE` | `backend/data/runtime/voice_sessions.json` | Voice session store path |
+| `TRADING_AI_VOICE_DIR` | `backend/data/runtime/voice/` | Recorded voice audio directory (recording on only) |
+| `TRADING_AI_NOTIFICATION_FILE` | `backend/data/runtime/notifications.json` | Notification store path |
+| `TRADING_AI_JOURNAL_FILE` | `backend/data/runtime/journal.json` | Journal store path |
 | `OPENAI_API_KEY` | — (required for analysis) | Vision provider API key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Vision provider endpoint |
 | `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+| `VOICE_STT_MODEL` | `whisper-1` | Speech-to-text model (shares `OPENAI_API_KEY`) |
+| `VOICE_TTS_MODEL` | `tts-1` | Text-to-speech model |
+| `VOICE_TTS_VOICE` | `alloy` | Text-to-speech voice |
+| `NOTIFY_WEBHOOK_URL` | — (unset = in-app only) | Webhook URL for notification forwarding |
 | `FEED_PROVIDER` | — | Label for the chosen price feed |
 | `FEED_API_KEY` | — (required for live monitoring) | Price feed API key |
 | `FEED_BASE_URL` | — | Price feed REST base URL |

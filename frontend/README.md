@@ -2,8 +2,9 @@
 
 Next.js + TypeScript app. Phase 1 built the Strategy and Risk calc
 tabs; Phase 2 built the Analyse tab; Phase 3 built the Trade plans
-tab; Phase 4 built the Monitoring tab. Journal and Performance are
-placeholders until Phase 6.
+tab; Phase 4 built the Monitoring tab; Phase 5 built the Voice tab
+and the notifications panel inside Monitoring. Journal and
+Performance are placeholders until Phase 6.
 
 ## Run
 
@@ -40,8 +41,8 @@ in this frontend — API keys stay on the server.
 
 ## What is here
 
-- `app/page.tsx` — seven-tab shell: Analyse, Strategy, Risk calc,
-  Trade plans, Monitoring, Journal, Performance. The active tab state lives
+- `app/page.tsx` — eight-tab shell: Analyse, Strategy, Risk calc,
+  Trade plans, Monitoring, Voice, Journal, Performance. The active tab state lives
   here. Creating a trade plan from an approved analysis switches to
   the Trade plans tab with the new plan open.
 - `components/AnalyseTab.tsx` — chart screenshot upload (file input
@@ -70,7 +71,23 @@ in this frontend — API keys stay on the server.
   analysis), confirm / decline / reset / stop actions, and the
   append-only instruction log. Simulated prices are labelled as
   simulation, plainly. All numbers come from the backend; the
-  frontend computes none.
+  frontend computes none. The notifications panel (below) sits at the
+  bottom of this tab.
+- `components/VoiceTab.tsx` — push-to-talk voice: start a voice
+  session (optional linked monitoring session, recording opt-in with
+  a clearly visible RECORDING ON / off indicator), hold-to-talk
+  recording (MediaRecorder, webm/opus), the transcript of trader +
+  assistant turns, playback of the assistant's audio reply, quick
+  command buttons for the four known commands, and a “speak this
+  instruction” action per assistant turn. If the backend is
+  unreachable or the voice provider is not configured (HTTP 503) it
+  says so plainly instead of showing a fake transcript. End and
+  delete (delete removes the transcript, recordings and journal link).
+- `components/NotificationsPanel.tsx` — in-app notifications:
+  newest-first list with read/unread state, mark-read and mark-all
+  read actions, and the related session / plan / analysis id shown
+  for each notification. Self-contained: it fetches and refreshes
+  from `GET /notifications` on its own.
 - `components/StrategyTab.tsx` — create, edit, delete and activate
   trading plans. Form defaults are the brief's example plan (scalping,
   Forex, 15M/5M, market structure + liquidity + order blocks).
@@ -87,5 +104,6 @@ in this frontend — API keys stay on the server.
 
 - The Journal and Performance tabs (Phase 6).
 - Supabase auth and data fetching.
-- WebRTC screen share and voice (Phases 4–5). The Monitoring tab
-  works from ticks, not from a live screen share.
+- WebRTC screen share and live voice (later phases). The Voice tab is
+  HTTP-based push-to-talk, not a live voice call, and the Monitoring
+  tab works from ticks, not from a live screen share.

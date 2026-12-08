@@ -367,9 +367,116 @@ class MonitoringSession(BaseModel):
     simulation_start_price: float = 1.0850
     feed_cursor: int = 0
     invalidation: float | None = None
+    # Paused by the trader (voice command or API): the loop holds —
+    # ticks are refused with a 409 until resumed. A paused session
+    # is not stopped; its state is preserved.
+    paused: bool = False
     instruction_log: list[MonitoringInstructionEntry] = Field(
         default_factory=list
     )
+
+
+# ----------------------------------------------------------------------
+# Voice sessions (Phase 5)
+#
+# A voice session is a push-to-talk (default) or continuous voice
+# conversation with the assistant, optionally linked to a monitoring
+# session. The assistant's replies come from the grounded command
+# handler in ``voice_commands.py`` — never from a free-form model.
+# The transcript (trader + assistant turns) is always kept: it is
+# the record of what was said, and voice is never the only record of
+# an instruction. Audio files are stored only when recording is
+# enabled (opt-in, off by default) — see ``store.VoiceSessionStore``.
+# ----------------------------------------------------------------------
+
+
+class VoiceTurn(BaseModel):
+    """One turn of a voice conversation."""
+
+    speaker: str  # "trader" | "assistant"
+    text: str
+    at: str
+    # Relative path of the stored audio file, when recording is on
+    # (trader audio, or the assistant's spoken reply). None when the
+    # turn was not recorded as audio.
+    audio_file: str | None = None
+
+
+class VoiceSessionCreate(BaseModel):
+    """Start a voice session.
+
+    ``monitoring_session_id`` links a monitoring session — the voice
+    commands are answered from its live state. ``recording_enabled``
+    is off by default (opt-in, per docs/VOICE.md). ``mode`` is
+    push-to-talk by default; continuous must be explicitly enabled.
+    """
+
+    monitoring_session_id: str | None = None
+    recording_enabled: bool = False
+    mode: str = Field(default="push_to_talk", pattern="^(push_to_talk|continuous)$")
+
+
+class VoiceSession(BaseModel):
+    """A stored voice session document."""
+
+    id: str
+    created_at: str
+    updated_at: str
+    ended_at: str | None = None
+    status: str = "active"  # "active" | "ended"
+    monitoring_session_id: str | None = None
+    recording_enabled: bool = False
+    mode: str = "push_to_talk"
+    turns: list[VoiceTurn] = Field(default_factory=list)
+    journal_entry_ids: list[str] = Field(default_factory=list)
+
+
+class SpeakRequest(BaseModel):
+    """Speak one instruction out loud (spoken alerts)."""
+
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class VoiceCommandRequest(BaseModel):
+    """Send a voice command as text (quick-command buttons).
+
+    Same path as a spoken turn — the transcript is the command text
+    — without recording audio. The reply is still synthesised, so
+    the trader hears it.
+    """
+
+    text: str = Field(min_length=1, max_length=1000)
+
+
+# ----------------------------------------------------------------------
+# Notifications (Phase 5)
+#
+# In-app by default; an optional webhook (NOTIFY_WEBHOOK_URL)
+# forwards them. A notification is created when the monitoring loop
+# issues a CONFIRMATION, a management instruction, or an EXITED
+# outcome, and when a chart analysis returns a verdict.
+# ----------------------------------------------------------------------
+
+
+class NotificationType(str, Enum):
+    CONFIRMATION = "confirmation"
+    MANAGEMENT = "management"
+    EXIT = "exit"
+    ANALYSIS = "analysis"
+
+
+class Notification(BaseModel):
+    """A stored notification."""
+
+    id: str
+    created_at: str
+    type: NotificationType
+    title: str
+    body: str
+    monitoring_session_id: str | None = None
+    trade_plan_id: str | None = None
+    analysis_id: str | None = None
+    read: bool = False
 
 
 class TradingPlanCreate(BaseModel):

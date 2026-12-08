@@ -317,6 +317,375 @@ class MonitoringSessionStore:
         return True
 
 
+# ----------------------------------------------------------------------
+# Voice sessions (Phase 5)
+# ----------------------------------------------------------------------
+
+DEFAULT_VOICE_SESSION_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_VOICE_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "voice_sessions.json",
+    )
+)
+
+DEFAULT_VOICE_AUDIO_DIR = Path(
+    os.environ.get(
+        "TRADING_AI_VOICE_DIR",
+        _BACKEND_DIR / "data" / "runtime" / "voice",
+    )
+)
+
+
+class VoiceSessionStore:
+    """Stored voice sessions (Phase 5, local dev).
+
+    One file: ``backend/data/runtime/voice_sessions.json``
+    (gitignored). Each record is a VoiceSession document: linked
+    monitoring session, recording flag, mode, and the transcript
+    (trader + assistant turns). The transcript is always kept — it
+    is the record of what was said. Audio files live only when
+    recording is enabled, under
+    ``backend/data/runtime/voice/<session_id>/`` (gitignored);
+    production storage is the trader's private Supabase storage
+    bucket (see docs/VOICE.md and supabase/schema.sql).
+
+    When the database is connected, this is replaced by a Supabase
+    layer behind the same method names.
+    """
+
+    def __init__(
+        self,
+        runtime_path: Path | str = DEFAULT_VOICE_SESSION_FILE,
+        audio_dir: Path | str = DEFAULT_VOICE_AUDIO_DIR,
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self.audio_dir = Path(audio_dir)
+        self._sessions: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(data.get("sessions"), list):
+            for raw in data["sessions"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._sessions[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"sessions": list(self._sessions.values())}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="voice-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def create(self, session: dict) -> dict:
+        """Store a new voice session document (already validated)."""
+        self._sessions[session["id"]] = session
+        self._save()
+        return session
+
+    def get(self, session_id: str) -> dict | None:
+        return self._sessions.get(session_id)
+
+    def list(self, limit: int = 50) -> list[dict]:
+        """Most recent voice sessions first."""
+        ordered = sorted(
+            self._sessions.values(),
+            key=lambda s: s.get("created_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
+
+    def update(self, session: dict) -> dict:
+        """Persist an updated voice session document."""
+        self._sessions[session["id"]] = session
+        self._save()
+        return session
+
+    def delete(self, session_id: str) -> bool:
+        """Delete a voice session and its recorded audio files."""
+        if session_id not in self._sessions:
+            return False
+        del self._sessions[session_id]
+        self._save()
+        self.delete_recordings(session_id)
+        return True
+
+    def save_recording(
+        self, session_id: str, filename: str, audio_bytes: bytes
+    ) -> str:
+        """Store one recorded audio file for a session.
+
+        Returns the relative path recorded on the turn
+        (``<session_id>/<filename>``), relative to the voice audio
+        directory. Only called when recording is enabled.
+        """
+        session_dir = self.audio_dir / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        path = session_dir / filename
+        with open(path, "wb") as fh:
+            fh.write(audio_bytes)
+        return f"{session_id}/{filename}"
+
+    def delete_recordings(self, session_id: str) -> None:
+        """Remove every recorded audio file for a session."""
+        import shutil
+
+        session_dir = self.audio_dir / session_id
+        if session_dir.is_dir():
+            shutil.rmtree(session_dir, ignore_errors=True)
+
+
+# ----------------------------------------------------------------------
+# Notifications (Phase 5)
+# ----------------------------------------------------------------------
+
+DEFAULT_NOTIFICATION_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_NOTIFICATION_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "notifications.json",
+    )
+)
+
+
+class NotificationStore:
+    """Stored notifications (Phase 5, local dev).
+
+    One file: ``backend/data/runtime/notifications.json``
+    (gitignored). Each record is a Notification document: type,
+    title, body, linked ids, and the read flag. Newest first.
+
+    When the database is connected, this is replaced by a Supabase
+    table behind the same method names.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_NOTIFICATION_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._notifications: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(
+            data.get("notifications"), list
+        ):
+            for raw in data["notifications"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._notifications[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"notifications": list(self._notifications.values())}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="notifications-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def create(self, payload: dict) -> dict:
+        """Store a new notification; adds id, created_at, read=False."""
+        from datetime import datetime, timezone
+
+        stored = {
+            "id": _new_id(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "read": False,
+            **payload,
+        }
+        self._notifications[stored["id"]] = stored
+        self._save()
+        return stored
+
+    def get(self, notification_id: str) -> dict | None:
+        return self._notifications.get(notification_id)
+
+    def list(self, limit: int = 50, unread_only: bool = False) -> list[dict]:
+        """Most recent notifications first."""
+        ordered = sorted(
+            self._notifications.values(),
+            key=lambda n: n.get("created_at", ""),
+            reverse=True,
+        )
+        if unread_only:
+            ordered = [n for n in ordered if not n.get("read")]
+        return ordered[:limit]
+
+    def mark_read(self, notification_id: str) -> dict | None:
+        """Mark one notification read; None when it does not exist."""
+        raw = self._notifications.get(notification_id)
+        if raw is None:
+            return None
+        raw["read"] = True
+        self._save()
+        return raw
+
+    def mark_all_read(self) -> int:
+        """Mark every notification read; returns how many changed."""
+        changed = 0
+        for raw in self._notifications.values():
+            if not raw.get("read"):
+                raw["read"] = True
+                changed += 1
+        if changed:
+            self._save()
+        return changed
+
+
+# ----------------------------------------------------------------------
+# Journal entries (Phase 5, minimal)
+# ----------------------------------------------------------------------
+
+DEFAULT_JOURNAL_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_JOURNAL_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "journal.json",
+    )
+)
+
+
+class JournalStore:
+    """Stored journal entries (Phase 5, local dev — minimal).
+
+    One file: ``backend/data/runtime/journal.json`` (gitignored).
+    Phase 5 only needs the journal as the thing voice commands write
+    to: "log this trade" creates an open entry from the live trade,
+    "mark exit" closes it with the outcome in R. Phase 6 builds the
+    journal tab and the performance dashboard on top of these
+    entries — the record shape is the same as the ``journal_entries``
+    table in ``supabase/schema.sql``.
+    """
+
+    def __init__(
+        self, runtime_path: Path | str = DEFAULT_JOURNAL_FILE
+    ) -> None:
+        self.runtime_path = Path(runtime_path)
+        self._entries: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.runtime_path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if isinstance(data, dict) and isinstance(data.get("entries"), list):
+            for raw in data["entries"]:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._entries[raw["id"]] = raw
+
+    def _save(self) -> None:
+        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {"entries": list(self._entries.values())}
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.runtime_path.parent, prefix="journal-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, self.runtime_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def create(self, entry: dict) -> dict:
+        """Store a new journal entry; adds id and created_at."""
+        from datetime import datetime, timezone
+
+        stored = {
+            "id": _new_id(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": "open",
+            "outcome_r": None,
+            "closed_at": None,
+            **entry,
+        }
+        self._entries[stored["id"]] = stored
+        self._save()
+        return stored
+
+    def get(self, entry_id: str) -> dict | None:
+        return self._entries.get(entry_id)
+
+    def list(self, limit: int = 50) -> list[dict]:
+        """Most recent journal entries first."""
+        ordered = sorted(
+            self._entries.values(),
+            key=lambda e: e.get("created_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
+
+    def update(self, entry: dict) -> dict:
+        """Persist an updated journal entry (e.g. closed with outcome)."""
+        self._entries[entry["id"]] = entry
+        self._save()
+        return entry
+
+    def open_entries(
+        self, voice_session_id: str | None = None
+    ) -> list[dict]:
+        """Open entries, optionally for one voice session, oldest first."""
+        entries = [
+            e
+            for e in self._entries.values()
+            if e.get("status") == "open"
+        ]
+        if voice_session_id is not None:
+            entries = [
+                e
+                for e in entries
+                if e.get("voice_session_id") == voice_session_id
+            ]
+        return sorted(entries, key=lambda e: e.get("created_at", ""))
+
+    def clear_voice_link(self, voice_session_id: str) -> None:
+        """Detach journal entries from a deleted voice session.
+
+        The entries survive (they are the trader's journal); only
+        the voice-session link is cleared.
+        """
+        changed = False
+        for entry in self._entries.values():
+            if entry.get("voice_session_id") == voice_session_id:
+                entry["voice_session_id"] = None
+                changed = True
+        if changed:
+            self._save()
+
+
 class StrategyStore:
     """Load/save trading plans as one JSON document.
 

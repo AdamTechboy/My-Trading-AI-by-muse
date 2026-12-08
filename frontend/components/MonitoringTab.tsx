@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import NotificationsPanel from "./NotificationsPanel";
 import {
   confirmMonitoringEntry,
   createMonitoringSession,
@@ -686,6 +687,8 @@ export default function MonitoringTab() {
       {loaded && sessions.length === 0 && !selected && (
         <p>No monitoring sessions yet. Start one above.</p>
       )}
+
+      <NotificationsPanel />
     </div>
   );
 }

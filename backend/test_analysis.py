@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from store import AnalysisStore, StrategyStore
+from store import AnalysisStore, NotificationStore, StrategyStore
 from vision_mock import MockVisionProvider
 
 # A real 1x1 transparent PNG (valid bytes, tiny).
@@ -126,10 +126,16 @@ def client(tmp_path):
     analysis_store = AnalysisStore(
         runtime_path=tmp_path / "runtime" / "analyses.json"
     )
+    notification_store = NotificationStore(
+        runtime_path=tmp_path / "runtime" / "notifications.json"
+    )
     provider = MockVisionProvider(BUY_READING)
     main.app.dependency_overrides[main.get_store] = lambda: store
     main.app.dependency_overrides[main.get_analysis_store] = (
         lambda: analysis_store
+    )
+    main.app.dependency_overrides[main.get_notification_store] = (
+        lambda: notification_store
     )
     main.app.dependency_overrides[main.get_vision_provider_dep] = (
         lambda: provider
