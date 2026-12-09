@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from rulebook import validate_strategy_keys
 
@@ -192,6 +192,69 @@ class BacktestCreateRequest(BaseModel):
     risk_percent: float = Field(default=1.0, gt=0, le=100)
     pip_size: float = Field(default=0.0001, gt=0)
     pip_value_per_lot: float = Field(default=10.0, gt=0)
+
+
+class StructureCandle(BaseModel):
+    """One OHLC candle, as the MT5 bridge returns it.
+
+    The same field shape as ``feed.Candle`` and the frontend's
+    ``MT5Candle``. OHLC sanity is enforced: high is the extreme,
+    low is the extreme, and every price is finite. A malformed
+    candle is a 422 — it is never silently repaired into
+    structure.
+    """
+
+    time: str = Field(min_length=1)
+    open: float
+    high: float
+    low: float
+    close: float
+
+    @field_validator("open", "high", "low", "close")
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        import math
+
+        if not math.isfinite(value):
+            raise ValueError("candle prices must be finite numbers")
+        return value
+
+    @model_validator(mode="after")
+    def _ohlc_shape(self) -> "StructureCandle":
+        if self.high < self.low:
+            raise ValueError("candle high is below its low")
+        if self.high < max(self.open, self.close):
+            raise ValueError("candle high is below its open/close")
+        if self.low > min(self.open, self.close):
+            raise ValueError("candle low is above its open/close")
+        return self
+
+
+class StructureAnalyseRequest(BaseModel):
+    """Analyse market structure over supplied MT5 candles.
+
+    The backend cannot reach the MT5 bridge (it lives on the
+    user's machine), so the candles arrive in the request body —
+    the frontend sends what ``getBridgeCandles`` returned. At
+    least 3 candles (no structure can form in fewer), at most
+    ``structure.MAX_STRUCTURE_CANDLES``.
+    """
+
+    symbol: str = Field(default="", description="e.g. EUR/USD")
+    timeframe: str = Field(default="", description="e.g. 15M")
+    candles: list[StructureCandle] = Field(
+        min_length=3,
+        max_length=1000,
+        description="Oldest first, in backend Candle shape.",
+    )
+    liquidity_tolerance: float = Field(
+        default=0.0,
+        ge=0.0,
+        description=(
+            "Price tolerance for grouping equal highs/lows into "
+            "one liquidity pool (0 = exact price match)."
+        ),
+    )
 
 
 class TradePlan(BaseModel):

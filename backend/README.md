@@ -140,6 +140,35 @@ timeframe, market structure, zones, the per-rule `checklist`,
 (risk/reward pips, RR, risk amount, position size, or null),
 `vetoes`, `reasons`, and `strategy_enforced`.
 
+### Structure engine (`POST /structure/analyse`, `candles_json`)
+
+The structure engine (`backend/structure.py`) measures market
+structure from candles with code, never with a model: fractal swing
+highs/lows (confirmed only after two bars close), BOS/CHoCH by body
+close, liquidity sweeps, displacement, fair value gaps with
+consequent encroachment (50%), unmitigated order blocks (the last
+opposite candle before the displacement, falling back to the
+displacement candle itself), equal highs/lows liquidity pools,
+the dealing range with premium/discount, and Fibonacci levels
+anchored to the swing that caused the latest BOS/displacement
+(`backend/rulebook.py` formulas, wicks). All detection is causal:
+truncating or appending the series never changes the events that
+already happened. The detector is shared with the backtest engine —
+`backend/backtest.py` imports it from `structure.py`, so the two
+never drift apart.
+
+`POST /structure/analyse` accepts `{symbol, timeframe, candles,
+liquidity_tolerance}` (3–1000 candles, same shape the MT5 bridge
+returns) and returns the exact structure as data. The analysis
+endpoints accept the same candles as an optional `candles_json`
+form field (a JSON object with `symbol`, `timeframe`, `candles`);
+the engine runs before any provider call and the measured structure
+is inserted into the AI prompt as a factual block
+("MEASURED MARKET STRUCTURE…") plus a `structure` field in the
+response. A malformed `candles_json` is a 422 and the provider is
+never called. The frontend does not send `candles_json` yet — that
+wiring (bridge candles → analysis call) is a follow-up.
+
 Honesty rules, enforced in code:
 
 - **No provider, no analysis.** Without `OPENAI_API_KEY` the

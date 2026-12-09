@@ -7,7 +7,10 @@ trader could actually have got). Nothing here invents a fill.
 
 How it works
 ------------
-1. **Structure detection** (deterministic code, not a model):
+1. **Structure detection** (deterministic code, not a model — the
+   detector lives in ``structure.py`` and is shared with the
+   Feature 8 structure engine, so there is exactly one
+   implementation):
    swing highs/lows over a 2-bar lookback, liquidity sweeps (a wick
    beyond a prior swing level that closes back inside), market
    structure shifts (a close beyond the most recent swing level),
@@ -63,7 +66,6 @@ Every risk number comes from ``risk_engine.calculate_trade``.
 
 from __future__ import annotations
 
-import statistics
 from dataclasses import dataclass, field
 
 from feed import Candle
@@ -71,6 +73,10 @@ from models import TradingPlan
 from monitoring import outcome_in_r
 from performance import compute_metrics
 from risk_engine import calculate_trade
+from structure import (
+    StructureState,
+    _detect_bar,
+)
 
 # Conditions the engine knows how to detect from candles. Any other
 # condition key in a plan is reported as unevaluated — it can never
@@ -91,9 +97,6 @@ KNOWN_CONDITIONS = frozenset(
 # the setup has gone stale and the sweep no longer triggers a trade.
 SWEEP_FRESH_BARS = 20
 
-# Swing detection lookback (bars each side of the swing bar).
-SWING_LOOKBACK = 2
-
 # Stop loss sits this many pips beyond the invalidation level.
 SL_BUFFER_PIPS = 2.0
 
@@ -106,165 +109,6 @@ BACKTEST_NOTE = (
     "the next bar's open with no slippage or commission modelled. "
     "Backtest trades are never counted in live performance."
 )
-
-
-@dataclass
-class StructureState:
-    """Detected market structure, updated bar by bar, causally."""
-
-    swing_highs: list[tuple[int, float]] = field(default_factory=list)
-    swing_lows: list[tuple[int, float]] = field(default_factory=list)
-    # Active sweeps: (bar, level, direction) — a sweep of the lows is
-    # a bullish setup candidate, a sweep of the highs a bearish one.
-    sweeps: list[dict] = field(default_factory=list)
-    # Last market structure shift: (bar, direction).
-    shifts: list[dict] = field(default_factory=list)
-    # Displacement bars: bar index -> True.
-    displacement_bars: set[int] = field(default_factory=set)
-    # Bullish FVGs: (gap_low, gap_high, bar) still open (not filled).
-    bull_fvgs: list[dict] = field(default_factory=list)
-    bear_fvgs: list[dict] = field(default_factory=list)
-    # Order-block zones from displacement candles: (low, high, bar).
-    bull_obs: list[dict] = field(default_factory=list)
-    bear_obs: list[dict] = field(default_factory=list)
-
-
-def _median(values: list[float]) -> float:
-    if not values:
-        return 0.0
-    return float(statistics.median(values))
-
-
-def _confirmed_swings(
-    candles: list[Candle], upto: int
-) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
-    """Swing highs/lows confirmed using only candles 0..upto.
-
-    A swing high at bar j needs j + SWING_LOOKBACK <= upto (the
-    lookback bars after it must have closed) and a higher high than
-    the lookback bars before it. Bars near the start use however
-    many earlier bars exist.
-    """
-    highs: list[tuple[int, float]] = []
-    lows: list[tuple[int, float]] = []
-    for j in range(0, upto - SWING_LOOKBACK + 1):
-        before_h = [candles[k].high for k in range(max(0, j - SWING_LOOKBACK), j)]
-        after_h = [candles[k].high for k in range(j + 1, j + SWING_LOOKBACK + 1)]
-        before_l = [candles[k].low for k in range(max(0, j - SWING_LOOKBACK), j)]
-        after_l = [candles[k].low for k in range(j + 1, j + SWING_LOOKBACK + 1)]
-        if before_h and candles[j].high <= max(before_h):
-            pass
-        elif after_h and candles[j].high < max(after_h):
-            pass
-        else:
-            highs.append((j, candles[j].high))
-        if before_l and candles[j].low >= min(before_l):
-            pass
-        elif after_l and candles[j].low > min(after_l):
-            pass
-        else:
-            lows.append((j, candles[j].low))
-    return highs, lows
-
-
-def _detect_bar(
-    candles: list[Candle], i: int, state: StructureState
-) -> None:
-    """Update the structure state with bar ``i`` (bars 0..i only)."""
-    bar = candles[i]
-    highs, lows = _confirmed_swings(candles, i)
-    state.swing_highs = highs
-    state.swing_lows = lows
-
-    # --- Liquidity sweeps -------------------------------------------
-    # A sweep breaks a prior swing level with its wick and closes
-    # back inside. The reference level is the most recent confirmed
-    # swing low/high with an index strictly before this bar.
-    prior_lows = [price for (j, price) in lows if j < i]
-    prior_highs = [price for (j, price) in highs if j < i]
-    if prior_lows:
-        level = prior_lows[-1]
-        if bar.low < level and bar.close > level:
-            state.sweeps.append(
-                {"bar": i, "level": level, "direction": "BUY"}
-            )
-    if prior_highs:
-        level = prior_highs[-1]
-        if bar.high > level and bar.close < level:
-            state.sweeps.append(
-                {"bar": i, "level": level, "direction": "SELL"}
-            )
-    # A sweep is dead once price closes beyond the swept level in
-    # the wrong direction — the liquidity was real, the idea failed.
-    state.sweeps = [
-        s
-        for s in state.sweeps
-        if not (
-            s["direction"] == "BUY" and bar.close < s["level"]
-            or s["direction"] == "SELL" and bar.close > s["level"]
-        )
-    ]
-
-    # --- Market structure shift -------------------------------------
-    # A close beyond the most recent confirmed swing level.
-    if prior_highs and bar.close > prior_highs[-1]:
-        state.shifts.append({"bar": i, "direction": "BUY"})
-    if prior_lows and bar.close < prior_lows[-1]:
-        state.shifts.append({"bar": i, "direction": "SELL"})
-
-    # --- Displacement ------------------------------------------------
-    # A strong impulsive candle: range at least 1.5x the median range
-    # of the previous 10 bars, with a body of at least half the range.
-    bar_range = bar.high - bar.low
-    prev_ranges = [
-        candles[k].high - candles[k].low
-        for k in range(max(0, i - 10), i)
-    ]
-    body = abs(bar.close - bar.open)
-    if (
-        bar_range > 0
-        and prev_ranges
-        and bar_range >= 1.5 * _median(prev_ranges)
-        and body >= 0.5 * bar_range
-    ):
-        state.displacement_bars.add(i)
-        # The displacement candle is the order block: its range is
-        # the zone price may return to.
-        if bar.close > bar.open:
-            state.bull_obs.append(
-                {"low": bar.low, "high": bar.high, "bar": i}
-            )
-        else:
-            state.bear_obs.append(
-                {"low": bar.low, "high": bar.high, "bar": i}
-            )
-
-    # --- Fair value gaps ---------------------------------------------
-    # A bullish FVG opens when the bar after next gaps above the bar
-    # before: low[i] > high[i-2]. It is confirmed at bar i and dies
-    # when a close falls through its bottom.
-    if i >= 2 and candles[i].low > candles[i - 2].high:
-        state.bull_fvgs.append(
-            {
-                "low": candles[i - 2].high,
-                "high": candles[i].low,
-                "bar": i,
-            }
-        )
-    if i >= 2 and candles[i].high < candles[i - 2].low:
-        state.bear_fvgs.append(
-            {
-                "low": candles[i].high,
-                "high": candles[i - 2].low,
-                "bar": i,
-            }
-        )
-    state.bull_fvgs = [
-        f for f in state.bull_fvgs if bar.close >= f["low"]
-    ]
-    state.bear_fvgs = [
-        f for f in state.bear_fvgs if bar.close <= f["high"]
-    ]
 
 
 def _fresh_sweep(state: StructureState, direction: str, bar: int) -> dict | None:

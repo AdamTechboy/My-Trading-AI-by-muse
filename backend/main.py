@@ -86,6 +86,7 @@ from performance import performance_summary
 from feed import (
     FEED_NOT_CONFIGURED_MESSAGE,
     SIMULATED_LABEL,
+    Candle,
     FeedError,
     FeedNotConfiguredError,
     RestFeedAdapter,
@@ -104,6 +105,7 @@ from models import (
     NotificationType,
     RiskRequest,
     SpeakRequest,
+    StructureAnalyseRequest,
     TradePlan,
     TradePlanCreateRequest,
     TradePlanStatus,
@@ -128,6 +130,11 @@ from store import (
     StrategyStore,
     TradePlanStore,
     VoiceSessionStore,
+)
+from structure import (
+    analyse_structure,
+    format_structure_for_prompt,
+    parse_candles_json,
 )
 from trade_plans import apply_status_transition, build_trade_plan
 from vision import (
@@ -547,6 +554,37 @@ def activate_strategy(plan_id: str, store: StrategyStore = Depends(get_store)) -
     return {"activated": True, "plan": _out(plan, store)}
 
 
+def _structure_from_candles_json(
+    candles_json: str | None,
+) -> dict | None:
+    """Measure structure from an optional candles JSON payload.
+
+    The payload is ``{"symbol", "timeframe", "candles": [...]}``
+    — the candles the frontend fetched from the MT5 bridge. The
+    backend cannot reach the bridge (it lives on the user's
+    machine), so the candles arrive with the analysis call. ``None``
+    (no payload sent) means no structure block — the prompt is
+    unchanged. A malformed payload is a 422, raised before any
+    provider call.
+    """
+    if candles_json is None:
+        return None
+    try:
+        parsed = parse_candles_json(candles_json)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if parsed is None:
+        return None
+    try:
+        return analyse_structure(
+            parsed["candles"],
+            symbol=parsed["symbol"],
+            timeframe=parsed["timeframe"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _load_analysis_context(
     *,
     plan,
@@ -655,6 +693,7 @@ async def analyse_screenshot(
     file: UploadFile = File(...),
     strategy_id: str | None = Form(default=None),
     monitoring_session_id: str | None = Form(default=None),
+    candles_json: str | None = Form(default=None),
     account_balance: float = Form(default=10000.0, gt=0),
     risk_percent: float = Form(default=1.0, gt=0, le=100),
     pip_size: float = Form(default=0.0001, gt=0),
@@ -722,7 +761,21 @@ async def analyse_screenshot(
         trade_plan_store=trade_plan_store,
         journal_store=journal_store,
     )
-    prompt = build_vision_prompt(plan, history_text=context["history_text"])
+    # Feature 8: measured structure from MT5 candles, when the
+    # caller sent them (the frontend fetched them from the bridge).
+    # Parsed before the provider call so a malformed payload is a
+    # 422, not a wasted AI call.
+    structure_result = _structure_from_candles_json(candles_json)
+    structure_text = (
+        format_structure_for_prompt(structure_result)
+        if structure_result is not None
+        else ""
+    )
+    prompt = build_vision_prompt(
+        plan,
+        history_text=context["history_text"],
+        structure_text=structure_text,
+    )
     try:
         raw = await run_in_threadpool(
             provider.analyse,
@@ -811,6 +864,7 @@ async def analyse_screenshot(
                 for item in structured.fib_anchors
             ],
             "fib_levels": final["fib_levels"],
+            "structure": structure_result,
             "trade": (
                 structured.trade.model_dump()
                 if structured.trade is not None
@@ -882,6 +936,7 @@ async def analyse_screenshot(
             for item in structured.fib_anchors
         ],
         "fib_levels": final["fib_levels"],
+        "structure": structure_result,
         "trade": (
             structured.trade.model_dump()
             if structured.trade is not None
@@ -911,6 +966,7 @@ async def analyse_multi_timeframe(
     live_timeframe: str = Form(...),
     strategy_id: str | None = Form(default=None),
     monitoring_session_id: str | None = Form(default=None),
+    candles_json: str | None = Form(default=None),
     account_balance: float = Form(default=10000.0, gt=0),
     risk_percent: float = Form(default=1.0, gt=0, le=100),
     pip_size: float = Form(default=0.0001, gt=0),
@@ -1061,8 +1117,19 @@ async def analyse_multi_timeframe(
         trade_plan_store=trade_plan_store,
         journal_store=journal_store,
     )
+    # Feature 8: measured structure from MT5 candles, when the
+    # caller sent them — same rule as the single-image endpoint.
+    structure_result = _structure_from_candles_json(candles_json)
+    structure_text = (
+        format_structure_for_prompt(structure_result)
+        if structure_result is not None
+        else ""
+    )
     prompt = build_multitimeframe_prompt(
-        plan, frames, history_text=context["history_text"]
+        plan,
+        frames,
+        history_text=context["history_text"],
+        structure_text=structure_text,
     )
     try:
         raw = await run_in_threadpool(
@@ -1162,6 +1229,7 @@ async def analyse_multi_timeframe(
                 for item in structured.fib_anchors
             ],
             "fib_levels": final["fib_levels"],
+            "structure": structure_result,
             "trade": (
                 structured.trade.model_dump()
                 if structured.trade is not None
@@ -1231,6 +1299,7 @@ async def analyse_multi_timeframe(
             for item in structured.fib_anchors
         ],
         "fib_levels": final["fib_levels"],
+        "structure": structure_result,
         "trade": (
             structured.trade.model_dump()
             if structured.trade is not None
@@ -2741,6 +2810,45 @@ def get_performance(
     — never fabricated numbers. Backtest trades are never counted.
     """
     return performance_summary(journal_store.list(limit=10000))
+
+
+# ------------------------------------------------------------ structure
+# Feature 8: the structure engine runs on MT5 candles supplied in
+# the request body — the backend cannot reach the bridge (it lives
+# on the user's machine next to the terminal), so the frontend
+# sends what getBridgeCandles returned. The response is the exact
+# measured structure (swings, BOS/CHoCH, sweeps, FVGs with CE,
+# order blocks with mitigation, liquidity pools, dealing range,
+# Fibonacci levels) — data for the AI and the trader, never a
+# verdict. No risk number is computed here.
+
+
+@app.post("/structure/analyse", dependencies=[Depends(require_auth)])
+def analyse_structure_endpoint(req: StructureAnalyseRequest) -> dict:
+    """Measure market structure over supplied candles.
+
+    ``candles`` are MT5 OHLC candles, oldest first, in the backend
+    ``Candle`` shape. The engine is deterministic and causal: the
+    same candles always give the same structure, and no event uses
+    a future candle. A malformed candle or too few candles is a
+    422 from the request model.
+    """
+    candles = [
+        Candle(
+            time=item.time,
+            open=item.open,
+            high=item.high,
+            low=item.low,
+            close=item.close,
+        )
+        for item in req.candles
+    ]
+    return analyse_structure(
+        candles,
+        symbol=req.symbol,
+        timeframe=req.timeframe,
+        liquidity_tolerance=req.liquidity_tolerance,
+    )
 
 
 # ------------------------------------------------------------ backtests

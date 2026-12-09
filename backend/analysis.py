@@ -566,7 +566,7 @@ def _plan_block(plan: TradingPlan) -> str:
 
 
 def build_vision_prompt(
-    plan: TradingPlan, *, history_text: str = ""
+    plan: TradingPlan, *, history_text: str = "", structure_text: str = ""
 ) -> str:
     """Build the chart-reading prompt from the trader's active plan.
 
@@ -577,12 +577,17 @@ def build_vision_prompt(
     ``history_text`` (from :func:`format_history_context`) carries the
     previous 5 instructions and any open trade, so the model stays
     consistent instead of flip-flopping; empty when there is no history.
+    ``structure_text`` (from :func:`structure.format_structure_for_prompt`)
+    carries the measured market structure from MT5 candles as exact
+    data; empty when no candles were supplied with the call.
     """
     history = f"\n\n{history_text}" if history_text else ""
+    structure = f"\n\n{structure_text}" if structure_text else ""
     return f"""You are an expert chart reader for a personal trading assistant. You read ONE trading chart screenshot and check it against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
 
 {_plan_block(plan)}
 {history}
+{structure}
 
 {build_rulebook_section(plan)}
 
@@ -628,6 +633,7 @@ def build_multitimeframe_prompt(
     frames: list[MultiTimeframeFrame],
     *,
     history_text: str = "",
+    structure_text: str = "",
 ) -> str:
     """Build the top-down chart-reading prompt for several frames.
 
@@ -642,16 +648,21 @@ def build_multitimeframe_prompt(
     warnings and, when in doubt, the status is WAIT. The answer is
     one ``trading_analysis`` tool call, as in the single-image
     prompt; ``history_text`` carries the previous 5 instructions
-    and any open trade.
+    and any open trade. ``structure_text`` (from
+    :func:`structure.format_structure_for_prompt`) carries the
+    measured market structure from MT5 candles as exact data;
+    empty when no candles were supplied with the call.
     """
     frame_lines = "\n".join(
         f"- {frame_label(frame)}" for frame in frames
     )
     history = f"\n\n{history_text}" if history_text else ""
+    structure = f"\n\n{structure_text}" if structure_text else ""
     return f"""You are an expert chart reader for a personal trading assistant. You read SEVERAL charts of the same instrument, one per timeframe, top-down — highest timeframe first — and check them against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
 
 {_plan_block(plan)}
 {history}
+{structure}
 
 CHARTS, IN THE ORDER TO READ THEM (highest timeframe first):
 {frame_lines}

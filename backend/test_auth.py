@@ -109,8 +109,9 @@ def _protected_routes() -> list:
 
     Enumerated from the live route table so a route added without
     the auth dependency is caught here, not silently unprotected.
-    52 = the 51 API routes (incl. POST /analysis/multi-timeframe,
-    Feature 2) + GET /auth/me.
+    53 = the 52 API routes (incl. POST /analysis/multi-timeframe,
+    Feature 2, and POST /structure/analyse, Feature 8)
+    + GET /auth/me.
     """
     routes = []
     for route in main.app.routes:
@@ -122,7 +123,7 @@ def _protected_routes() -> list:
             if (method, route.path) in _PUBLIC:
                 continue
             routes.append((method, route.path))
-    assert len(routes) == 52, f"expected 52 protected routes, got {len(routes)}"
+    assert len(routes) == 53, f"expected 53 protected routes, got {len(routes)}"
     return routes
 
 
