@@ -963,3 +963,30 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Preserve semantic direction on decision and verdict panels. */
+.view-content div[style*="#188038"],
+.view-content div[style*="#e6f4ea"] {
+  border-color: rgba(99, 217, 167, 0.34) !important;
+  background: linear-gradient(145deg, rgba(19, 57, 48, 0.74), rgba(12, 31, 30, 0.9)) !important;
+}
+
+.view-content div[style*="#d93025"],
+.view-content div[style*="#fce8e6"],
+.view-content div[style*="#fde8e8"] {
+  border-color: rgba(255, 127, 134, 0.34) !important;
+  background: linear-gradient(145deg, rgba(61, 30, 39, 0.72), rgba(31, 19, 28, 0.92)) !important;
+}
+
+.view-content div[style*="#f9ab00"],
+.view-content div[style*="#fef7e0"] {
+  border-color: rgba(232, 187, 108, 0.34) !important;
+  background: linear-gradient(145deg, rgba(56, 45, 27, 0.72), rgba(29, 25, 20, 0.92)) !important;
+}
+
+.view-content div[style*="#1a73e8"],
+.view-content div[style*="#e8f0fe"] {
+  border-color: rgba(137, 185, 245, 0.30) !important;
+  background: linear-gradient(145deg, rgba(25, 43, 66, 0.75), rgba(15, 27, 42, 0.94)) !important;
+}

@@ -182,11 +182,11 @@ export default function Home() {
           <span className="workspace-chevron" aria-hidden="true">⌄</span>
         </div>
 
-        <nav className="sidebar-nav" aria-label="Main navigation">
+        <nav className="sidebar-nav" aria-label="Main navigation" role="tablist">
           {NAV_GROUPS.map((group) => (
             <div className="nav-group" key={group.label}>
               <div className="nav-group-label">{group.label}</div>
-              <div className="nav-group-items" role="tablist" aria-label={group.label}>
+              <div className="nav-group-items">
                 {group.items.map((tab) => (
                   <button
                     className={"nav-item" + (activeTab === tab ? " is-active" : "")}
