@@ -752,6 +752,40 @@ export async function declineMonitoringEntry(
   });
 }
 
+// Feature 11: the trader took the AI's entry in their broker.
+// The app never places trades — this only records that the user
+// took it, from the session's validated levels.
+export interface TookTradeResponse {
+  session: MonitoringSession;
+  journal_entry: JournalEntry;
+  already_taken: boolean;
+}
+
+export async function tookTrade(id: string): Promise<TookTradeResponse> {
+  return request<TookTradeResponse>(
+    `/monitoring/sessions/${id}/took-trade`,
+    { method: "POST" }
+  );
+}
+
+// Feature 11: the trader closed the open trade at an exit price.
+// The outcome in R is computed by the backend risk engine.
+export interface CloseTradeResponse {
+  session: MonitoringSession;
+  journal_entry: JournalEntry | null;
+  outcome_r: number | null;
+}
+
+export async function closeTrade(
+  id: string,
+  exitPrice: number
+): Promise<CloseTradeResponse> {
+  return request<CloseTradeResponse>(
+    `/monitoring/sessions/${id}/close-trade`,
+    { method: "POST", body: JSON.stringify({ exit_price: exitPrice }) }
+  );
+}
+
 export async function stopMonitoringSession(
   id: string
 ): Promise<MonitoringSession> {
@@ -950,6 +984,10 @@ export interface JournalEntry {
   entry: number | null;
   stop_loss: number | null;
   take_profit: number | null;
+  // Feature 11: lots from the validated risk calculation, and the
+  // exit price the trader closed at. Both are backend-recorded.
+  lots?: number | null;
+  exit_price?: number | null;
   strategy_name: string | null;
   outcome_r: number | null;
   status: "open" | "closed";

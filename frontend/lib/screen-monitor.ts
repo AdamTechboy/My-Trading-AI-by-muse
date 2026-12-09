@@ -226,6 +226,38 @@ export function displayStatusForState(state: string): string {
   }
 }
 
+/**
+ * Friendly display label for a structured AI status (Feature 3).
+ * The raw enum (e.g. "STOP_TRADING") is shown nowhere in the live
+ * panel — the trader reads "STOP TRADING" instead.
+ */
+export function displayAiStatus(status: string): string {
+  switch (status) {
+    case "NO_SETUP":
+      return "NO SETUP";
+    case "WAIT":
+      return "WAIT";
+    case "GET_READY":
+      return "GET READY";
+    case "ENTER_BUY":
+      return "BUY NOW";
+    case "ENTER_SELL":
+      return "SELL NOW";
+    case "HOLD":
+      return "HOLD";
+    case "MOVE_SL":
+      return "MOVE STOP";
+    case "TAKE_PARTIAL":
+      return "TAKE PARTIAL";
+    case "EXIT":
+      return "EXIT";
+    case "STOP_TRADING":
+      return "STOP TRADING";
+    default:
+      return status;
+  }
+}
+
 // ----------------------------------------------------------------------
 // Per-session controller
 // ----------------------------------------------------------------------

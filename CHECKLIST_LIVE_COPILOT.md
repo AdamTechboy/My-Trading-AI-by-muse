@@ -962,7 +962,7 @@ is live.
       `6625354` after the push, parent ee9dcf6. Sync record updated
       (19 entries).
 
-## Feature 10 — Session recording ✅ DONE 9 Dec 2026 ~22:40 WAT, commit (see below)
+## Feature 10 — Session recording ✅ DONE 9 Dec 2026 ~22:40 WAT, commit `fc2c7d3`
 
 - [x] "Record" button records the shared screen + mic to .webm; download it
       plus a text log of every AI instruction (timestamped) and the
@@ -1001,21 +1001,140 @@ is live.
       browser here). Needs: share a chart, Record, speak "check now",
       stop, download .webm + .txt, play the .webm (screen + mic audio),
       read the log (instructions timestamped, conversation present).
-- [ ] Commit + push; verify remote head.
+- [x] Commit + push; verify remote head.
+      Evidence: commit `fc2c7d3d4171a8fb69f3a7deac29e2d2f456f07e`
+      ("Add session recording: screen + mic to .webm plus timestamped
+      instruction log"), 7 files pushed via snapshot-push
+      (frontend/lib/session-recorder.ts, session-recorder.test.ts,
+      voice-chat.ts, voice-chat.test.ts, components/MonitoringTab.tsx,
+      package.json, CHECKLIST_LIVE_COPILOT.md); divergence check clean
+      (remote head 6625354 confirmed before the push; all 4 modified
+      code paths byte-identical to remote at head, both new files
+      confirmed absent remotely, voice-chat.test.ts diff was only my
+      edits, checklist diff was only the local Feature 9 completion
+      notes); remote head verified as `fc2c7d3` after the push, parent
+      6625354. Sync record updated (20 entries).
 
-## Feature 11 — Trade management after entry ☐
+## Feature 11 — Trade management after entry ✅ DONE 9 Dec 2026 ~23:15 WAT, commit `<head>`
 
-- [ ] When the AI calls an entry: "I took this trade" button logs the trade
+Reused the existing flows; added only what was genuinely missing.
+Two new endpoints were needed: nothing existing could record a
+user-taken trade without a linked plan, or close a trade at a
+trader-supplied exit price with the R computed by the backend.
+
+- [x] When the AI calls an entry: "I took this trade" button logs the trade
       (journal) and flags it open.
-- [ ] While open: monitor runs faster (8s cadence) and the AI focuses on
+      Evidence: new `POST /monitoring/sessions/{id}/took-trade`
+      (backend/main.py, auth-gated). From CONFIRMATION it confirms
+      the entry first (session → IN_TRADE, linked plan planned →
+      active, one trade counted) exactly like confirm-entry, via a
+      shared `_activate_linked_plan` helper extracted from
+      confirm-entry; from IN_TRADE/MANAGING it only logs. The
+      journal entry is built from the session's validated levels
+      (engine-approved entry/SL/TP + position_size_lots from
+      session.risk) — never from anything the trader types; source
+      `user_took_trade`, status open, outcome None. Idempotent: a
+      second call returns the existing open entry
+      (`already_taken: true`), counts nothing twice. Wrong state
+      (no entry called) → 409; stopped session → 409. Frontend:
+      green "I took this trade" button in the CONFIRMATION block
+      and in the IN_TRADE/MANAGING block (when no open entry
+      exists); the open entry is shown with its levels and lots.
+      The open entry is found via a new
+      `JournalStore.find_open_for_monitoring_session` (and
+      `find_open_for_trade_plan`) in backend/store.py; the frontend
+      reads it from GET /journal — the journal is the source of
+      truth, no second flag is kept in the session.
+- [x] While open: monitor runs faster (8s cadence) and the AI focuses on
       HOLD / MOVE STOP / TAKE PARTIAL / EXIT.
-- [ ] "I closed it" asks for the exit price and stores the result in R.
-- [ ] Daily limits: reaching them while a trade is open → STOP TRADING
+      Evidence: VERIFIED, no change needed — the fast cadence
+      already engages from the session state: liveTick computes
+      `tradeOpen` from state IN_TRADE/MANAGING and
+      `isFastCadence` (screen-monitor.ts) uses the 8s floor, which
+      Feature 1 unit-tested; took-trade leaves the session in
+      IN_TRADE (test asserts state + trade present), so the 8s
+      cadence engages from the new flow. The AI context path was
+      also verified, not assumed: the monitor passes
+      `monitoring_session_id` on every analysis call, and
+      `_load_analysis_context` (main.py) sends the session's open
+      trade only in IN_TRADE/MANAGING; `format_history_context`
+      (analysis.py) presents it with "Manage it — HOLD, MOVE_SL,
+      TAKE_PARTIAL or EXIT. Never propose a second entry while it
+      is open." No fix was needed on either path.
+- [x] "I closed it" asks for the exit price and stores the result in R.
+      Evidence: new `POST /monitoring/sessions/{id}/close-trade`
+      with `CloseTradeRequest {exit_price}` (models.py). New
+      `monitoring.close_trade_by_trader` moves IN_TRADE/MANAGING →
+      EXITED and computes the outcome with the engine's
+      `outcome_in_r` (entry/SL validated, exit price the only
+      input). The endpoint closes the linked plan (active/managed
+      → closed) and the journal entry with the SAME outcome — the
+      open "took trade" entry is closed in place (via the extended
+      `_journal_trade_close`, which now also takes an optional
+      `exit_price` and closes an existing open entry for the same
+      plan/session instead of writing a second row); when no open
+      entry exists it writes one closed entry (source
+      `user_closed_trade`). Wrong state → 409; bad exit price →
+      422. Frontend: "I closed it" button + exit-price form in
+      IN_TRADE/MANAGING; the outcome ("Closed at 1.08900 — outcome
+      +2.00R") is shown from the response and again in EXITED.
+- [x] Daily limits: reaching them while a trade is open → STOP TRADING
       (manage the open trade, no new entries).
-- [ ] Tests: open-trade flag; faster cadence while open; close with exit price
+      Evidence: VERIFIED in the guard + surfacing fixed. The guard
+      already existed (`apply_hard_guards`, analysis.py: daily
+      limit + open trade → STOP_TRADING unless EXIT/NO_SETUP) and
+      the monitor already passed the session's trades_today and
+      open trade — proven by test (limit reached + open trade +
+      mock ENTER_BUY → status STOP_TRADING with "daily limit" in
+      the reasons; the next tick still holds and manages the trade).
+      The surfacing DID need a fix: the live panel showed the raw
+      enum and never the reason. Added `displayAiStatus` in
+      screen-monitor.ts (STOP_TRADING → "STOP TRADING", ENTER_BUY
+      → "BUY NOW", …) — the big status now shows the label — and
+      the panel shows the guard reasons under it when the status
+      is STOP_TRADING (liveReasons from result.reasons).
+- [x] Tests: open-trade flag; faster cadence while open; close with exit price
       → correct R; daily-limit behaviour with an open trade.
+      Evidence: new `backend/test_feature11_trade_management.py`,
+      16 tests — took-trade from CONFIRMATION (open entry, lots
+      0.5, IN_TRADE, trades_today 1), linked-plan activation,
+      idempotent double-call, took-trade after confirm-entry (no
+      double count), 409 without an entry called / on a stopped
+      session, close win +2.0R / loss −0.5R / breakeven 0.0R / at
+      SL −1.0R (each: session EXITED, one journal entry closed
+      with the same outcome, plan closed with the same outcome),
+      close without an open trade → 409, close twice → 409,
+      close without took-trade → one closed entry, bad exit price
+      → 422, loop exit (SL hit) after took-trade → exactly ONE
+      journal entry closed in place (−1.0R), daily-limit
+      STOP_TRADING with the open trade still manageable. New
+      frontend test for `displayAiStatus` (all 10 statuses +
+      unknown passthrough). Full backend suite **458 passed**
+      (442 + 16 new); `npm test` **111/111** (110 + 1 new);
+      `npx tsc --noEmit` clean; `next build` passes;
+      `backend/data/runtime/` empty afterwards. Live smoke test
+      through the real API (uvicorn + login, temp stores): login
+      401→200, session WAITING → CONFIRMATION (engine numbers
+      20 pips / 40 reward / RR 1:2 / $100 / 0.5 lots), took-trade
+      → IN_TRADE with open journal entry, double took-trade →
+      already_taken, tick → MANAGING Hold, close at 1.08900 →
+      +2.0R EXITED, journal exactly one closed entry (+2.0R,
+      exit 1.089, source user_took_trade), second close → 409,
+      logout → 401. Auth route inventory updated 53 → 55
+      (test_auth.py) for the two new endpoints.
 - [ ] Verify: full loop with a real chart — entry call → log → manage → close.
-- [ ] Commit + push; verify remote head.
+      **OPEN — not done.** Everything above is test- and API-level
+      verification; the loop against a real shared chart (AI calls
+      ENTER_BUY on a live chart, trader takes it, AI manages it,
+      trader closes it) can only be verified in Chrome/Edge with a
+      real chart window + OPENAI_API_KEY in the backend env. Do
+      this in the browser: open Monitoring, start a session, share
+      the chart, wait for an entry call, press "I took this trade",
+      confirm the journal shows the open trade and the monitor
+      speeds up, wait for a management instruction, press "I
+      closed it" with the exit price, confirm the journal shows
+      the result in R. Not claimed as verified.
+- [x] Commit + push; verify remote head.
 
 ## Feature 12 — Journal, Performance, Backtest ☐
 

@@ -905,6 +905,53 @@ def decline_entry(session: MonitoringSession) -> MonitoringSession:
     return session
 
 
+def close_trade_by_trader(
+    session: MonitoringSession, exit_price: float
+) -> MonitoringSession:
+    """Trader closed the open trade in their broker at ``exit_price``.
+
+    Feature 11 ("I closed it"): IN_TRADE / MANAGING -> EXITED.
+    The outcome in R comes from the deterministic engine
+    (:func:`outcome_in_r`) — entry and stop loss are the session's
+    validated levels, the exit price is the trader's only input.
+    The caller closes the linked trade plan and the journal entry
+    with the same outcome; the next tick then returns the loop to
+    WATCHING, exactly as for a loop-detected exit.
+    """
+    session = session.model_copy(deep=True)
+    if session.state not in (
+        MonitoringState.IN_TRADE,
+        MonitoringState.MANAGING,
+    ):
+        raise ValueError(
+            f"cannot close a trade from state {session.state.value} — "
+            "no trade is open"
+        )
+    trade = session.trade
+    if trade is None:
+        raise ValueError(
+            "cannot close a trade with no validated levels — "
+            "the session has no open trade"
+        )
+    outcome = outcome_in_r(
+        str(trade["direction"]),
+        float(trade["entry"]),
+        float(trade["stop_loss"]),
+        exit_price,
+        session.pip_size,
+    )
+    session.state = MonitoringState.EXITED
+    session.outcome_r = outcome
+    session.exit_reason = f"trader closed the trade at {exit_price}"
+    log_instruction(
+        session,
+        f"Closed by the trader at {exit_price} — outcome "
+        f"{outcome:+.2f}R.",
+        rule="trader closed the trade",
+    )
+    return session
+
+
 def stop_session(session: MonitoringSession) -> MonitoringSession:
     """Stop the session: any state -> IDLE. An open trade plan is left
     as-is — the trader manages it manually from the Trade plans tab."""

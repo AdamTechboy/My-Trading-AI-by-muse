@@ -431,6 +431,18 @@ class MonitoringTickRequest(BaseModel):
     screenshot_analysis_id: str | None = None
 
 
+class CloseTradeRequest(BaseModel):
+    """Close the open trade at the trader's exit price (Feature 11).
+
+    The exit price is the only input — and it is a price, not a
+    result. The realised outcome in R is computed by the backend
+    risk engine from the session's validated entry/stop loss and
+    this exit price; it is never supplied by the caller.
+    """
+
+    exit_price: float = Field(gt=0)
+
+
 class MonitoringSession(BaseModel):
     """A stored monitoring session document."""
 

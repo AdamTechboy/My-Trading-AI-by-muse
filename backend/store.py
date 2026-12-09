@@ -747,6 +747,39 @@ class JournalStore:
                 return entry
         return None
 
+    def find_open_for_trade_plan(self, trade_plan_id: str) -> dict | None:
+        """The still-open journal entry for one trade plan, if any.
+
+        Feature 11: the trader logged the trade as taken ("I took
+        this trade", source ``user_took_trade``) and it has not
+        closed yet. A later close — loop exit, status endpoint, or
+        "I closed it" — closes this entry in place instead of
+        writing a second row for the same trade.
+        """
+        for entry in self._entries.values():
+            if (
+                entry.get("trade_plan_id") == trade_plan_id
+                and entry.get("status") == "open"
+            ):
+                return entry
+        return None
+
+    def find_open_for_monitoring_session(
+        self, monitoring_session_id: str
+    ) -> dict | None:
+        """The still-open journal entry for one monitoring session.
+
+        Same purpose as :meth:`find_open_for_trade_plan`, for
+        trades the loop manages without a linked trade plan.
+        """
+        for entry in self._entries.values():
+            if (
+                entry.get("monitoring_session_id") == monitoring_session_id
+                and entry.get("status") == "open"
+            ):
+                return entry
+        return None
+
     def delete(self, entry_id: str) -> bool:
         if entry_id not in self._entries:
             return False

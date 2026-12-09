@@ -70,6 +70,8 @@ python3 -m pytest . -v
 | `GET /monitoring/sessions/{id}` | One session, with its instruction log |
 | `POST /monitoring/sessions/{id}/tick` | Feed one observation, advance the loop |
 | `POST /monitoring/sessions/{id}/confirm-entry` | Confirm the instructed entry |
+| `POST /monitoring/sessions/{id}/took-trade` | Trader took the entry in their broker — logs the open trade in the journal (idempotent) |
+| `POST /monitoring/sessions/{id}/close-trade` | Trader closed the open trade at an exit price — outcome in R from the engine |
 | `POST /monitoring/sessions/{id}/decline` | Decline the instructed entry |
 | `POST /monitoring/sessions/{id}/stop` | Stop the session (idempotent) |
 | `POST /monitoring/sessions/{id}/reset` | Reset to WATCHING, setup forgotten |
@@ -319,11 +321,17 @@ the next tick returns the loop to WATCHING.
 
 **Actions.** `confirm-entry` (CONFIRMATION → IN_TRADE, activates
 the linked trade plan, counts one trade toward the daily limit),
+`took-trade` (CONFIRMATION → IN_TRADE, or IN_TRADE/MANAGING as-is:
+the trader took the entry in their broker — logs one OPEN journal
+entry from the validated levels, idempotent; confirming alone logs
+nothing), `close-trade` (IN_TRADE/MANAGING → EXITED with the
+outcome in R computed by the engine from the exit price; closes
+the linked plan and the journal entry with the same outcome),
 `decline` (CONFIRMATION → WATCHING, no chasing), `stop` (any state
 → IDLE, idempotent; an open trade plan is left as-is for manual
 management), `reset` (any state → WATCHING, setup forgotten).
-Confirming or declining from any other state is a 409. Every tick
-and action appends to the session's `instruction_log`, and every
+Confirming, taking or closing from any other state is a 409. Every
+tick and action appends to the session's `instruction_log`, and every
 instruction names the rule that triggered it.
 
 ### Price feed (`feed.py`)

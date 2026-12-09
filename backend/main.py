@@ -98,6 +98,7 @@ from models import (
     BrokerOrderCreate,
     BrokerPositionCloseRequest,
     BrokerTickRequest,
+    CloseTradeRequest,
     MonitoringSession,
     MonitoringSessionCreate,
     MonitoringState,
@@ -1626,36 +1627,62 @@ def _journal_trade_close(
     trade_plan_id: str | None = None,
     monitoring_session_id: str | None = None,
     analysis_id: str | None = None,
+    exit_price: float | None = None,
 ) -> dict | None:
     """Record a closed live trade in the journal, once.
 
     A trade plan closes once, but two paths can observe the close
     (the monitoring loop's EXITED sync and the status endpoint), so
     a closed entry for the same trade plan is never written twice.
-    Returns the entry, or None when one already exists for that plan.
+    Feature 11: when the trader already logged the trade as taken
+    ("I took this trade"), an OPEN entry exists for the same plan
+    or session — that entry is closed in place (status, outcome,
+    exit price) instead of a second row being written for the same
+    trade. Returns the entry, or None when one already exists for
+    that plan.
     """
     if trade_plan_id is not None:
         existing = journal_store.find_closed_for_trade_plan(trade_plan_id)
         if existing is not None:
             return None
-    return journal_store.create(
-        {
-            "source": source,
-            "strategy_name": strategy_name,
-            "instrument": instrument,
-            "timeframe": timeframe,
-            "direction": direction,
-            "entry": entry,
-            "stop_loss": stop_loss,
-            "take_profit": take_profit,
-            "outcome_r": outcome_r,
-            "status": "closed",
-            "closed_at": datetime.now(timezone.utc).isoformat(),
-            "trade_plan_id": trade_plan_id,
-            "monitoring_session_id": monitoring_session_id,
-            "analysis_id": analysis_id,
-        }
-    )
+        open_entry = journal_store.find_open_for_trade_plan(trade_plan_id)
+        if open_entry is not None:
+            open_entry["status"] = "closed"
+            open_entry["outcome_r"] = outcome_r
+            open_entry["closed_at"] = datetime.now(timezone.utc).isoformat()
+            if exit_price is not None:
+                open_entry["exit_price"] = exit_price
+            return journal_store.update(open_entry)
+    if monitoring_session_id is not None:
+        open_entry = journal_store.find_open_for_monitoring_session(
+            monitoring_session_id
+        )
+        if open_entry is not None:
+            open_entry["status"] = "closed"
+            open_entry["outcome_r"] = outcome_r
+            open_entry["closed_at"] = datetime.now(timezone.utc).isoformat()
+            if exit_price is not None:
+                open_entry["exit_price"] = exit_price
+            return journal_store.update(open_entry)
+    entry = {
+        "source": source,
+        "strategy_name": strategy_name,
+        "instrument": instrument,
+        "timeframe": timeframe,
+        "direction": direction,
+        "entry": entry,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
+        "outcome_r": outcome_r,
+        "status": "closed",
+        "closed_at": datetime.now(timezone.utc).isoformat(),
+        "trade_plan_id": trade_plan_id,
+        "monitoring_session_id": monitoring_session_id,
+        "analysis_id": analysis_id,
+    }
+    if exit_price is not None:
+        entry["exit_price"] = exit_price
+    return journal_store.create(entry)
 
 
 # ------------------------------------------------------------ monitoring
@@ -2072,6 +2099,39 @@ def monitoring_tick(
     return updated.model_dump(mode="json")
 
 
+def _activate_linked_plan(
+    session: MonitoringSession,
+    trade_plan_store: TradePlanStore,
+) -> None:
+    """Move the session's linked trade plan planned -> active.
+
+    Shared by confirm-entry and took-trade: entering the trade in
+    the app activates the plan. A plan in any other state than
+    planned/active cannot be entered — 409.
+    """
+    if session.trade_plan_id is None:
+        return
+    linked = _load_trade_plan_or_404(
+        session.trade_plan_id, trade_plan_store
+    )
+    if linked.status is TradePlanStatus.PLANNED:
+        try:
+            activated = apply_status_transition(
+                linked, TradePlanStatus.ACTIVE, None
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        trade_plan_store.update(activated.model_dump(mode="json"))
+    elif linked.status is not TradePlanStatus.ACTIVE:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "linked trade plan is "
+                f"{linked.status.value} — it cannot be entered"
+            ),
+        )
+
+
 @app.post("/monitoring/sessions/{session_id}/confirm-entry", dependencies=[Depends(require_auth)])
 def confirm_monitoring_entry(
     session_id: str,
@@ -2138,26 +2198,7 @@ def confirm_monitoring_entry(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    if updated.trade_plan_id is not None:
-        linked = _load_trade_plan_or_404(
-            updated.trade_plan_id, trade_plan_store
-        )
-        if linked.status is TradePlanStatus.PLANNED:
-            try:
-                activated = apply_status_transition(
-                    linked, TradePlanStatus.ACTIVE, None
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            trade_plan_store.update(activated.model_dump(mode="json"))
-        elif linked.status is not TradePlanStatus.ACTIVE:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "linked trade plan is "
-                    f"{linked.status.value} — it cannot be entered"
-                ),
-            )
+    _activate_linked_plan(updated, trade_plan_store)
 
     monitoring_store.update(updated.model_dump(mode="json"))
     body = updated.model_dump(mode="json")
@@ -2165,6 +2206,191 @@ def confirm_monitoring_entry(
         body["order"] = order
         body["order_placed"] = True
     return body
+
+
+@app.post("/monitoring/sessions/{session_id}/took-trade", dependencies=[Depends(require_auth)])
+def took_trade(
+    session_id: str,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
+) -> dict:
+    """Trader took the instructed entry in their broker (Feature 11).
+
+    The app never places trades — this records that the USER took
+    the trade the AI called. From CONFIRMATION it confirms the
+    entry first (session -> IN_TRADE, linked plan planned -> active,
+    one trade counted), exactly like confirm-entry; from IN_TRADE /
+    MANAGING it only logs. The journal entry is built from the
+    session's validated levels (engine-approved entry/SL/TP/lots) —
+    never from anything the trader types.
+
+    Idempotent: a second call returns the existing open entry
+    (``already_taken: true``) and changes nothing — a double-click
+    never logs the trade twice and never counts a second trade.
+    """
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(status_code=409, detail="session is stopped")
+    if session.state is MonitoringState.CONFIRMATION:
+        try:
+            updated = monitoring.confirm_entry(session)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        _activate_linked_plan(updated, trade_plan_store)
+    elif session.state in (
+        MonitoringState.IN_TRADE,
+        MonitoringState.MANAGING,
+    ):
+        updated = session
+    else:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "no entry has been called — the AI must call an entry "
+                f"(state is {session.state.value}) before it can be taken"
+            ),
+        )
+    if updated.trade is None:
+        raise HTTPException(
+            status_code=409,
+            detail="no validated trade levels — nothing to take",
+        )
+    existing = journal_store.find_open_for_monitoring_session(updated.id)
+    if existing is not None:
+        monitoring_store.update(updated.model_dump(mode="json"))
+        return {
+            "session": updated.model_dump(mode="json"),
+            "journal_entry": existing,
+            "already_taken": True,
+        }
+    trade = updated.trade
+    risk = updated.risk or {}
+    entry = journal_store.create(
+        {
+            "source": "user_took_trade",
+            "strategy_name": updated.strategy_name,
+            "instrument": updated.instrument,
+            "timeframe": updated.timeframe,
+            "direction": str(trade["direction"]),
+            "entry": float(trade["entry"]),
+            "stop_loss": float(trade["stop_loss"]),
+            "take_profit": float(trade["take_profit"]),
+            "lots": risk.get("position_size_lots"),
+            "status": "open",
+            "trade_plan_id": updated.trade_plan_id,
+            "monitoring_session_id": updated.id,
+            "note": (
+                "Taken by the trader in their broker — the app never "
+                "places trades."
+            ),
+        }
+    )
+    monitoring_store.update(updated.model_dump(mode="json"))
+    return {
+        "session": updated.model_dump(mode="json"),
+        "journal_entry": entry,
+        "already_taken": False,
+    }
+
+
+@app.post("/monitoring/sessions/{session_id}/close-trade", dependencies=[Depends(require_auth)])
+def close_trade(
+    session_id: str,
+    req: CloseTradeRequest,
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
+    notification_store: NotificationStore = Depends(get_notification_store),
+) -> dict:
+    """Trader closed the open trade in their broker (Feature 11).
+
+    "I closed it" with the exit price. The outcome in R is computed
+    by the backend risk engine from the session's validated
+    entry/stop loss and this exit price — never by the frontend,
+    never by the model. The linked trade plan closes with the same
+    outcome, and the journal entry for the trade closes with it
+    (the open "took trade" entry is closed in place when one
+    exists; otherwise a closed entry is written once). The session
+    moves to EXITED; the next tick returns the loop to WATCHING.
+    """
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(status_code=409, detail="session is stopped")
+    try:
+        updated = monitoring.close_trade_by_trader(session, req.exit_price)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if updated.trade_plan_id is not None:
+        raw = trade_plan_store.get(updated.trade_plan_id)
+        if raw is not None:
+            try:
+                linked = TradePlan(**raw)
+            except Exception:
+                linked = None
+            if linked is not None and linked.status in (
+                TradePlanStatus.ACTIVE,
+                TradePlanStatus.MANAGED,
+            ):
+                try:
+                    closed = apply_status_transition(
+                        linked,
+                        TradePlanStatus.CLOSED,
+                        updated.outcome_r,
+                    )
+                except ValueError:
+                    closed = None
+                if closed is not None:
+                    trade_plan_store.update(
+                        closed.model_dump(mode="json")
+                    )
+
+    trade = updated.trade or {}
+    journal_entry = _journal_trade_close(
+        journal_store,
+        source="user_closed_trade",
+        strategy_name=updated.strategy_name,
+        instrument=updated.instrument,
+        timeframe=updated.timeframe,
+        direction=str(trade.get("direction", "")),
+        entry=float(trade["entry"]),
+        stop_loss=float(trade["stop_loss"]),
+        take_profit=float(trade["take_profit"]),
+        outcome_r=updated.outcome_r if updated.outcome_r is not None else 0.0,
+        trade_plan_id=updated.trade_plan_id,
+        monitoring_session_id=updated.id,
+        exit_price=req.exit_price,
+    )
+    if journal_entry is None and updated.trade_plan_id is not None:
+        journal_entry = journal_store.find_closed_for_trade_plan(
+            updated.trade_plan_id
+        )
+
+    monitoring_store.update(updated.model_dump(mode="json"))
+    _emit_notification(
+        notification_store,
+        type=NotificationType.EXIT,
+        title=(
+            f"Trade closed by trader — "
+            f"{updated.outcome_r:+.2f}R"
+            if updated.outcome_r is not None
+            else "Trade closed by trader"
+        ),
+        body=(
+            f"Closed at {req.exit_price}. Outcome: "
+            f"{updated.outcome_r:+.2f}R."
+            if updated.outcome_r is not None
+            else f"Closed at {req.exit_price}."
+        ),
+        monitoring_session_id=updated.id,
+        trade_plan_id=updated.trade_plan_id,
+    )
+    return {
+        "session": updated.model_dump(mode="json"),
+        "journal_entry": journal_entry,
+        "outcome_r": updated.outcome_r,
+    }
 
 
 @app.post("/monitoring/sessions/{session_id}/decline", dependencies=[Depends(require_auth)])

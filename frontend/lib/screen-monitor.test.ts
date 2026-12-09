@@ -18,6 +18,7 @@ import {
   ScreenMonitor,
   clampNextCheckSeconds,
   computeFingerprint,
+  displayAiStatus,
   displayStatusForState,
   hasChanged,
   isFastCadence,
@@ -480,6 +481,20 @@ test("displayStatusForState maps session states to the big status text", () => {
   assert.equal(displayStatusForState("MANAGING"), "MANAGING");
   assert.equal(displayStatusForState("EXITED"), "EXITED");
   assert.equal(displayStatusForState("IDLE"), "IDLE");
+});
+
+test("displayAiStatus maps structured AI statuses to readable labels", () => {
+  assert.equal(displayAiStatus("NO_SETUP"), "NO SETUP");
+  assert.equal(displayAiStatus("WAIT"), "WAIT");
+  assert.equal(displayAiStatus("GET_READY"), "GET READY");
+  assert.equal(displayAiStatus("ENTER_BUY"), "BUY NOW");
+  assert.equal(displayAiStatus("ENTER_SELL"), "SELL NOW");
+  assert.equal(displayAiStatus("HOLD"), "HOLD");
+  assert.equal(displayAiStatus("MOVE_SL"), "MOVE STOP");
+  assert.equal(displayAiStatus("TAKE_PARTIAL"), "TAKE PARTIAL");
+  assert.equal(displayAiStatus("EXIT"), "EXIT");
+  assert.equal(displayAiStatus("STOP_TRADING"), "STOP TRADING");
+  assert.equal(displayAiStatus("SOMETHING_NEW"), "SOMETHING_NEW");
 });
 
 test("isFastCadence: trade open or GET READY, nothing else", () => {

@@ -5,20 +5,24 @@ import NotificationsPanel from "./NotificationsPanel";
 import {
   analyseMultiTimeframe,
   analyseScreenshot,
+  closeTrade,
   confirmMonitoringEntry,
   createMonitoringSession,
   declineMonitoringEntry,
   getActiveStrategy,
   getMonitoringSession,
   listAnalyses,
+  listJournal,
   listMonitoringSessions,
   listStrategies,
   listTradePlans,
   monitoringTick,
   resetMonitoringSession,
   stopMonitoringSession,
+  tookTrade,
   type AnalysisRecord,
   type AnalysisTimeframeBias,
+  type JournalEntry,
   type MonitoringSession,
   type TradePlan,
   type TradingPlan,
@@ -32,6 +36,7 @@ import {
 } from "../lib/multi-timeframe";
 import {
   canvasToJpegFile,
+  displayAiStatus,
   displayStatusForState,
   drawVideoFrame,
   hasChanged,
@@ -169,6 +174,22 @@ export default function MonitoringTab() {
   // from the latest analysis call.
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [liveSpoken, setLiveSpoken] = useState<string | null>(null);
+  // Feature 11: the guard reasons behind the latest status — shown
+  // when the AI says STOP TRADING, so the trader sees WHY (daily
+  // limit reached, with the numbers) instead of a bare label.
+  const [liveReasons, setLiveReasons] = useState<string[] | null>(null);
+
+  // Trade management after entry (Feature 11).
+  //
+  // "I took this trade" records that the trader took the AI's entry
+  // in their broker — the app never places trades. The journal entry
+  // comes from the session's validated levels. "I closed it" asks
+  // for the exit price; the backend computes the outcome in R.
+  // takenEntry is the session's still-open journal entry, if any.
+  const [takenEntry, setTakenEntry] = useState<JournalEntry | null>(null);
+  const [exitPrice, setExitPrice] = useState("");
+  const [showCloseForm, setShowCloseForm] = useState(false);
+  const [closeResult, setCloseResult] = useState<string | null>(null);
 
   // Hands-free voice (Feature 9): browser speech recognition +
   // synthesis, driven by the same localStorage flag as the Voice
@@ -485,6 +506,13 @@ export default function MonitoringTab() {
       setLiveAiCalls(monitor.aiCalls);
       setLiveConfidence(result.confidence_note || null);
       setLiveStatus(result.status ?? null);
+      // Feature 11: the reasons behind the status — the daily-limit
+      // detail when the guard says STOP TRADING.
+      setLiveReasons(
+        result.reasons && result.reasons.length > 0
+          ? result.reasons
+          : null
+      );
       setLiveSpoken(result.spoken_instruction ?? null);
       // Feature 9: speak every NEW instruction while hands-free is
       // on, with an alert tone for entry / exit / get-ready. The
@@ -748,6 +776,33 @@ export default function MonitoringTab() {
     }
   }, []);
 
+  // Feature 11: the session's still-open journal entry, if the
+  // trader took the trade. The journal is the source of truth —
+  // no second flag is kept in the session.
+  const loadTakenEntry = useCallback(async (sessionId: string) => {
+    try {
+      const entries = await listJournal();
+      const open = entries.find(
+        (e) =>
+          e.monitoring_session_id === sessionId && e.status === "open"
+      );
+      setTakenEntry(open ?? null);
+    } catch {
+      // The journal list is a nicety; the buttons still work.
+      setTakenEntry(null);
+    }
+  }, []);
+
+  // Refresh the taken-trade state whenever another session is picked.
+  const selectedId = selected?.id ?? null;
+  useEffect(() => {
+    setExitPrice("");
+    setShowCloseForm(false);
+    setCloseResult(null);
+    if (selectedId) void loadTakenEntry(selectedId);
+    else setTakenEntry(null);
+  }, [selectedId, loadTakenEntry]);
+
   useEffect(() => {
     loadSessions();
     getActiveStrategy()
@@ -884,6 +939,62 @@ export default function MonitoringTab() {
     }
   };
 
+  // Feature 11: "I took this trade" — the trader took the AI's
+  // entry in their broker. From CONFIRMATION it confirms the entry
+  // first (same as Confirm entry); from IN_TRADE / MANAGING it only
+  // logs. The backend is idempotent: a double-click returns the
+  // same open journal entry and counts nothing twice.
+  const takeTrade = async () => {
+    if (!selected) return;
+    setActing(true);
+    setActionError(null);
+    try {
+      const result = await tookTrade(selected.id);
+      setSelected(result.session);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === result.session.id ? result.session : s))
+      );
+      setTakenEntry(result.journal_entry);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Action failed.");
+    } finally {
+      setActing(false);
+    }
+  };
+
+  // Feature 11: "I closed it" — the trader closed the trade at the
+  // exit price they type. The outcome in R is computed by the
+  // backend risk engine and comes back in the response; nothing
+  // here computes it.
+  const closeTradeAction = async () => {
+    if (!selected) return;
+    const price = Number(exitPrice);
+    if (!Number.isFinite(price) || price <= 0) {
+      setActionError("Enter the exit price you closed at.");
+      return;
+    }
+    setActing(true);
+    setActionError(null);
+    try {
+      const result = await closeTrade(selected.id, price);
+      setSelected(result.session);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === result.session.id ? result.session : s))
+      );
+      setTakenEntry(null);
+      setShowCloseForm(false);
+      setCloseResult(
+        result.outcome_r !== null && result.outcome_r !== undefined
+          ? `Closed at ${price} — outcome ${result.outcome_r >= 0 ? "+" : ""}${result.outcome_r.toFixed(2)}R.`
+          : `Closed at ${price}.`
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Action failed.");
+    } finally {
+      setActing(false);
+    }
+  };
+
   const latest = selected?.instruction_log[selected.instruction_log.length - 1];
 
   return (
@@ -893,9 +1004,13 @@ export default function MonitoringTab() {
         The loop watches one instrument against one plan, continuously:
         WATCHING → WAITING → CONFIRMATION → IN_TRADE → MANAGING →
         EXITED. While WAITING it tells you to wait and names what is
-        missing. Confirming an entry can optionally place a paper
-        order from the linked trade plan (Broker tab) — never
-        automatically, and never a live order from here.
+        missing. When the AI calls an entry, “I took this trade” logs
+        it in the journal from the validated levels — the app never
+        places trades — and “I closed it” records the outcome in R
+        from the exit price you type. Confirming an entry can
+        optionally place a paper order from the linked trade plan
+        (Broker tab) — never automatically, and never a live order
+        from here.
       </p>
 
       {!loaded && <p>Loading sessions…</p>}
@@ -1145,18 +1260,110 @@ export default function MonitoringTab() {
                 {placePaperOrder ? " + place paper order" : ""}
               </button>
               <button
+                style={{
+                  ...buttonStyle,
+                  marginRight: 8,
+                  background: "#188038",
+                  color: "#fff",
+                }}
+                disabled={acting}
+                onClick={takeTrade}
+              >
+                I took this trade
+              </button>
+              <button
                 style={buttonStyle}
                 disabled={acting}
                 onClick={() => runAction(declineMonitoringEntry)}
               >
                 Decline — no chasing
               </button>
+              <p style={{ fontSize: 13, color: "#555", margin: "8px 0 0" }}>
+                “I took this trade” logs it in the journal from the
+                validated entry, stop loss and take profit — the app
+                never places trades. Confirming alone does not log it.
+              </p>
               {placedOrder && (
                 <p style={{ color: "#188038", fontSize: 14 }}>
                   {placedOrder}
                 </p>
               )}
             </div>
+          )}
+
+          {(selected.state === "IN_TRADE" ||
+            selected.state === "MANAGING") && (
+            <div style={{ marginBottom: 12 }}>
+              {takenEntry ? (
+                <p style={{ fontSize: 14, margin: "0 0 8px" }}>
+                  <strong>Trade logged in the journal — open.</strong>{" "}
+                  {takenEntry.direction} {takenEntry.instrument} @{" "}
+                  {takenEntry.entry}, stop loss {takenEntry.stop_loss},
+                  take profit {takenEntry.take_profit}
+                  {takenEntry.lots != null &&
+                    `, ${takenEntry.lots} lots`}
+                  . The monitor now runs on the fast 8s cadence and the
+                  AI manages it: HOLD, MOVE STOP, TAKE PARTIAL, EXIT.
+                </p>
+              ) : (
+                <>
+                  <button
+                    style={{
+                      ...buttonStyle,
+                      marginRight: 8,
+                      background: "#188038",
+                      color: "#fff",
+                    }}
+                    disabled={acting}
+                    onClick={takeTrade}
+                  >
+                    I took this trade
+                  </button>
+                  <span style={{ fontSize: 13, color: "#555" }}>
+                    Log this trade in the journal (from the validated
+                    levels) — the app never places trades.
+                  </span>
+                  <br />
+                </>
+              )}
+              <button
+                style={{ ...buttonStyle, marginTop: 8 }}
+                disabled={acting}
+                onClick={() => setShowCloseForm((v) => !v)}
+              >
+                I closed it
+              </button>
+              {showCloseForm && (
+                <span style={{ marginLeft: 8 }}>
+                  <label style={{ fontSize: 14 }}>
+                    Exit price{" "}
+                    <input
+                      style={{ ...inputStyle, width: 140 }}
+                      value={exitPrice}
+                      onChange={(e) => setExitPrice(e.target.value)}
+                      placeholder="e.g. 1.08900"
+                      inputMode="decimal"
+                    />
+                  </label>{" "}
+                  <button
+                    style={buttonStyle}
+                    disabled={acting}
+                    onClick={closeTradeAction}
+                  >
+                    Close trade
+                  </button>
+                </span>
+              )}
+              {closeResult && (
+                <p style={{ color: "#188038", fontSize: 14 }}>
+                  {closeResult}
+                </p>
+              )}
+            </div>
+          )}
+
+          {selected.state === "EXITED" && closeResult && (
+            <p style={{ color: "#188038", fontSize: 14 }}>{closeResult}</p>
           )}
 
           <div style={{ marginBottom: 12 }}>
@@ -1176,7 +1383,10 @@ export default function MonitoringTab() {
             </button>
             <button
               style={{ ...buttonStyle, marginLeft: 8 }}
-              onClick={() => loadSession(selected.id)}
+              onClick={() => {
+                loadSession(selected.id);
+                void loadTakenEntry(selected.id);
+              }}
             >
               Refresh
             </button>
@@ -1355,8 +1565,19 @@ export default function MonitoringTab() {
             {liveActive && (
               <div style={{ marginTop: 12 }}>
                 <div style={{ fontSize: 28, fontWeight: 700 }}>
-                  {liveStatus ?? displayStatusForState(selected.state)}
+                  {liveStatus
+                    ? displayAiStatus(liveStatus)
+                    : displayStatusForState(selected.state)}
                 </div>
+                {liveStatus === "STOP_TRADING" && liveReasons && (
+                  <p style={{ fontSize: 14, margin: "6px 0", color: "#b3261e" }}>
+                    {liveReasons.map((r) => (
+                      <span key={r} style={{ display: "block" }}>
+                        • {r}
+                      </span>
+                    ))}
+                  </p>
+                )}
                 <p style={{ fontSize: 14, margin: "6px 0" }}>
                   {liveSpoken ??
                     (latest
