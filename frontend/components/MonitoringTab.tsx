@@ -37,6 +37,15 @@ import {
   hasChanged,
   ScreenMonitor,
 } from "../lib/screen-monitor";
+import {
+  alertToneForStatus,
+  browserVoiceDeps,
+  isWebSpeechSupported,
+  readHandsFreeEnabled,
+  VoiceChatController,
+  writeHandsFreeEnabled,
+  type VoiceChatState,
+} from "../lib/voice-chat";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -153,6 +162,35 @@ export default function MonitoringTab() {
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [liveSpoken, setLiveSpoken] = useState<string | null>(null);
 
+  // Hands-free voice (Feature 9): browser speech recognition +
+  // synthesis, driven by the same localStorage flag as the Voice
+  // tab. While a share is live it listens for "check now" and speaks
+  // every new instruction (with an alert tone for entry / exit /
+  // get-ready). It only listens while sharing — the microphone is
+  // never on for a tab that is not watching a chart.
+  const [handsFree, setHandsFree] = useState(false);
+  const [handsFreeSupported, setHandsFreeSupported] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceChatState>("idle");
+  const [handsFreeError, setHandsFreeError] = useState<string | null>(null);
+  const voiceChatRef = useRef<VoiceChatController | null>(null);
+  const handsFreeRef = useRef(false);
+  const lastSpokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setHandsFreeSupported(isWebSpeechSupported());
+    setHandsFree(readHandsFreeEnabled());
+  }, []);
+
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+  }, [handsFree]);
+
+  const toggleHandsFree = (enabled: boolean) => {
+    writeHandsFreeEnabled(enabled);
+    setHandsFree(enabled);
+    setHandsFreeError(null);
+  };
+
   // Multi-timeframe top-down analysis (Feature 2).
   //
   // The active plan lists timeframes in order (highest first). The
@@ -211,6 +249,7 @@ export default function MonitoringTab() {
     setLiveTimeframe(selected.timeframe);
     setSnapshots([]);
     setLiveBias(null);
+    lastSpokenRef.current = null;
   }, [selected?.id]);
 
   const stopLiveShare = useCallback(() => {
@@ -227,6 +266,7 @@ export default function MonitoringTab() {
     monitorRef.current?.stop();
     prevFingerprintRef.current = null;
     inFlightRef.current = false;
+    lastSpokenRef.current = null;
     // Snapshots are pictures of a chart that has since moved on:
     // a new share starts with a clean top-down set.
     setSnapshots([]);
@@ -247,6 +287,47 @@ export default function MonitoringTab() {
   useEffect(() => {
     return () => stopLiveShare();
   }, [stopLiveShare]);
+
+  // Hands-free voice lifecycle (Feature 9): listen only while a
+  // share is live and hands-free is on. The controller is created
+  // fresh for each run and stopped on cleanup, so switching tabs or
+  // stopping the share never leaves the microphone on.
+  useEffect(() => {
+    if (!handsFree || !handsFreeSupported || !liveActive) return;
+    const controller = new VoiceChatController(
+      browserVoiceDeps(),
+      {
+        onCommand: () => {
+          // Questions are answered on the Voice tab, where the
+          // grounded command handler and a voice session live.
+          // This tab only listens for "check now".
+          controller.speak(
+            "Voice commands live on the Voice tab. Here, say check " +
+              "now for an immediate analysis.",
+          );
+        },
+        onCheckNow: () => {
+          const monitor = monitorRef.current;
+          if (!monitor?.isRunning) {
+            controller.speak(
+              "Start screen share first — I need your chart to check it.",
+            );
+            return;
+          }
+          monitor.forceNextCall();
+          controller.speak("Checking now.");
+        },
+        onStateChange: (state) => setVoiceState(state),
+        onError: (message) => setHandsFreeError(message),
+      },
+    );
+    voiceChatRef.current = controller;
+    controller.start();
+    return () => {
+      controller.stop();
+      voiceChatRef.current = null;
+    };
+  }, [handsFree, handsFreeSupported, liveActive]);
 
   const liveTick = useCallback(async () => {
     const session = selectedRef.current;
@@ -319,6 +400,22 @@ export default function MonitoringTab() {
       setLiveConfidence(result.confidence_note || null);
       setLiveStatus(result.status ?? null);
       setLiveSpoken(result.spoken_instruction ?? null);
+      // Feature 9: speak every NEW instruction while hands-free is
+      // on, with an alert tone for entry / exit / get-ready. The
+      // spoken text is the model's ONE instruction sentence — never
+      // invented here. Repeating the same instruction is not spoken
+      // again.
+      const newSpoken = result.spoken_instruction ?? null;
+      if (
+        handsFreeRef.current &&
+        newSpoken &&
+        newSpoken !== lastSpokenRef.current
+      ) {
+        lastSpokenRef.current = newSpoken;
+        const tone = alertToneForStatus(result.status ?? "");
+        if (tone) voiceChatRef.current?.playAlert(tone);
+        voiceChatRef.current?.speak(newSpoken);
+      }
       setLiveBias(result.timeframe_bias ?? null);
       setLiveRr(
         result.risk
@@ -907,6 +1004,46 @@ export default function MonitoringTab() {
               all top-down in one call. A failed call never stops the
               loop. Nothing here ever places a trade.
             </p>
+            <div style={{ marginBottom: 12, fontSize: 14 }}>
+              {handsFreeSupported ? (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={handsFree}
+                      onChange={(e) => toggleHandsFree(e.target.checked)}
+                    />{" "}
+                    Hands-free voice — speak every new instruction
+                    while sharing (Chrome/Edge only)
+                  </label>
+                  <p style={{ fontSize: 13, color: "#555", margin: "4px 0 0" }}>
+                    {handsFree
+                      ? liveActive
+                        ? voiceState === "listening"
+                          ? "Listening… say “check now” for an immediate analysis."
+                          : voiceState === "speaking"
+                            ? "Speaking the latest instruction…"
+                            : voiceState === "unsupported"
+                              ? "Unsupported in this browser."
+                              : "Idle."
+                        : "On — it starts listening when you start sharing."
+                      : "Off — the same switch lives on the Voice tab too."}{" "}
+                    Entry, exit and get-ready instructions play an
+                    alert tone first. Questions go on the Voice tab.
+                  </p>
+                  {handsFreeError && (
+                    <p style={{ color: "#b3261e", fontSize: 14 }}>
+                      {handsFreeError}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p style={{ fontSize: 13, color: "#555", margin: 0 }}>
+                  Hands-free voice needs Chrome or Edge — this browser
+                  has no Web Speech API.
+                </p>
+              )}
+            </div>
             {!liveActive && (
               <button
                 style={buttonStyle}
@@ -1047,6 +1184,18 @@ export default function MonitoringTab() {
                     {liveBias
                       .map((b) => `${b.timeframe} ${b.bias}`)
                       .join(" · ")}
+                  </p>
+                )}
+                {handsFree && (
+                  <p style={{ fontSize: 13, margin: "4px 0" }}>
+                    Hands-free:{" "}
+                    {voiceState === "listening"
+                      ? "Listening…"
+                      : voiceState === "speaking"
+                        ? "Speaking…"
+                        : voiceState === "unsupported"
+                          ? "Unsupported in this browser."
+                          : "Idle."}
                   </p>
                 )}
               </div>

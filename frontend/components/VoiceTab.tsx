@@ -16,6 +16,14 @@ import {
   type MonitoringSession,
   type VoiceSession,
 } from "../lib/api";
+import {
+  browserVoiceDeps,
+  isWebSpeechSupported,
+  readHandsFreeEnabled,
+  VoiceChatController,
+  writeHandsFreeEnabled,
+  type VoiceChatState,
+} from "../lib/voice-chat";
 
 const buttonStyle: React.CSSProperties = {
   padding: "8px 14px",
@@ -82,6 +90,116 @@ export default function VoiceTab() {
   const [replyText, setReplyText] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Hands-free voice (Feature 9): browser speech recognition +
+  // synthesis, alongside the hold-to-talk server voice above. One
+  // mode for the whole app — the flag lives in localStorage so the
+  // Monitoring tab speaks instructions too. While hands-free is on,
+  // the hold-to-talk button and "Speak this instruction" are
+  // disabled: the microphone would hear the app's own server audio.
+  const [handsFree, setHandsFree] = useState(false);
+  const [handsFreeSupported, setHandsFreeSupported] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceChatState>("idle");
+  const [voiceInterim, setVoiceInterim] = useState("");
+  const [handsFreeError, setHandsFreeError] = useState<string | null>(null);
+  const voiceChatRef = useRef<VoiceChatController | null>(null);
+  const sessionRef = useRef<VoiceSession | null>(null);
+
+  // The controller's callbacks close over refs, never over stale
+  // state: the session can change while hands-free is listening.
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  useEffect(() => {
+    setHandsFreeSupported(isWebSpeechSupported());
+    setHandsFree(readHandsFreeEnabled());
+  }, []);
+
+  const sendHandsFreeCommand = useCallback(async (text: string) => {
+    const current = sessionRef.current;
+    const controller = voiceChatRef.current;
+    if (!current || current.status !== "active") {
+      controller?.speak(
+        "Start a voice session first — then talk to me.",
+      );
+      return;
+    }
+    setSending(true);
+    setError(null);
+    try {
+      // Same grounded command path as the quick commands: the
+      // backend answers from live state, and risk-increasing
+      // commands are refused there. The reply is spoken by the
+      // browser (1-4 short sentences) instead of the server audio.
+      const resp = await sendVoiceCommand(current.id, text);
+      setSession(resp.session);
+      setReplyText(resp.reply_text);
+      setReplyUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      voiceChatRef.current?.speak(resp.reply_text);
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setSending(false);
+    }
+  }, []);
+
+  const handleCheckNow = useCallback(() => {
+    const current = sessionRef.current;
+    if (!current || current.status !== "active") {
+      voiceChatRef.current?.speak(
+        "Start a voice session first — then say check now and I'll " +
+          "tell you what I'm seeing.",
+      );
+      return;
+    }
+    // This tab has no chart to analyse: "check now" here is an
+    // immediate status check through the grounded command handler.
+    // (On the Monitoring tab it forces a real AI analysis call.)
+    void sendHandsFreeCommand("What are you seeing?");
+  }, [sendHandsFreeCommand]);
+
+  useEffect(() => {
+    if (!handsFree || !handsFreeSupported) return;
+    const controller = new VoiceChatController(
+      browserVoiceDeps(),
+      {
+        onCommand: (text) => {
+          void sendHandsFreeCommand(text);
+        },
+        onCheckNow: () => {
+          handleCheckNow();
+        },
+        onStateChange: (state) => setVoiceState(state),
+        onInterim: (text) => setVoiceInterim(text),
+        onError: (message) => setHandsFreeError(message),
+      },
+    );
+    voiceChatRef.current = controller;
+    controller.start();
+    return () => {
+      controller.stop();
+      voiceChatRef.current = null;
+    };
+  }, [handsFree, handsFreeSupported, sendHandsFreeCommand, handleCheckNow]);
+
+  // Stop hands-free when the tab unmounts (tab switch / logout).
+  useEffect(() => {
+    return () => {
+      voiceChatRef.current?.stop();
+      voiceChatRef.current = null;
+    };
+  }, []);
+
+  const toggleHandsFree = (enabled: boolean) => {
+    writeHandsFreeEnabled(enabled);
+    setHandsFree(enabled);
+    setHandsFreeError(null);
+    if (!enabled) setVoiceInterim("");
+  };
 
   const refreshPast = useCallback(async () => {
     try {
@@ -308,11 +426,70 @@ export default function VoiceTab() {
         transcript is always shown below: voice is never the only
         record of an instruction. Full live voice (WebRTC) is a later
         phase; this is push-to-talk recording plus provider
-        speech-to-text / text-to-speech.
+        speech-to-text / text-to-speech. Hands-free mode (below)
+        listens continuously in Chrome or Edge and speaks every reply
+        in the browser — say “check now” for an immediate status
+        check.
       </p>
 
       {!loaded && <p>Loading…</p>}
       {error && <p style={{ color: "#b3261e" }}>{error}</p>}
+
+      <div
+        style={{
+          border: "1px solid #ccc",
+          borderRadius: 8,
+          padding: 16,
+          marginBottom: 20,
+        }}
+      >
+        <h3 style={{ marginTop: 0 }}>Hands-free voice</h3>
+        {handsFreeSupported ? (
+          <>
+            <label style={{ display: "block", fontSize: 14 }}>
+              <input
+                type="checkbox"
+                checked={handsFree}
+                onChange={(e) => toggleHandsFree(e.target.checked)}
+              />{" "}
+              Hands-free voice — browser speech recognition + synthesis.
+              Replies are spoken in 1–4 short sentences.
+            </label>
+            <p style={{ fontSize: 13, color: "#555", margin: "8px 0 0" }}>
+              {handsFree
+                ? voiceState === "listening"
+                  ? `Listening…${voiceInterim ? ` — heard: “${voiceInterim}”` : ""}`
+                  : voiceState === "speaking"
+                    ? "Speaking…"
+                    : voiceState === "unsupported"
+                      ? "Unsupported in this browser."
+                      : "Idle."
+                : "Off — turn it on to talk without holding a button."}
+            </p>
+            {handsFree && (
+              <p style={{ fontSize: 13, color: "#555", margin: "8px 0 0" }}>
+                While hands-free is on, hold-to-talk and “Speak this
+                instruction” are off — the microphone would hear the
+                app’s own voice. Say what you need instead; “check
+                now” asks for an immediate status check. The same
+                switch also makes the Monitoring tab speak every new
+                instruction while you share your chart.
+              </p>
+            )}
+            {handsFreeError && (
+              <p style={{ color: "#b3261e", fontSize: 14 }}>
+                {handsFreeError}
+              </p>
+            )}
+          </>
+        ) : (
+          <p style={{ fontSize: 14, margin: 0 }}>
+            Hands-free voice needs Chrome or Edge — this browser has
+            no Web Speech API. Hold-to-talk and the quick commands
+            below still work.
+          </p>
+        )}
+      </div>
 
       {!session && (
         <div
@@ -430,7 +607,12 @@ export default function VoiceTab() {
                 onMouseLeave={stopRecording}
                 onTouchStart={startRecording}
                 onTouchEnd={stopRecording}
-                disabled={sending}
+                disabled={sending || handsFree}
+                title={
+                  handsFree
+                    ? "Off while hands-free is on — say what you need instead"
+                    : undefined
+                }
               >
                 {recording
                   ? "● Recording… release to send"
@@ -439,8 +621,9 @@ export default function VoiceTab() {
                     : "Hold to talk"}
               </button>
               <p style={{ fontSize: 13, color: "#555" }}>
-                Hold the button, speak, release to send. The transcript
-                and the spoken reply appear below.
+                {handsFree
+                  ? "Hold to talk is off while hands-free is on — just speak, the app is listening."
+                  : "Hold the button, speak, release to send. The transcript and the spoken reply appear below."}
               </p>
 
               <div style={{ marginBottom: 12 }}>
@@ -520,7 +703,12 @@ export default function VoiceTab() {
                       fontSize: 12,
                     }}
                     onClick={() => speakTurn(turn.text)}
-                    disabled={speaking !== null}
+                    disabled={speaking !== null || handsFree}
+                    title={
+                      handsFree
+                        ? "Off while hands-free is on — replies are already spoken"
+                        : undefined
+                    }
                   >
                     {speaking === turn.text
                       ? "Speaking…"

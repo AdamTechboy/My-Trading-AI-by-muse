@@ -244,6 +244,11 @@ export class ScreenMonitor {
   private lastCallAtMs: number | null = null;
   private nextCheckSeconds: number | null = null;
   private calls = 0;
+  // Feature 9: the trader said "check now" — the next decide() call
+  // fires an AI call regardless of the chart-change / floor rules.
+  // Set only while running, consumed by the next decide(), cleared
+  // by stop() / handleShareEnded().
+  private forceNext = false;
 
   start(): void {
     this.running = true;
@@ -252,12 +257,19 @@ export class ScreenMonitor {
 
   stop(): void {
     this.running = false;
+    this.forceNext = false;
   }
 
   /** The user (or the browser) ended the screen share: stop for good. */
   handleShareEnded(): void {
     this.running = false;
     this.ended = true;
+    this.forceNext = false;
+  }
+
+  /** Feature 9: force the next decide() to call the AI immediately. */
+  forceNextCall(): void {
+    if (this.running) this.forceNext = true;
   }
 
   get isRunning(): boolean {
@@ -280,6 +292,13 @@ export class ScreenMonitor {
     displayStatus: string,
   ): "call" | "wait" {
     if (!this.running) return "wait";
+    if (this.forceNext) {
+      // "Check now": bypass the chart-change / floor rules once.
+      this.forceNext = false;
+      this.lastCallAtMs = nowMs;
+      this.calls += 1;
+      return "call";
+    }
     const ok = shouldCallAI({
       changed,
       lastCallAtMs: this.lastCallAtMs,

@@ -789,38 +789,163 @@ flow was not touched (no backend or Analyse/Monitoring change).
       terminal, symbol tick value present, a demo position listed,
       Broker page shows it, bridge stopped → offline fallback). Do
       not claim the bridge works live until those pass.
-- [x] Commit + push; verify remote head. — pushed 9 Dec 2026 ~22:05 WAT,
-      verified as remote head afterwards (parent c33af57). Sync record
-      updated (17 entries).
+- [x] Commit + push; verify remote head. — pushed 9 Dec 2026 ~22:05 WAT
+      as 070c511ec0262465ad92062bef3e1ea88dd38a6f ("Add read-only MT5
+      bridge service and Broker page integration"), verified as remote
+      head afterwards (parent c33af57). Sync record updated (17 entries).
 - [ ] Decision D2 must be settled before this step (see top). — STILL
       OPEN by the task instruction for this step: D2 was not decided
       here, and the existing order placement UI was left untouched.
       D2 remains open in the decisions log below.
 
-## Feature 8 — Structure engine (on MT5 candles) ☐
+## Feature 8 — Structure engine (on MT5 candles) ✅ DONE 9 Dec 2026 ~22:15 WAT, commit `ee9dcf64`
 
-- [ ] Fractal swing highs/lows; BOS/CHoCH by body close with no look-ahead;
+- [x] Fractal swing highs/lows; BOS/CHoCH by body close with no look-ahead;
       unfilled FVGs with consequent encroachment; unmitigated order blocks;
       equal highs/lows liquidity not yet swept; dealing range with
       premium/discount and correctly anchored fib levels.
-- [ ] Results are sent to the AI as exact data (not prose guesses).
-- [ ] Unit tests for EACH: swings, BOS, CHoCH, FVG (+ encroachment), OBs,
+      Evidence: `backend/structure.py` (~950 lines). Audit of Phase 6
+      `backtest.py` found: swings, sweeps, MSS-as-"shifts", displacement,
+      FVGs (no CE), OBs (defined as the displacement candle itself) already
+      existed; BOS/CHoCH distinction, FVG consequent encroachment, OB
+      mitigation, liquidity pools, dealing range and engine-side fib
+      anchoring were missing. The detector (`_confirmed_swings`,
+      `_detect_bar`) was extracted from `backtest.py` into `structure.py`
+      and shared — `backtest.py` now imports it; all 15 backtest tests
+      pass unchanged and the scripted trade is identical (BUY, signal bar
+      6, entry 1.0855, SL 1.0818, TP 1.0929, exit bar 9 at breakeven,
+      +1.0R). OB definition corrected to the rulebook (last opposite
+      candle before the displacement; fallback = displacement candle).
+- [x] Results are sent to the AI as exact data (not prose guesses).
+      Evidence: new `POST /structure/analyse` (auth-gated, 3–1000 candles
+      in the bridge's `Candle` shape) returns the full structure; both
+      analysis endpoints accept optional `candles_json` (validated before
+      any provider call; malformed → 422, provider never called) and the
+      engine's numbers are inserted into the prompt as a "MEASURED MARKET
+      STRUCTURE" block (5-decimal prices) plus a `structure` field in the
+      response. Existing endpoint contracts unchanged (no `candles_json`
+      → no block, `structure: null`).
+- [x] Unit tests for EACH: swings, BOS, CHoCH, FVG (+ encroachment), OBs,
       liquidity, dealing range, fib anchoring. No-look-ahead proven by
       truncating/appending the series.
+      Evidence: `backend/test_structure.py`, 40 tests — hand-computed
+      series S1/S2/S3/S5/S6 + the Phase 6 scripted fixture cross-check
+      (sweep bar 5, BOS bar 6). The engine caught two hand-analysis
+      errors during testing (bar-10 swing confirms only after bar 12;
+      bar 6/7 open bearish FVGs in S3) — the tests pin the engine's
+      correct output, not the mistaken hand analysis. Full backend suite
+      **442 passed** (402 + 40 new); `npm test` 57/57; `npx tsc --noEmit`
+      clean; `next build` passes. `backend/data/runtime/` empty.
 - [ ] Verify: engine output on real MT5 candles matches a hand-checked chart.
-- [ ] Commit + push; verify remote head.
+      **OPEN — not possible here (no MT5 terminal).** Needs Techboy's
+      Windows PC + MT5 terminal: pull candles via the bridge, call
+      `POST /structure/analyse`, and compare the reported swings / BOS /
+      FVGs / OBs / fib levels against the same chart by eye. Do not claim
+      the engine is verified on real candles until that passes.
+      Note: the frontend does NOT yet send `candles_json` — Monitoring /
+      Analyse wiring (bridge candles → analysis call) is a follow-up, not
+      part of Feature 8.
+- [x] Commit + push; verify remote head.
+      Evidence: commit `ee9dcf64` ("Add standalone structure engine on
+      MT5 candles, wired to AI analysis"), 8 files; divergence check clean
+      (all 6 existing paths unchanged since their sync bases, both new
+      paths absent remotely); remote head verified as `ee9dcf64` after
+      the push; sync record now 18 entries.
 
-## Feature 9 — Voice ☐
+## Feature 9 — Voice ✅ DONE 9 Dec 2026 ~22:40 WAT, commit (see below)
 
-- [ ] Hands-free voice chat: browser speech recognition + speech synthesis.
+Hands-free browser voice (Web Speech API, Chrome/Edge) alongside the
+existing Phase 5 hold-to-talk server voice — nothing removed, no new
+backend endpoint, no new dependency. One hands-free flag
+(`trading_ai_hands_free` in localStorage) is shared by the Voice and
+Monitoring tabs; the Monitoring tab only listens while a chart share
+is live.
+
+- [x] Hands-free voice chat: browser speech recognition + speech synthesis.
       Ignore the app's own speech so it doesn't hear itself.
-- [ ] The AI speaks every instruction change. Alert tones for entry, exit and
+      Evidence: new `frontend/lib/voice-chat.ts` —
+      `VoiceChatController` (continuous recognition with interim
+      results; `speak()` stops the recogniser first, a `speaking`
+      flag drops any result arriving mid-speech, recognition
+      restarts after the last utterance; a newer speak() cancels the
+      older one so the newest instruction wins; `onend` re-arms
+      listening after Chrome's silence cut-off, never while
+      speaking) + `browserVoiceDeps()` adapting the real DOM APIs
+      (lib.dom has no SpeechRecognition constructor) + shared
+      `readHandsFreeEnabled` / `writeHandsFreeEnabled` flag. While
+      hands-free is on, hold-to-talk and "Speak this instruction"
+      (server audio) are disabled in the Voice tab — the mic would
+      hear the app's own voice. Voice tab gains a hands-free section
+      (toggle, listening/speaking state, interim transcript, plain
+      unsupported-browser message); both tabs stop the controller on
+      unmount. Voice commands go through the EXISTING
+      `POST /voice/sessions/{id}/commands` grounded handler
+      (backend/voice_commands.py) — risk-increasing commands are
+      refused there, unchanged. Voice never places/modifies/closes a
+      trade: no such path exists, none was added.
+- [x] The AI speaks every instruction change. Alert tones for entry, exit and
       get-ready. "check now" forces an immediate analysis.
-- [ ] Chat replies are 1–4 short spoken sentences.
-- [ ] Tests: "check now" triggers an analysis; instruction change triggers
+      Evidence: Monitoring tab, in `liveTick` after a successful
+      analysis call — a NEW spoken instruction (tracked by
+      `lastSpokenRef`, reset on share stop / session change) is
+      spoken via the controller, with an alert tone first when its
+      status is ENTER_BUY / ENTER_SELL (three ascending beeps),
+      EXIT (two descending) or GET_READY (two short beeps)
+      (`alertToneForStatus` / `alertTonePattern` / `playAlertTone`,
+      WebAudio oscillators, no audio files; a suspended
+      AudioContext is resumed before scheduling). "check now"
+      (case-insensitive, anywhere in a final transcript;
+      `containsCheckNow` — "check the chart now" and "checknow"
+      do NOT fire) is intercepted by the controller and never sent
+      to the command handler. On the Monitoring tab it calls
+      `ScreenMonitor.forceNextCall()` (new, additive: the next
+      `decide()` returns "call" once, bypassing the chart-change /
+      floor rules; set only while running, cleared by stop() /
+      handleShareEnded()) and speaks "Checking now." On the Voice
+      tab — which has no chart to analyse — it is an immediate
+      status check via the grounded "What are you seeing?" command
+      (documented in the code; it does not fake an analysis).
+      Commands on the Monitoring tab are redirected by voice to the
+      Voice tab ("Voice commands live on the Voice tab…").
+- [x] Chat replies are 1–4 short spoken sentences.
+      Evidence: `splitReplyIntoSentences` (splits on . ! ?; a
+      sentence over 180 chars splits at "; " then ", "; capped at
+      4) — the controller speaks at most 4 utterances per reply.
+- [x] Tests: "check now" triggers an analysis; instruction change triggers
       speech; self-speech ignored (flag/logic test).
+      Evidence: new `frontend/lib/voice-chat.test.ts`, 32 tests —
+      check-now fires / near-misses, sentence splitting incl. the
+      long-reply "; " split and the 4-cap, tone selection + patterns
+      + suspended-context resume, controller start/stop/unsupported,
+      final vs interim routing, speaking suppression (results
+      dropped mid-speech, recognition stopped then restarted,
+      onend while speaking does NOT restart, onend while listening
+      does), newer-speak cancellation, mic-denied error, no-speech
+      ignored. Plus 4 new tests in
+      `frontend/lib/screen-monitor.test.ts` for `forceNextCall`
+      (fires once, consumed, no-op before start, cleared by stop /
+      share-ended). `npm test` **93/93** (57 + 4 + 32);
+      `npx tsc --noEmit` clean; `next build` passes (5 static
+      pages); full backend suite **442 passed** (unchanged — no
+      backend code was touched in this feature);
+      `backend/data/runtime/` empty afterwards. A real tsc
+      failure was caught and fixed during the build: the DOM
+      speech/audio types are wider than the controller's narrow
+      interfaces, so the real APIs are adapted in
+      `browserVoiceDeps()` (one place) instead of in the
+      components.
 - [ ] Verify: in Chrome/Edge with a mic; confirm the known limit (voice works
       only in Chrome/Edge).
+      **OPEN — not done.** No real browser or microphone exists on
+      this machine, so the following are NOT verified: hands-free
+      listening, the spoken instruction + tones being audible, "check
+      now" forcing a live AI call, and the mic not picking up the
+      app's own speech. Do this in Chrome/Edge with a mic and a
+      shared chart: turn hands-free on (Voice tab), say "check now"
+      and confirm an immediate AI call; wait for an instruction
+      change and confirm it is spoken (tone first on entry/exit/
+      get-ready); confirm the app never answers its own speech.
+      Not claimed as verified.
 - [ ] Commit + push; verify remote head.
 
 ## Feature 10 — Session recording ☐

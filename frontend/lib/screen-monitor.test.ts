@@ -560,3 +560,54 @@ test("ScreenMonitor: countdown is 0 before the first changed frame", () => {
   assert.equal(m.nextDueInMs(T0, true, false, "WAIT"), 0);
   assert.equal(m.nextDueInMs(T0, false, false, "WAIT"), Infinity);
 });
+
+// ----------------------------------------------------------------------
+// Feature 9: forceNextCall ("check now")
+// ----------------------------------------------------------------------
+
+test("ScreenMonitor: forceNextCall makes the next decide call at once", () => {
+  const m = new ScreenMonitor();
+  m.start();
+  assert.equal(m.decide(T0, true, false, "WAIT"), "call");
+  // One second later, chart unchanged, floor not elapsed: normally wait.
+  assert.equal(m.decide(T0 + 1_000, false, false, "WAIT"), "wait");
+  m.forceNextCall();
+  // "Check now": the next decide calls even with no chart change.
+  assert.equal(m.decide(T0 + 1_000, false, false, "WAIT"), "call");
+  assert.equal(m.aiCalls, 2);
+  // The force is consumed: the tick after waits again.
+  assert.equal(m.decide(T0 + 2_000, false, false, "WAIT"), "wait");
+  assert.equal(m.aiCalls, 2);
+});
+
+test("ScreenMonitor: forceNextCall before start does nothing", () => {
+  const m = new ScreenMonitor();
+  m.forceNextCall();
+  m.start();
+  // First call is the normal first-changed-frame path, not the force.
+  assert.equal(m.decide(T0, false, false, "WAIT"), "wait");
+  assert.equal(m.decide(T0, true, false, "WAIT"), "call");
+  assert.equal(m.aiCalls, 1);
+});
+
+test("ScreenMonitor: stop() clears a pending force", () => {
+  const m = new ScreenMonitor();
+  m.start();
+  assert.equal(m.decide(T0, true, false, "WAIT"), "call");
+  m.forceNextCall();
+  m.stop();
+  m.start();
+  assert.equal(m.decide(T0 + 1_000, false, false, "WAIT"), "wait");
+  assert.equal(m.aiCalls, 1);
+});
+
+test("ScreenMonitor: handleShareEnded clears a pending force", () => {
+  const m = new ScreenMonitor();
+  m.start();
+  assert.equal(m.decide(T0, true, false, "WAIT"), "call");
+  m.forceNextCall();
+  m.handleShareEnded();
+  m.start();
+  assert.equal(m.decide(T0 + 1_000, false, false, "WAIT"), "wait");
+  assert.equal(m.aiCalls, 1);
+});
