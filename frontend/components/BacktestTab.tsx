@@ -9,6 +9,11 @@ import {
   type BacktestRun,
   type TradingPlan,
 } from "../lib/api";
+import {
+  getBridgeCandles,
+  getBridgeUrl,
+  isBridgeOfflineError,
+} from "../lib/mt5-bridge";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -38,10 +43,14 @@ export default function BacktestTab() {
   const [strategyId, setStrategyId] = useState("");
   const [instrument, setInstrument] = useState("EUR/USD");
   const [timeframe, setTimeframe] = useState("15M");
-  const [candleSource, setCandleSource] = useState<"simulated" | "live">(
-    "simulated"
-  );
+  const [candleSource, setCandleSource] = useState<
+    "simulated" | "live" | "supplied"
+  >("simulated");
   const [candleLimit, setCandleLimit] = useState("100");
+  // Feature 12: adverse fill costs. The defaults are typical
+  // retail EUR/USD costs — shown and editable, never hidden.
+  const [spreadPips, setSpreadPips] = useState("1.0");
+  const [slippagePips, setSlippagePips] = useState("0.5");
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
 
@@ -81,12 +90,39 @@ export default function BacktestTab() {
     setRunning(true);
     setRunError(null);
     try {
+      // Feature 12: bridge candles come from the MT5 bridge on the
+      // trader's own machine — the backend cannot reach it, so the
+      // frontend fetches them and sends them with the run. The
+      // bridge being offline is a plain error, never a silent
+      // fall-back to simulation.
+      let candles;
+      if (candleSource === "supplied") {
+        try {
+          candles = await getBridgeCandles(
+            getBridgeUrl(),
+            instrument.trim(),
+            timeframe.trim(),
+            Number(candleLimit)
+          );
+        } catch (err) {
+          if (isBridgeOfflineError(err)) {
+            throw new Error(
+              "MT5 bridge offline — start the bridge service next to " +
+                "the MT5 terminal, or pick simulated or live candles."
+            );
+          }
+          throw err;
+        }
+      }
       const run = await runBacktest({
         strategy_id: strategyId || null,
         instrument: instrument.trim(),
         timeframe: timeframe.trim(),
         candle_source: candleSource,
+        candles,
         candle_limit: Number(candleLimit),
+        spread_pips: Number(spreadPips),
+        slippage_pips: Number(slippagePips),
       });
       setRuns((prev) => [run, ...prev]);
       setSelected(run);
@@ -161,13 +197,16 @@ export default function BacktestTab() {
             style={inputStyle}
             value={candleSource}
             onChange={(e) =>
-              setCandleSource(e.target.value as "simulated" | "live")
+              setCandleSource(
+                e.target.value as "simulated" | "live" | "supplied"
+              )
             }
           >
             <option value="simulated">
               Simulated — not live market data
             </option>
             <option value="live">Live feed candles</option>
+            <option value="supplied">MT5 bridge candles</option>
           </select>
         </label>
         <label style={{ ...labelStyle, flex: 1, minWidth: 120 }}>
@@ -181,11 +220,43 @@ export default function BacktestTab() {
             onChange={(e) => setCandleLimit(e.target.value)}
           />
         </label>
+        <label style={{ ...labelStyle, flex: 1, minWidth: 120 }}>
+          Spread (pips)
+          <input
+            style={inputStyle}
+            type="number"
+            min={0}
+            max={50}
+            step={0.1}
+            value={spreadPips}
+            onChange={(e) => setSpreadPips(e.target.value)}
+          />
+        </label>
+        <label style={{ ...labelStyle, flex: 1, minWidth: 120 }}>
+          Slippage (pips)
+          <input
+            style={inputStyle}
+            type="number"
+            min={0}
+            max={50}
+            step={0.1}
+            value={slippagePips}
+            onChange={(e) => setSlippagePips(e.target.value)}
+          />
+        </label>
       </div>
       <p style={{ fontSize: 13, color: "#555" }}>
         {candleSource === "simulated"
           ? "Simulated candles are deterministic test data — labelled as simulation, never live market data."
-          : "Live candles come from the configured price feed (FEED_API_KEY). Without it, the run is refused — it never falls back to simulation silently."}
+          : candleSource === "live"
+            ? "Live candles come from the configured price feed (FEED_API_KEY). Without it, the run is refused — it never falls back to simulation silently."
+            : "MT5 bridge candles are fetched from the bridge on your machine (Broker page sets its URL). The backend cannot reach the bridge, so the candles travel with the run request. If the bridge is offline the run is refused."}
+      </p>
+      <p style={{ fontSize: 13, color: "#555" }}>
+        The entry fills worse than the next bar&apos;s open by the
+        spread plus slippage, and every exit fills worse by the
+        slippage — the cost of actually getting in and out. Zero
+        costs are an explicit choice, not an omission.
       </p>
 
       {runError && (
@@ -219,14 +290,19 @@ export default function BacktestTab() {
             {selected.candle_count} candles (
             {selected.candle_origin === "simulated"
               ? "SIMULATED — not live market data"
-              : "live feed candles"}
+              : selected.candle_origin === "supplied"
+                ? "MT5 bridge candles"
+                : "live feed candles"}
             ) · {selected.candles_start ?? "—"} to{" "}
-            {selected.candles_end ?? "—"} · run{" "}
+            {selected.candles_end ?? "—"} · spread{" "}
+            {selected.spread_pips} pips · slippage{" "}
+            {selected.slippage_pips} pips · run{" "}
             {new Date(selected.created_at).toLocaleString()}
           </p>
           <p>
-            <strong>Backtest results only — past performance is not a
-            promise.</strong>{" "}
+            <strong>
+              Rule engine only, not the AI&apos;s live judgment.
+            </strong>{" "}
             {selected.note}
           </p>
 
@@ -275,6 +351,8 @@ export default function BacktestTab() {
                   {trade.take_profit} · exit bar {trade.exit_bar} at{" "}
                   {trade.exit_price} ({trade.exit_reason}) ·{" "}
                   {formatR(trade.outcome_r)}
+                  {trade.fill_cost_pips > 0 &&
+                    ` · fill cost ${trade.fill_cost_pips} pips`}
                   {trade.partial_taken &&
                     ` · partial 50% at TP1 (${trade.partial_price}, ${formatR(trade.partial_r)})`}
                 </li>

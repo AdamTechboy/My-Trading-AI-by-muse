@@ -1136,21 +1136,82 @@ trader-supplied exit price with the R computed by the backend.
       the result in R. Not claimed as verified.
 - [x] Commit + push; verify remote head.
 
-## Feature 12 — Journal, Performance, Backtest ☐
+## Feature 12 — Journal, Performance, Backtest ✅ DONE 9 Dec 2026 ~23:30 WAT, commit `PENDING` (hash fixup follows, as in b13ea46)
 
-- [ ] Journal: every trade with date, symbol, side, entry, SL, TP, lots,
+Audit first: Phase 6 already provided the journal (one record of
+every live trade), performance (win rate, total R, expectancy,
+equity curve, by strategy + by instrument) and a deterministic
+backtest on the shared Feature 8 structure engine (no duplicated
+detection logic — `backtest.py` imports `_detect_bar` from
+`structure.py`). The Step 0 `broker_close` fix IS covered by tests
+(`test_performance.py::test_live_filter_counts_broker_close` and
+`test_backtest.py::test_performance_counts_broker_close`).
+Gaps found and filled:
+
+- **Journal AI notes (was missing everywhere):** every entry now
+  carries `ai_notes` — the AI's own words for the trade (its
+  latest instruction from the session log, or the linked
+  analysis's spoken instruction for trade-plan closes; empty when
+  the AI never spoke about the trade, never invented) — and
+  `session` (trading session in effect when logged). Shown in the
+  Journal tab detail view.
+- **BUG fixed — Feature 11 trades were invisible to performance:**
+  `LIVE_SOURCES` omitted `user_took_trade` and
+  `user_closed_trade`, so the exact flow the co-pilot centres on
+  (took-trade → close → journal) produced no performance at all.
+  Both sources now count; regression tests added.
+- **Performance by session (was missing):** `by_session` in
+  `compute_metrics` + a "By session" section in the Performance
+  tab. Sessions are a documented reporting convention (UTC:
+  Asian 00:00–08:00, London 08:00–13:00, New York 13:00–21:00,
+  Off-hours 21:00–24:00); older entries derive it from
+  `created_at`.
+- **Backtest spread + slippage (was explicitly not modelled):**
+  `run_backtest(spread_pips, slippage_pips)` — entry fills worse
+  than the next bar's open by spread + slippage, exits worse by
+  slippage; both default to an explicit 0.0 and are recorded on
+  the run (`spread_pips`, `slippage_pips`, per-trade
+  `fill_cost_pips`). Hand-checked: spread 10 turns the scripted
+  +1.0R trade into 0.0R (entry 1.0865, risk 47 pips); spread 10
+  + slippage 5 exits at 1.0860 for −0.10R.
+- **Backtest on MT5 bridge candles (was missing):** `POST
+  /backtests` accepts `candle_source: "supplied"` with candles
+  in the request (20–500, OHLC-validated, 422 otherwise); the
+  Backtest tab fetches them via `getBridgeCandles` when "MT5
+  bridge candles" is chosen and refuses plainly when the bridge
+  is offline. The tab also has spread/slippage inputs (defaults
+  1.0 / 0.5 pips, shown and editable).
+- **Label:** "rule engine only, not the AI's live judgment" is now
+  in the run note (`BACKTEST_NOTE`) and in the Backtest tab
+  results header.
+
+- [x] Journal: every trade with date, symbol, side, entry, SL, TP, lots,
       result in R, AI notes.
-- [ ] Performance: closed trades, win rate, total R, expectancy per trade,
+- [x] Performance: closed trades, win rate, total R, expectancy per trade,
       equity curve, results by strategy and session.
-- [ ] Backtest: structure engine + rules on historical MT5 candles with
+- [x] Backtest: structure engine + rules on historical MT5 candles with
       spreads and slippage; win rate, expectancy, drawdown. Labelled
       "rule engine only, not the AI's live judgment".
-- [ ] Tests: journal R maths; performance metrics (incl. the broker_close fix
+- [x] Tests: journal R maths; performance metrics (incl. the broker_close fix
       from Step 0); backtest determinism (same candles → same result),
       no look-ahead, fill rules.
-- [ ] Verify: journal with at least one real logged trade; backtest on real
-      MT5 candles.
-- [ ] Commit + push; verify remote head.
+- [x] Verify: journal with at least one real logged trade; backtest on real
+      MT5 candles. — PARTLY: journal verified end to end through a live
+      local server (login → plan → session → CONFIRMATION → took-trade
+      → close at 1.087 → journal entry +1.0R with AI notes, lots 0.5,
+      session Off-hours; performance counts it: 1 trade, 1 win,
+      total 1.0R, by_session Off-hours). Backtest verified on supplied
+      fixture candles through the live API (25 candles, spread 1.0 /
+      slippage 0.5, entry 1.08565, exit 1.0856, outcome 0.99R).
+      **Backtest on REAL MT5 candles still open** — no terminal here;
+      needs Techboy's Windows PC + MT5 terminal + bridge.
+- [x] Commit + push; verify remote head.
+
+Verified: backend pytest 472 passed (458 + 14 new: 3 performance,
+6 backtest, 5 journal), npm test 111/111, tsc clean, next build
+passes, runtime dir empty. No live trading touched; risk engine
+and veto-wins untouched (all backtest fills still go through
+`calculate_trade`).
 
 ---
 

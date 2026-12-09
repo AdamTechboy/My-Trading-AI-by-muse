@@ -115,9 +115,10 @@ export default function PerformanceTab() {
     <div>
       <p>
         Performance computed only from your own logged live trades —
-        trade-plan closes, monitoring exits and voice logs. Nothing
-        is seeded, simulated, or presented as a promise. Backtest
-        results are never counted here.
+        trade-plan closes, monitoring exits, voice logs, paper
+        position closes, and trades you took and closed yourself.
+        Nothing is seeded, simulated, or presented as a promise.
+        Backtest results are never counted here.
       </p>
 
       {error && (
@@ -147,9 +148,9 @@ export default function PerformanceTab() {
           <h3 style={{ marginTop: 0 }}>No trades logged yet</h3>
           <p>{summary.note}</p>
           <p style={{ fontSize: 14, color: "#555" }}>
-            Close a trade plan, let a monitoring session exit, or log a
-            trade by voice — the numbers here will come only from
-            those logged trades.
+            Close a trade plan, let a monitoring session exit, log a
+            trade by voice, or take a trade the AI called — the
+            numbers here will come only from those logged trades.
           </p>
         </div>
       )}
@@ -218,6 +219,27 @@ export default function PerformanceTab() {
           ) : (
             <ul>
               {Object.entries(summary.by_instrument).map(([name, b]) => (
+                <li key={name}>
+                  <strong>{name}</strong> — {b.trades} trades ·{" "}
+                  {formatPercent(b.win_rate)} win rate · {formatR(b.total_r)}{" "}
+                  total · {formatR(b.average_r)} average
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <h3>By session</h3>
+          <p style={{ fontSize: 13, color: "#555" }}>
+            The trading session in effect when each trade was logged
+            (Asian 00:00–08:00, London 08:00–13:00, New York
+            13:00–21:00 UTC — a reporting convention, since real
+            sessions overlap).
+          </p>
+          {Object.keys(summary.by_session).length === 0 ? (
+            <p style={{ fontSize: 14, color: "#555" }}>No breakdown yet.</p>
+          ) : (
+            <ul>
+              {Object.entries(summary.by_session).map(([name, b]) => (
                 <li key={name}>
                   <strong>{name}</strong> — {b.trades} trades ·{" "}
                   {formatPercent(b.win_rate)} win rate · {formatR(b.total_r)}{" "}

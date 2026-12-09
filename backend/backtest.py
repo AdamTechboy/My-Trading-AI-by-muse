@@ -58,8 +58,14 @@ What the backtest does NOT do
 * No daily-trade-limit enforcement: the limit is a live-session
   rule (it counts the trader's day, not one historical replay).
   A backtest counts every signal the plan produces.
-* No slippage or commission model: fills are at the next bar's open
-  exactly. Real fills may be worse; the run record says so.
+* Spreads and slippage ARE modelled, as an adverse fill cost:
+  the entry fills worse than the next bar's open by
+  ``spread_pips + slippage_pips``, and every exit fills worse
+  than the exit price by ``slippage_pips`` (the spread was
+  already paid at entry). Both default to 0.0 pips — an explicit
+  zero, not an omission — and the run record stores the values
+  used, so a zero-cost run can never be mistaken for a
+  cost-adjusted one.
 
 Every risk number comes from ``risk_engine.calculate_trade``.
 """
@@ -105,10 +111,42 @@ PARTIAL_PERCENT = 50.0
 
 BACKTEST_NOTE = (
     "Backtest results describe the tested history only — past "
-    "performance is not a promise of future results. Fills are at "
-    "the next bar's open with no slippage or commission modelled. "
-    "Backtest trades are never counted in live performance."
+    "performance is not a promise of future results. This is a "
+    "rule engine only, not the AI's live judgment: the structure "
+    "engine and the plan's rules replayed the candles, no model "
+    "read a chart. Fills are at the next bar's open, worsened by "
+    "the configured spread and slippage (see spread_pips and "
+    "slippage_pips on the run). Backtest trades are never counted "
+    "in live performance."
 )
+
+
+def _adverse_fill(
+    direction: str, price: float, cost_pips: float, pip_size: float
+) -> float:
+    """A fill price worsened by ``cost_pips`` against the trade.
+
+    A BUY fills higher (and exits lower); a SELL fills lower (and
+    exits higher). A zero cost returns the price unchanged.
+    """
+    if cost_pips <= 0:
+        return price
+    sign = 1 if direction == "BUY" else -1
+    return round(price + sign * cost_pips * pip_size, 5)
+
+
+def _adverse_exit(
+    direction: str, price: float, slippage_pips: float, pip_size: float
+) -> float:
+    """An exit price worsened by slippage against the trade.
+
+    A BUY exits lower; a SELL exits higher. The spread is not
+    charged again — it was already paid at entry.
+    """
+    if slippage_pips <= 0:
+        return price
+    sign = 1 if direction == "BUY" else -1
+    return round(price - sign * slippage_pips * pip_size, 5)
 
 
 def _fresh_sweep(state: StructureState, direction: str, bar: int) -> dict | None:
@@ -232,6 +270,7 @@ class _OpenTrade:
     entry_time: str
     signal_bar: int
     conditions: list[dict]
+    fill_cost_pips: float = 0.0
     partial_taken: bool = False
     partial_price: float | None = None
     breakeven_moved: bool = False
@@ -247,6 +286,7 @@ def _manage_bar(
     bar: Candle,
     bar_index: int,
     pip_size: float,
+    slippage_pips: float = 0.0,
 ) -> tuple[str | None, float | None]:
     """Apply the Phase 3 management rules to one bar.
 
@@ -254,7 +294,9 @@ def _manage_bar(
     bar, else (None, None). Trigger order mirrors the live loop:
     stop loss, invalidation (close), partial at TP1, breakeven at
     +1R, otherwise hold. Triggers use the bar's high/low; the
-    invalidation exit uses the close.
+    invalidation exit uses the close. An exit fill is worsened by
+    the configured slippage — a stop that slips really does cost
+    more than the stop price.
     """
     sign = 1 if trade.direction == "BUY" else -1
     sl = trade.current_stop_loss
@@ -263,13 +305,17 @@ def _manage_bar(
     if (trade.direction == "BUY" and bar.low <= sl) or (
         trade.direction == "SELL" and bar.high >= sl
     ):
-        return "stop_loss", sl
+        return "stop_loss", _adverse_exit(
+            trade.direction, sl, slippage_pips, pip_size
+        )
 
     # A close beyond invalidation ends the setup's premise.
     if (trade.direction == "BUY" and bar.close <= trade.invalidation) or (
         trade.direction == "SELL" and bar.close >= trade.invalidation
     ):
-        return "invalidation", bar.close
+        return "invalidation", _adverse_exit(
+            trade.direction, bar.close, slippage_pips, pip_size
+        )
 
     # First target: take the partial, move the stop loss to breakeven.
     tp1_hit = (trade.direction == "BUY" and bar.high >= trade.take_profit) or (
@@ -341,6 +387,7 @@ def _close_trade(
         "partial_taken": trade.partial_taken,
         "partial_price": trade.partial_price,
         "partial_r": partial_r,
+        "fill_cost_pips": trade.fill_cost_pips,
         "exit_price": exit_price,
         "exit_reason": exit_reason,
         "outcome_r": outcome_r,
@@ -360,12 +407,18 @@ def run_backtest(
     risk_percent: float = 1.0,
     pip_size: float = 0.0001,
     pip_value_per_lot: float = 10.0,
+    spread_pips: float = 0.0,
+    slippage_pips: float = 0.0,
 ) -> dict:
     """Replay ``plan`` over ``candles`` (oldest first) and return the
     backtest record (without id/created_at — the caller adds those).
 
-    Deterministic: same plan, same candles, same result. No candle
-    is ever read before its bar arrives.
+    Deterministic: same plan, same candles, same costs, same result.
+    No candle is ever read before its bar arrives. The entry fills
+    at the next bar's open worsened by ``spread_pips`` +
+    ``slippage_pips`` against the trade; exits fill worse than the
+    exit price by ``slippage_pips``. Both default to 0.0 — an
+    explicit zero, recorded on the run.
     """
     state = StructureState()
     trades: list[dict] = []
@@ -380,7 +433,15 @@ def run_backtest(
             fill = pending
             pending = None
             signal = fill["signal"]
-            entry = bar.open
+            # The fill is worse than the next bar's open by the
+            # spread + slippage against the trade — the cost of
+            # actually getting in. The risk engine validates the
+            # worsened entry, so a wide spread can veto a setup
+            # whose clean entry would have passed.
+            fill_cost_pips = round(spread_pips + slippage_pips, 2)
+            entry = _adverse_fill(
+                fill["direction"], bar.open, fill_cost_pips, pip_size
+            )
             sl = fill["stop_loss"]
             risk_pips = round(abs(entry - sl) / pip_size, 2)
             if risk_pips <= 0:
@@ -427,12 +488,13 @@ def run_backtest(
                         entry_time=bar.time,
                         signal_bar=fill["signal"]["bar"],
                         conditions=fill["signal"]["conditions"],
+                        fill_cost_pips=fill_cost_pips,
                     )
 
         # --- Manage the open trade on this bar ----------------------
         if open_trade is not None:
             reason, exit_price = _manage_bar(
-                open_trade, bar, i, pip_size
+                open_trade, bar, i, pip_size, slippage_pips
             )
             if reason is not None and exit_price is not None:
                 trades.append(
@@ -524,7 +586,12 @@ def run_backtest(
                 len(candles) - 1,
                 last.time,
                 "end_of_data",
-                last.close,
+                _adverse_exit(
+                    open_trade.direction,
+                    last.close,
+                    slippage_pips,
+                    pip_size,
+                ),
                 pip_size,
             )
         )
@@ -555,6 +622,8 @@ def run_backtest(
         "candle_count": len(candles),
         "candles_start": candles[0].time if candles else None,
         "candles_end": candles[-1].time if candles else None,
+        "spread_pips": spread_pips,
+        "slippage_pips": slippage_pips,
         "trades": trades,
         "signals": signals,
         "metrics": metrics,

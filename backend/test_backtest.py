@@ -66,6 +66,26 @@ APPENDED = SCRIPTED + [
     candle("2026-12-08T11:45", 1.0902, 1.0905, 1.0898, 1.0900),
 ]
 
+# The scripted series padded with 15 flat bars, for the
+# "supplied candles" endpoint (which needs at least 20 candles).
+# Flat bars form no structure (see test_no_setup_no_trade), so the
+# trade is the same one, 15 bars later: signal bar 21, entry 22.
+from datetime import datetime, timedelta
+
+_PAD_START = datetime(2026, 12, 8, 5, 15)
+PADDED = [
+    candle(
+        (_PAD_START + timedelta(minutes=15 * i)).strftime(
+            "%Y-%m-%dT%H:%M"
+        ),
+        1.0850,
+        1.0850,
+        1.0850,
+        1.0850,
+    )
+    for i in range(15)
+] + SCRIPTED
+
 
 def run(plan=DEFAULT_PLAN, candles=None, **kwargs):
     return run_backtest(
@@ -248,6 +268,78 @@ def test_no_setup_no_trade():
     assert result["signals"] == []
     assert result["metrics"]["total_trades"] == 0
     assert result["metrics"]["cumulative_r"] == []
+
+
+# ----------------------------------------------------------------------
+# Feature 12: spread + slippage (adverse fill costs)
+# ----------------------------------------------------------------------
+#
+# Hand-worked on the scripted series (zero-cost outcome +1.0R):
+# entry fill at the next bar's open 1.0855, stop loss 1.0818.
+#
+# * Spread 10 pips, slippage 0: entry fills at 1.0865 (10 pips
+#   worse), risk 47 pips, TP 1.0959 — bar 8's high 1.0935 never
+#   reaches it, so no partial; the breakeven trigger 1.0912 is
+#   reached, the stop moves to 1.0865, and bar 9 exits there at
+#   exactly 0.0R. The spread alone turned a +1.0R trade into a
+#   scratch.
+# * Spread 10 pips, slippage 5 pips: entry fills 15 pips worse
+#   at 1.087, risk 52 pips, TP 1.0974 — bar 8's high 1.0935
+#   never reaches it, so no partial; the breakeven trigger
+#   1.0922 is reached, the stop moves to 1.087, and bar 9 exits
+#   there slipped 5 pips to 1.0865 — (1.0865 - 1.087) / 52 pips
+#   = -0.10R. Slippage on the exit costs real money.
+
+
+def test_spread_worsens_the_fill_and_the_outcome():
+    result = run(spread_pips=10.0, slippage_pips=0.0)
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["entry"] == 1.0865
+    assert trade["risk_pips"] == 47.0
+    assert trade["take_profit"] == 1.0959
+    assert trade["fill_cost_pips"] == 10.0
+    assert trade["partial_taken"] is False
+    assert trade["exit_price"] == 1.0865
+    assert trade["outcome_r"] == 0.0
+    assert result["spread_pips"] == 10.0
+    assert result["slippage_pips"] == 0.0
+    assert result["metrics"]["total_r"] == 0.0
+
+
+def test_slippage_worsens_the_exit():
+    result = run(spread_pips=10.0, slippage_pips=5.0)
+    assert len(result["trades"]) == 1
+    trade = result["trades"][0]
+    assert trade["entry"] == 1.087
+    assert trade["risk_pips"] == 52.0
+    assert trade["take_profit"] == 1.0974
+    assert trade["fill_cost_pips"] == 15.0
+    assert trade["partial_taken"] is False
+    assert trade["exit_price"] == 1.0865
+    assert trade["exit_reason"] == "stop_loss"
+    assert trade["outcome_r"] == -0.1
+    assert result["slippage_pips"] == 5.0
+
+
+def test_zero_cost_is_the_explicit_default():
+    result = run()
+    assert result["spread_pips"] == 0.0
+    assert result["slippage_pips"] == 0.0
+    assert result["trades"][0]["fill_cost_pips"] == 0.0
+    assert result["trades"][0]["outcome_r"] == 1.0
+    assert "rule engine only" in result["note"]
+    assert "not the AI's live judgment" in result["note"]
+
+
+def test_costs_are_deterministic_and_causal():
+    costed = run(spread_pips=10.0, slippage_pips=5.0)
+    assert run(spread_pips=10.0, slippage_pips=5.0) == costed
+    # Appending future candles never rewrites the trade that
+    # already happened — costs included.
+    appended = run(candles=APPENDED, spread_pips=10.0, slippage_pips=5.0)
+    assert appended["trades"][0] == costed["trades"][0]
+    assert appended["signals"][0] == costed["signals"][0]
 
 
 # ----------------------------------------------------------------------
@@ -589,3 +681,111 @@ def test_performance_counts_broker_close(client):
     assert body["wins"] == 1
     assert body["losses"] == 1
     assert body["total_r"] == 1.0
+
+
+def _candle_json(bar):
+    return {
+        "time": bar.time,
+        "open": bar.open,
+        "high": bar.high,
+        "low": bar.low,
+        "close": bar.close,
+    }
+
+
+def test_backtests_supplied_bridge_candles(client):
+    # Feature 12: the frontend fetches MT5 bridge candles with
+    # getBridgeCandles and sends them with the run — the backend
+    # cannot reach the bridge itself. The replay is the same
+    # engine on the same candles, 15 bars later than the
+    # unpadded scripted series.
+    test_client, _ = client
+    resp = test_client.post(
+        "/backtests",
+        json={
+            "instrument": "EUR/USD",
+            "timeframe": "15M",
+            "candle_source": "supplied",
+            "candles": [_candle_json(b) for b in PADDED],
+            "spread_pips": 1.0,
+            "slippage_pips": 0.5,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    run = resp.json()
+    assert run["candle_source"] == "supplied"
+    assert run["candle_origin"] == "supplied"
+    assert run["candle_count"] == 25
+    assert run["spread_pips"] == 1.0
+    assert run["slippage_pips"] == 0.5
+    assert "rule engine only" in run["note"]
+    assert len(run["trades"]) == 1
+    trade = run["trades"][0]
+    assert trade["direction"] == "BUY"
+    assert trade["signal_bar"] == 21
+    assert trade["entry_bar"] == 22
+    assert trade["entry"] == 1.08565  # 1.0855 open + 1.5 pips costs
+    assert trade["fill_cost_pips"] == 1.5
+    assert trade["exit_price"] == 1.0856  # slipped 0.5 pips off 1.08565
+    assert trade["outcome_r"] == 0.99
+    # The same candles through the engine directly give the same
+    # trade — the endpoint adds no behaviour of its own.
+    direct = run_backtest(
+        DEFAULT_PLAN,
+        list(PADDED),
+        instrument="EUR/USD",
+        timeframe="15M",
+        candle_source="supplied",
+        candle_origin="supplied",
+        spread_pips=1.0,
+        slippage_pips=0.5,
+    )
+    assert run["trades"] == direct["trades"]
+    assert run["signals"] == direct["signals"]
+
+
+def test_backtests_supplied_candles_validation(client):
+    test_client, _ = client
+    # No candles at all: 422.
+    resp = test_client.post(
+        "/backtests",
+        json={"candle_source": "supplied", "candle_limit": 100},
+    )
+    assert resp.status_code == 422, resp.text
+    # Fewer than 20 candles: 422.
+    resp = test_client.post(
+        "/backtests",
+        json={
+            "candle_source": "supplied",
+            "candles": [_candle_json(b) for b in SCRIPTED],
+        },
+    )
+    assert resp.status_code == 422, resp.text
+    # A malformed candle (high below its open): 422 from the
+    # request model, never silently repaired.
+    bad = [_candle_json(b) for b in PADDED]
+    bad[0]["high"] = 1.0800
+    resp = test_client.post(
+        "/backtests",
+        json={"candle_source": "supplied", "candles": bad},
+    )
+    assert resp.status_code == 422, resp.text
+    # Negative costs: 422.
+    resp = test_client.post(
+        "/backtests",
+        json={
+            "candle_source": "simulated",
+            "candle_limit": 100,
+            "spread_pips": -1.0,
+        },
+    )
+    assert resp.status_code == 422, resp.text
+    resp = test_client.post(
+        "/backtests",
+        json={
+            "candle_source": "simulated",
+            "candle_limit": 100,
+            "slippage_pips": 51.0,
+        },
+    )
+    assert resp.status_code == 422, resp.text

@@ -30,6 +30,9 @@ const SOURCE_LABELS: Record<string, string> = {
   trade_plan_close: "Trade plan closed",
   monitoring_exit: "Monitoring exit",
   voice_log: "Voice log",
+  broker_close: "Paper position closed",
+  user_took_trade: "Trade taken by trader",
+  user_closed_trade: "Trade closed by trader",
 };
 
 function sourceLabel(entry: JournalEntry): string {
@@ -90,9 +93,10 @@ export default function JournalTab() {
     <div>
       <p>
         The one record of every live trade — trade-plan closes,
-        monitoring exits and voice logs. Backtest trades are never
-        shown here: they live in their own store and are never
-        counted as live performance.
+        monitoring exits, voice logs, paper position closes, and
+        trades you took and closed yourself from an AI call.
+        Backtest trades are never shown here: they live in their
+        own store and are never counted as live performance.
       </p>
 
       {error && (
@@ -136,8 +140,8 @@ export default function JournalTab() {
         {loaded && entries.length === 0 && !error && (
           <p style={{ fontSize: 14, color: "#555" }}>
             No journal entries yet. Close a trade plan, let a
-            monitoring session exit, or log a trade by voice — it
-            will appear here.
+            monitoring session exit, log a trade by voice, or take
+            a trade the AI called — it will appear here.
           </p>
         )}
         {entries.length > 0 && (
@@ -188,8 +192,15 @@ export default function JournalTab() {
             {selected.strategy_name
               ? `plan: ${selected.strategy_name}`
               : "no plan linked"}{" "}
-            · logged {new Date(selected.created_at).toLocaleString()}
+            · {selected.session ? `session: ${selected.session} · ` : ""}
+            logged {new Date(selected.created_at).toLocaleString()}
           </p>
+
+          {selected.ai_notes && (
+            <p>
+              <strong>AI notes:</strong> {selected.ai_notes}
+            </p>
+          )}
 
           <h4>Levels</h4>
           <ul>

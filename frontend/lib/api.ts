@@ -988,6 +988,12 @@ export interface JournalEntry {
   // exit price the trader closed at. Both are backend-recorded.
   lots?: number | null;
   exit_price?: number | null;
+  // Feature 12: the AI's own words for the trade (its latest
+  // instruction, or the linked analysis's spoken instruction;
+  // empty when the AI never spoke about it), and the trading
+  // session in effect when the trade was logged.
+  ai_notes?: string | null;
+  session?: string | null;
   strategy_name: string | null;
   outcome_r: number | null;
   status: "open" | "closed";
@@ -1052,6 +1058,9 @@ export interface PerformanceSummary {
   cumulative_r: CumulativeRPoint[];
   by_strategy: Record<string, PerformanceBreakdown>;
   by_instrument: Record<string, PerformanceBreakdown>;
+  // Feature 12: results by trading session (Asian / London /
+  // New York / Off-hours, derived from when each trade was logged).
+  by_session: Record<string, PerformanceBreakdown>;
   open_trades: number;
   note: string;
 }
@@ -1078,6 +1087,8 @@ export interface BacktestTrade {
   partial_taken: boolean;
   partial_price: number | null;
   partial_r: number;
+  // Feature 12: spread + slippage charged against the entry fill.
+  fill_cost_pips: number;
   exit_price: number;
   exit_reason: string;
   outcome_r: number;
@@ -1105,6 +1116,10 @@ export interface BacktestRun {
   candle_count: number;
   candles_start: string | null;
   candles_end: string | null;
+  // Feature 12: the adverse fill costs applied to this run, in
+  // pips — 0.0 is an explicit zero, recorded on the run.
+  spread_pips: number;
+  slippage_pips: number;
   trades: BacktestTrade[];
   signals: BacktestSignal[];
   metrics: PerformanceSummary;
@@ -1116,12 +1131,20 @@ export interface BacktestInput {
   strategy_id?: string | null;
   instrument: string;
   timeframe: string;
-  candle_source: "simulated" | "live";
+  candle_source: "simulated" | "live" | "supplied";
+  // Feature 12: MT5 bridge candles, oldest first, when
+  // candle_source is "supplied" — fetched by the frontend with
+  // getBridgeCandles, which the backend cannot reach itself.
+  candles?: import("./mt5-bridge").MT5Candle[];
   candle_limit: number;
   account_balance?: number;
   risk_percent?: number;
   pip_size?: number;
   pip_value_per_lot?: number;
+  // Feature 12: adverse fill costs, in pips. Both default to an
+  // explicit 0.0 on the backend when omitted.
+  spread_pips?: number;
+  slippage_pips?: number;
 }
 
 export async function runBacktest(input: BacktestInput): Promise<BacktestRun> {

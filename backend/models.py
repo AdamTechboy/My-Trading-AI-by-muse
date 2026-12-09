@@ -179,10 +179,21 @@ class BacktestCreateRequest(BaseModel):
     timeframe: str = Field(default="15M", min_length=1)
     candle_source: str = Field(
         default="simulated",
-        pattern="^(simulated|live)$",
+        pattern="^(simulated|live|supplied)$",
         description=(
             '"simulated" uses the deterministic simulated feed '
-            "(labelled); \"live\" uses the configured price feed."
+            '(labelled); "live" uses the configured price feed; '
+            '"supplied" replays the candles in this request — the '
+            "MT5 bridge candles the frontend fetched, which the "
+            "backend cannot reach itself."
+        ),
+    )
+    candles: list[StructureCandle] | None = Field(
+        default=None,
+        description=(
+            "Candles to replay, oldest first, when candle_source "
+            "is 'supplied'. At least 20, at most 500 — the same "
+            "bounds as candle_limit. Ignored for other sources."
         ),
     )
     candle_limit: int = Field(
@@ -192,6 +203,24 @@ class BacktestCreateRequest(BaseModel):
     risk_percent: float = Field(default=1.0, gt=0, le=100)
     pip_size: float = Field(default=0.0001, gt=0)
     pip_value_per_lot: float = Field(default=10.0, gt=0)
+    spread_pips: float = Field(
+        default=0.0,
+        ge=0,
+        le=50,
+        description=(
+            "Spread charged against the entry fill, in pips. 0.0 "
+            "is an explicit zero, recorded on the run."
+        ),
+    )
+    slippage_pips: float = Field(
+        default=0.0,
+        ge=0,
+        le=50,
+        description=(
+            "Adverse slippage on entry and exit fills, in pips. "
+            "0.0 is an explicit zero, recorded on the run."
+        ),
+    )
 
 
 class StructureCandle(BaseModel):

@@ -8,7 +8,12 @@ entries never do; an empty journal returns zeros.
 Run with:  python3 -m pytest backend/ -v
 """
 
-from performance import compute_metrics, live_journal_trades, performance_summary
+from performance import (
+    compute_metrics,
+    live_journal_trades,
+    performance_summary,
+    session_for_time,
+)
 
 
 def entry(outcome_r, *, strategy="Scalp A", instrument="EUR/USD",
@@ -170,3 +175,60 @@ def test_live_filter_counts_broker_close():
     ]
     live = live_journal_trades(entries)
     assert [t["outcome_r"] for t in live] == [2.0, -1.0]
+
+
+def test_live_filter_counts_trader_taken_and_closed_trades():
+    # Feature 12 regression: the trader took an AI-called entry in
+    # their broker ("user_took_trade", closed in place) or closed
+    # one with no open entry ("user_closed_trade") — both were
+    # journaled but invisible to GET /performance, so the exact
+    # flow the co-pilot centres on produced no performance at all.
+    entries = [
+        entry(1.5, source="user_took_trade"),
+        entry(-1.0, source="user_closed_trade"),
+        entry(5.0, source="backtest"),
+    ]
+    live = live_journal_trades(entries)
+    assert [t["outcome_r"] for t in live] == [1.5, -1.0]
+    summary = performance_summary(entries)
+    assert summary["total_trades"] == 2
+    assert summary["total_r"] == 0.5
+
+
+def test_session_for_time_windows():
+    # The mapping is a documented reporting convention (UTC):
+    # Asian 00:00-08:00, London 08:00-13:00, New York 13:00-21:00,
+    # Off-hours 21:00-24:00. Boundaries belong to the later session.
+    assert session_for_time("2026-12-08T00:00:00") == "Asian"
+    assert session_for_time("2026-12-08T07:59:00") == "Asian"
+    assert session_for_time("2026-12-08T08:00:00") == "London"
+    assert session_for_time("2026-12-08T12:59:00") == "London"
+    assert session_for_time("2026-12-08T13:00:00") == "New York"
+    assert session_for_time("2026-12-08T20:59:00") == "New York"
+    assert session_for_time("2026-12-08T21:00:00") == "Off-hours"
+    assert session_for_time("2026-12-08T23:59:00") == "Off-hours"
+    assert session_for_time("2026-12-08T09:00:00Z") == "London"
+    assert session_for_time(None) == "Unknown"
+    assert session_for_time("") == "Unknown"
+    assert session_for_time("not a timestamp") == "Unknown"
+
+
+def test_breakdown_by_session_stored_and_derived():
+    # Stored sessions group as-is; entries that predate the field
+    # derive it from created_at instead of dropping out.
+    trades = [
+        entry(2.0, created_at="2026-12-08T09:00:00"),
+        entry(-1.0, created_at="2026-12-08T14:00:00"),
+        entry(1.0, created_at="2026-12-08T02:00:00"),
+    ]
+    trades[0]["session"] = "London"
+    metrics = compute_metrics(trades)
+    assert metrics["by_session"]["London"]["trades"] == 1
+    assert metrics["by_session"]["London"]["total_r"] == 2.0
+    assert metrics["by_session"]["New York"]["trades"] == 1
+    assert metrics["by_session"]["New York"]["total_r"] == -1.0
+    assert metrics["by_session"]["Asian"]["trades"] == 1
+    assert metrics["by_session"]["Asian"]["total_r"] == 1.0
+    # An unparseable timestamp lands in "Unknown", never guessed.
+    broken = entry(3.0, created_at="garbage")
+    assert compute_metrics([broken])["by_session"]["Unknown"]["trades"] == 1

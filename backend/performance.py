@@ -32,6 +32,8 @@ aggregates them.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 # The only journal sources that count as live trading. Backtest
 # trades live in the backtest store, never the journal — but an
 # entry explicitly marked "backtest" is refused here as a second
@@ -40,10 +42,54 @@ from __future__ import annotations
 # voice logs) are live trades, so a missing source counts as
 # "voice_log". Paper broker closes ("broker_close") are live trades
 # too: closing a paper position writes exactly one journal entry
-# with that source, and it must be counted here.
+# with that source, and it must be counted here. Feature 11 trades
+# the trader took in their broker ("user_took_trade", closed in
+# place) and closed themselves ("user_closed_trade", when no open
+# entry existed) are live trades too — before Feature 12 they were
+# journaled but invisible here, so the exact flow the co-pilot
+# centres on produced no performance at all.
 LIVE_SOURCES = frozenset(
-    {"trade_plan_close", "monitoring_exit", "voice_log", "broker_close"}
+    {
+        "trade_plan_close",
+        "monitoring_exit",
+        "voice_log",
+        "broker_close",
+        "user_took_trade",
+        "user_closed_trade",
+    }
 )
+
+
+# Trading sessions, in UTC, for the by-session breakdown. Sessions
+# overlap in reality (London and New York trade at the same time
+# for hours); this mapping assigns each hour to exactly one named
+# session so the breakdown is unambiguous. It is a reporting
+# convention, not a market fact: Asian 00:00-08:00, London
+# 08:00-13:00, New York 13:00-21:00, anything else Off-hours.
+SESSION_WINDOWS = (
+    ("Asian", 0, 8),
+    ("London", 8, 13),
+    ("New York", 13, 21),
+    ("Off-hours", 21, 24),
+)
+
+
+def session_for_time(stamp: str | None) -> str:
+    """The trading session in effect at an ISO timestamp (UTC).
+
+    The hour is taken from the timestamp; an unparseable or missing
+    timestamp is "Unknown", never guessed from the current time.
+    """
+    if not stamp:
+        return "Unknown"
+    try:
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return "Unknown"
+    for name, start, end in SESSION_WINDOWS:
+        if start <= when.hour < end:
+            return name
+    return "Unknown"
 
 
 def live_journal_trades(entries: list[dict]) -> list[dict]:
@@ -99,6 +145,18 @@ def compute_metrics(trades: list[dict]) -> dict:
     :func:`performance_summary` for the full dashboard payload).
     """
     ordered = sorted(trades, key=lambda t: t.get("created_at", ""))
+    # The session is stored on the entry at write time (Feature 12);
+    # older entries predate the field, so derive it from the entry's
+    # timestamp instead of dropping them from the breakdown. The
+    # copies keep the caller's dicts untouched.
+    ordered = [
+        {
+            **t,
+            "session": t.get("session")
+            or session_for_time(t.get("created_at")),
+        }
+        for t in ordered
+    ]
     outcomes = [float(t["outcome_r"]) for t in ordered]
 
     total = len(outcomes)
@@ -156,6 +214,7 @@ def compute_metrics(trades: list[dict]) -> dict:
         "cumulative_r": cumulative,
         "by_strategy": _breakdown(ordered, "strategy_name"),
         "by_instrument": _breakdown(ordered, "instrument"),
+        "by_session": _breakdown(ordered, "session"),
     }
 
 

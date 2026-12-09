@@ -82,7 +82,7 @@ from execution import (
     place_order_from_levels,
     place_order_from_plan,
 )
-from performance import performance_summary
+from performance import performance_summary, session_for_time
 from feed import (
     FEED_NOT_CONFIGURED_MESSAGE,
     SIMULATED_LABEL,
@@ -1549,6 +1549,7 @@ def update_trade_plan_status(
     req: TradePlanStatusUpdate,
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
+    analysis_store: AnalysisStore = Depends(get_analysis_store),
 ) -> dict:
     """Move a trade plan through its lifecycle.
 
@@ -1589,6 +1590,9 @@ def update_trade_plan_status(
             outcome_r=updated.outcome_r,
             trade_plan_id=updated.id,
             analysis_id=updated.analysis_id,
+            ai_notes=_ai_notes_from_analysis(
+                analysis_store, updated.analysis_id
+            ),
         )
     return {
         "updated": True,
@@ -1612,6 +1616,44 @@ def delete_trade_plan(
 # backtest trades never do (they live in the backtest store).
 
 
+def _ai_notes_from_session(session: MonitoringSession) -> str:
+    """The AI's own words for a trade: its latest instruction.
+
+    The instruction log is append-only and every line names the
+    rule that triggered it, so the last line is the AI's current
+    note on the trade — the ENTER call when the trade was taken,
+    the EXIT call when it closed. An empty log means the AI never
+    spoke about this trade: no notes, never invented ones.
+    """
+    log = session.instruction_log or []
+    if not log:
+        return ""
+    last = log[-1]
+    state = last.state.value if hasattr(last.state, "value") else str(last.state)
+    return f"{state}: {last.instruction}"
+
+
+def _ai_notes_from_analysis(
+    analysis_store: AnalysisStore, analysis_id: str | None
+) -> str:
+    """The AI's spoken instruction from the linked analysis record.
+
+    Used when a trade plan closes without a monitoring session —
+    the plan was built from an analysis, and that analysis carries
+    the one sentence the trader heard. No linked analysis, or no
+    instruction stored on it: no notes.
+    """
+    if not analysis_id:
+        return ""
+    record = analysis_store.get(analysis_id)
+    if record is None:
+        return ""
+    spoken = (record.get("spoken_instruction") or "").strip()
+    if not spoken:
+        return ""
+    return f"AI: {spoken}"
+
+
 def _journal_trade_close(
     journal_store: JournalStore,
     *,
@@ -1628,6 +1670,7 @@ def _journal_trade_close(
     monitoring_session_id: str | None = None,
     analysis_id: str | None = None,
     exit_price: float | None = None,
+    ai_notes: str = "",
 ) -> dict | None:
     """Record a closed live trade in the journal, once.
 
@@ -1640,6 +1683,13 @@ def _journal_trade_close(
     exit price) instead of a second row being written for the same
     trade. Returns the entry, or None when one already exists for
     that plan.
+
+    Feature 12: every entry carries ``ai_notes`` — the AI's own
+    words for the trade (its latest instruction, or the linked
+    analysis's spoken instruction) — and ``session``, the trading
+    session in effect when the trade was logged. Notes are only
+    ever added, never overwritten: an entry that already has
+    notes keeps them.
     """
     if trade_plan_id is not None:
         existing = journal_store.find_closed_for_trade_plan(trade_plan_id)
@@ -1652,6 +1702,12 @@ def _journal_trade_close(
             open_entry["closed_at"] = datetime.now(timezone.utc).isoformat()
             if exit_price is not None:
                 open_entry["exit_price"] = exit_price
+            if ai_notes and not open_entry.get("ai_notes"):
+                open_entry["ai_notes"] = ai_notes
+            if not open_entry.get("session"):
+                open_entry["session"] = session_for_time(
+                    open_entry.get("created_at")
+                )
             return journal_store.update(open_entry)
     if monitoring_session_id is not None:
         open_entry = journal_store.find_open_for_monitoring_session(
@@ -1663,6 +1719,12 @@ def _journal_trade_close(
             open_entry["closed_at"] = datetime.now(timezone.utc).isoformat()
             if exit_price is not None:
                 open_entry["exit_price"] = exit_price
+            if ai_notes and not open_entry.get("ai_notes"):
+                open_entry["ai_notes"] = ai_notes
+            if not open_entry.get("session"):
+                open_entry["session"] = session_for_time(
+                    open_entry.get("created_at")
+                )
             return journal_store.update(open_entry)
     entry = {
         "source": source,
@@ -1679,6 +1741,10 @@ def _journal_trade_close(
         "trade_plan_id": trade_plan_id,
         "monitoring_session_id": monitoring_session_id,
         "analysis_id": analysis_id,
+        "ai_notes": ai_notes,
+        "session": session_for_time(
+            datetime.now(timezone.utc).isoformat()
+        ),
     }
     if exit_price is not None:
         entry["exit_price"] = exit_price
@@ -2029,6 +2095,7 @@ def monitoring_tick(
             outcome_r=updated.outcome_r,
             trade_plan_id=updated.trade_plan_id,
             monitoring_session_id=updated.id,
+            ai_notes=_ai_notes_from_session(updated),
         )
     # Phase 5: notify on the loop events that matter — a
     # CONFIRMATION issued, a management instruction, an EXITED
@@ -2280,6 +2347,10 @@ def took_trade(
             "status": "open",
             "trade_plan_id": updated.trade_plan_id,
             "monitoring_session_id": updated.id,
+            "ai_notes": _ai_notes_from_session(updated),
+            "session": session_for_time(
+                datetime.now(timezone.utc).isoformat()
+            ),
             "note": (
                 "Taken by the trader in their broker — the app never "
                 "places trades."
@@ -2361,6 +2432,7 @@ def close_trade(
         trade_plan_id=updated.trade_plan_id,
         monitoring_session_id=updated.id,
         exit_price=req.exit_price,
+        ai_notes=_ai_notes_from_session(updated),
     )
     if journal_entry is None and updated.trade_plan_id is not None:
         journal_entry = journal_store.find_closed_for_trade_plan(
@@ -2596,6 +2668,14 @@ def _apply_voice_action(
                 "entry": detail["entry"],
                 "stop_loss": detail["stop_loss"],
                 "take_profit": detail["take_profit"],
+                "ai_notes": (
+                    _ai_notes_from_session(ctx.monitoring_session)
+                    if ctx.monitoring_session is not None
+                    else ""
+                ),
+                "session": session_for_time(
+                    datetime.now(timezone.utc).isoformat()
+                ),
                 "note": "Logged by voice.",
             }
         )
@@ -2613,6 +2693,12 @@ def _apply_voice_action(
         entry["status"] = "closed"
         entry["outcome_r"] = result.action_detail.get("outcome_r")
         entry["closed_at"] = datetime.now(timezone.utc).isoformat()
+        if not entry.get("ai_notes") and ctx.monitoring_session is not None:
+            notes = _ai_notes_from_session(ctx.monitoring_session)
+            if notes:
+                entry["ai_notes"] = notes
+        if not entry.get("session"):
+            entry["session"] = session_for_time(entry.get("created_at"))
         journal_store.update(entry)
         return None
 
@@ -3031,9 +3117,11 @@ def get_performance(
     """Live performance: metrics + cumulative-R series + breakdowns.
 
     Computed only from closed live journal entries (trade-plan
-    closes, monitoring exits, voice logs). An empty journal returns
-    all zeros, an empty series and the note "no trades logged yet"
-    — never fabricated numbers. Backtest trades are never counted.
+    closes, monitoring exits, voice logs, paper broker closes and
+    trades the trader took and closed themselves). An empty journal
+    returns all zeros, an empty series and the note "no trades
+    logged yet" — never fabricated numbers. Backtest trades are
+    never counted.
     """
     return performance_summary(journal_store.list(limit=10000))
 
@@ -3095,9 +3183,13 @@ def run_backtest_endpoint(
     """Run a backtest and store the result.
 
     ``candle_source`` is "simulated" (deterministic simulated feed,
-    labelled — for tests and demos) or "live" (the configured price
+    labelled — for tests and demos), "live" (the configured price
     feed's candles; without FEED_API_KEY this is an honest 503,
-    never a silent fall-back to simulation).
+    never a silent fall-back to simulation), or "supplied" (the
+    candles in the request — the MT5 bridge candles the frontend
+    fetched, which the backend cannot reach itself). ``spread_pips``
+    and ``slippage_pips`` are the adverse fill costs applied by
+    the engine; both are recorded on the run.
     """
     if req.strategy_id is not None:
         plan = store.get(req.strategy_id)
@@ -3108,7 +3200,36 @@ def run_backtest_endpoint(
         if plan is None:
             raise HTTPException(status_code=404, detail="no active trading plan")
 
-    if req.candle_source == "live":
+    if req.candle_source == "supplied":
+        if not req.candles:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "candle_source 'supplied' needs candles in the "
+                    "request — fetch them from the MT5 bridge and send "
+                    "them with the run."
+                ),
+            )
+        if not 20 <= len(req.candles) <= 500:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "supplied candles must be between 20 and 500 "
+                    f"(got {len(req.candles)})"
+                ),
+            )
+        candles = [
+            Candle(
+                time=item.time,
+                open=item.open,
+                high=item.high,
+                low=item.low,
+                close=item.close,
+            )
+            for item in req.candles
+        ]
+        candle_origin = "supplied"
+    elif req.candle_source == "live":
         if feed is None:
             raise HTTPException(
                 status_code=503, detail=FEED_NOT_CONFIGURED_MESSAGE
@@ -3145,6 +3266,8 @@ def run_backtest_endpoint(
         risk_percent=req.risk_percent,
         pip_size=req.pip_size,
         pip_value_per_lot=req.pip_value_per_lot,
+        spread_pips=req.spread_pips,
+        slippage_pips=req.slippage_pips,
     )
     stored = backtest_store.create(result)
     return stored

@@ -643,6 +643,12 @@ class JournalStore:
     * ``voice_log`` — "log this trade" / "mark exit" from a voice
       session (Phase 5). The voice-session link is cleared, not the
       entry, when the voice session is deleted.
+    * ``user_took_trade`` — the trader took an AI-called entry in
+      their broker (Feature 11). The entry is open until the
+      trader closes it; closing writes the outcome in R.
+    * ``user_closed_trade`` — the trader closed a trade with no
+      open "took trade" entry (Feature 11); a closed entry is
+      written once.
     * ``backtest`` — reserved: backtest trades are stored separately
       in ``BacktestStore`` and NEVER land in the journal, so live
       performance can never be polluted by a backtest. The
@@ -655,6 +661,14 @@ class JournalStore:
     and links (trade_plan_id, monitoring_session_id,
     voice_session_id, analysis_id) when one exists. Open entries
     have ``outcome_r`` None and are never counted in performance.
+    Feature 12 adds two fields: ``ai_notes`` — the AI's own words
+    for the trade (its latest instruction, or the linked
+    analysis's spoken instruction; empty when the AI never spoke
+    about the trade, never invented) — and ``session`` — the
+    trading session in effect when the trade was logged
+    (``performance.session_for_time``). Older entries predate
+    both fields; performance derives the session from the entry's
+    timestamp and treats missing notes as empty.
     """
 
     def __init__(
