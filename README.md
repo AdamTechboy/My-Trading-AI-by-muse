@@ -494,6 +494,25 @@ rejected orders (insufficient margin, instrument halted) all need
 a live practice run — see the checklist in
 [backend/README.md](backend/README.md). Until then, use paper.
 
+## MT5 bridge (Feature 7) — read-only, local-only
+
+A small FastAPI service in `mt5-bridge/` reads candles, account
+state, symbol info and open positions from a MetaTrader 5 terminal
+on the user's own Windows PC. It binds to 127.0.0.1 only and has GET
+routes only — it can never place, modify or close a trade (see
+`mt5-bridge/README.md`). The deployed backend cannot reach it; the
+frontend calls it directly from the browser when a bridge URL is set
+in the Broker page (default `http://127.0.0.1:8001`, stored in
+`localStorage`). When the bridge is offline the app falls back to
+chart screenshots. Candles use the backend `Candle` field shape, so
+the structure engine (Feature 8) and backtest (Feature 12) will
+consume them through `getBridgeCandles` in
+`frontend/lib/mt5-bridge.ts`.
+
+**Not yet verified live:** the bridge has only been tested against a
+mocked MT5 module. A real-terminal check (health, candles, account,
+positions, offline fallback) needs the user's Windows PC + MT5.
+
 ## Project layout
 
 ```text
@@ -534,6 +553,7 @@ trading-ai/
 │   ├── test_performance.py # performance metric math on a hand-built journal
 │   ├── test_broker.py      # paper broker + broker API tests (fills, limit crossing, vetoes, live refusals, idempotency, position close -> journal + plan close, monitoring confirm place-order)
 │   ├── test_execution.py   # execution gate tests (idempotency, vetoes, closed plans, live refusals)
+│   ├── test_mt5_bridge.py # read-only bridge tests (mocked MT5): shapes, GET-only route inventory, no trade-writing calls
 │   ├── strategy_schema.json
 │   ├── data/
 │   │   └── strategies.json   # seed: the default plan
@@ -554,7 +574,15 @@ trading-ai/
 │   │   ├── PerformanceTab.tsx
 │   │   ├── BacktestTab.tsx
 │   │   └── NotificationsPanel.tsx
-│   └── lib/api.ts      # typed API client (no risk maths here)
+│   └── lib/
+│       ├── api.ts      # typed API client (no risk maths here)
+│       └── mt5-bridge.ts  # read-only MT5 bridge client (Feature 7): URL in localStorage, offline fallback, getBridgeCandles seam for Features 8/12
+├── mt5-bridge/         # read-only MT5 service (Windows only, binds 127.0.0.1)
+│   ├── main.py         # uvicorn entry (port MT5_BRIDGE_PORT, default 8001)
+│   ├── mt5_bridge.py   # FastAPI app — GET routes only: /health, /candles, /account, /symbol, /positions
+│   ├── mt5_adapter.py  # the only module that talks to MetaTrader5 (lazy import; fake-injectable for tests)
+│   ├── requirements.txt
+│   └── README.md
 ├── supabase/
 │   └── schema.sql
 └── .gitignore

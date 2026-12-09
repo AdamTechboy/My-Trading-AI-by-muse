@@ -691,7 +691,10 @@ Worked example verified through the LIVE API (uvicorn + login):
 EUR/USD 1.08500/1.08300/1.08900 → 20 pips risk, 40 reward, RR 1:2,
 $100 risk, 0.50 lots; EUR/GBP without a rate → rate_needed with
 reason, 0.0 lots, no guess; USD/JPY at 150.00 → pip 0.01, pip value
-$6.6667, 0.75 lots.
+$6.6667, 0.75 lots. Pushed to main as commit
+c33af579ff33fd28a7f9d9e4c53ed7daf7f0ba3b ("Add instrument-aware lot
+sizing: JPY, XAUUSD, indices, crosses"), parent 4da8d52, verified as
+the remote head afterwards. Sync record updated (16 entries).
 
 - [x] Inputs: balance, risk %, symbol, entry, stop. Outputs: risk amount, stop
       distance in pips, pip value per lot, lot size rounded DOWN to 0.01 (small
@@ -706,24 +709,93 @@ $6.6667, 0.75 lots.
 - [x] Verify: worked example reproduces exactly (20 pips risk, 40 reward,
       RR 1:2, $100 risk, 0.50 lots on $10,000 at 1%). — verified through
       the live API, see evidence above.
-- [ ] Commit + push; verify remote head.
+- [x] Commit + push; verify remote head. — pushed 9 Dec 2026 ~22:00 WAT
+      as c33af579ff33fd28a7f9d9e4c53ed7daf7f0ba3b, verified as remote head
+      afterwards (parent 4da8d52). Sync record updated (16 entries).
 
-## Feature 7 — MT5 bridge (Broker page) ☐
+## Feature 7 — MT5 bridge (Broker page) ✅ done 9 Dec 2026 ~22:05 WAT
 
-- [ ] Small read-only Python service (MetaTrader5 + FastAPI, binds 127.0.0.1,
+Read-only Python service + Broker page integration. D2 is STILL OPEN
+(the task instruction for this step): the existing paper/OANDA order
+placement UI in the Broker tab was NOT removed or altered — the
+bridge section sits alongside it, and D2 stays open in the decisions
+log. The bridge itself cannot place, modify or close trades by
+construction (GET routes only; the adapter never touches a
+trade-writing MT5 function).
+
+Evidence: new `mt5-bridge/` service — `mt5_adapter.py` (the only
+module that talks to MetaTrader5; lazy import so it loads on Linux
+without the Windows-only package; fake-injectable), `mt5_bridge.py`
+(FastAPI app factory, GET routes only: `/health`, `/candles`,
+`/account`, `/symbol`, `/positions`; CORS `allow_methods=["GET"]`,
+origins from `MT5_BRIDGE_CORS_ORIGINS`, default
+`http://localhost:3000`), `main.py` (uvicorn, binds 127.0.0.1 only,
+port from `MT5_BRIDGE_PORT`, default 8001), `requirements.txt`
+(fastapi==0.115.6, uvicorn[standard]==0.34.0 matching the backend,
+MetaTrader5==5.0.6231 — latest verified on PyPI 27 Sep 2026,
+Windows win_amd64 wheels only, Python 3.6–3.14), `README.md`
+(setup, endpoints, env vars, the 8-step live-verification list).
+Frontend: new `frontend/lib/mt5-bridge.ts` — URL from localStorage
+(`mt5_bridge_url`, default `http://127.0.0.1:8001`), `BridgeOfflineError`
+vs `BridgeError`, pure shape parsers, and `getBridgeCandles(url,
+symbol, timeframe, count)` as the documented seam for Features 8/12
+(returns the backend `Candle` field shape). The bridge lives on the
+user's machine, so the deployed backend cannot reach it — the
+browser calls it directly; that is why the URL is a frontend
+setting, not a backend env var. Broker tab gains an "MT5 bridge —
+read-only" section (URL input + Check/Clear, status, MT5 account
+balance/equity, open positions read-only); offline → "Bridge
+offline — falling back to screenshots", terminal down → distinct
+message, no crash either way. Existing order placement, positions,
+orders and tick UI untouched. `frontend/package.json` test script
+now includes `lib/mt5-bridge.test.ts`.
+
+Evidence (tests): pytest **402 passed** (375 + 27 new in
+`backend/test_mt5_bridge.py`: health connected/down/package-missing,
+candles shape/multi-TF/dedupe/case/validation 400/404/422/502/503,
+candle shape ⊇ backend `feed.Candle` fields, account/symbol/
+positions shapes + type mapping, GET-only route inventory — HEAD
+allowed as Starlette's automatic read-only companion — source scan
+for `order_send`/`order_check`/`position_close` absent from all
+three bridge files, recording-fake proof that serving every endpoint
+touches only the read-only allow-list); npm test **57/57** (47 +
+10 new in `frontend/lib/mt5-bridge.test.ts`: URL normalisation,
+localStorage round-trip, parsers, offline fallback →
+BridgeOfflineError, HTTP 503 → BridgeError with detail, URL
+building); `npx tsc --noEmit` clean; `next build` passes (5 static
+pages); `backend/data/runtime/` empty afterwards. The screenshot
+flow was not touched (no backend or Analyse/Monitoring change).
+
+- [x] Small read-only Python service (MetaTrader5 + FastAPI, binds 127.0.0.1,
       GET only, CORS limited to the app origin): `/health`,
       `/candles?symbol&tfs&count` (OHLCV for M1..MN), `/account` (balance,
       equity), `/symbol` (tick value), `/positions`.
-- [ ] It must NOT be able to place, modify or close trades. No write endpoints
-      exist at all.
-- [ ] App uses it when a bridge URL is set; falls back to screenshots if offline.
-- [ ] Broker page shows bridge status, account, positions (read-only).
-- [ ] Tests: bridge endpoints return correct shapes; no write route exists
+- [x] It must NOT be able to place, modify or close trades. No write endpoints
+      exist at all. — proven by the route-inventory test + source scan +
+      recording-fake test (see evidence above).
+- [x] App uses it when a bridge URL is set; falls back to screenshots if offline.
+      — frontend setting in localStorage; offline shows the fallback
+      message; screenshot flow untouched.
+- [x] Broker page shows bridge status, account, positions (read-only).
+- [x] Tests: bridge endpoints return correct shapes; no write route exists
       (route-inventory test); app fallback when bridge is offline.
 - [ ] Verify: bridge running against a real MT5 terminal; candles and account
       read correctly; app falls back cleanly with the bridge stopped.
-- [ ] Commit + push; verify remote head.
-- [ ] Decision D2 must be settled before this step (see top).
+      **OPEN — not done.** The MetaTrader5 package is Windows-only and
+      there is no MT5 terminal on this machine, so all verification is
+      against a mocked MT5 module. Needs the user's Windows PC + MT5
+      terminal: run the 8 checks in `mt5-bridge/README.md` (health →
+      connected, 5 candles matching the chart, account matching the
+      terminal, symbol tick value present, a demo position listed,
+      Broker page shows it, bridge stopped → offline fallback). Do
+      not claim the bridge works live until those pass.
+- [x] Commit + push; verify remote head. — pushed 9 Dec 2026 ~22:05 WAT,
+      verified as remote head afterwards (parent c33af57). Sync record
+      updated (17 entries).
+- [ ] Decision D2 must be settled before this step (see top). — STILL
+      OPEN by the task instruction for this step: D2 was not decided
+      here, and the existing order placement UI was left untouched.
+      D2 remains open in the decisions log below.
 
 ## Feature 8 — Structure engine (on MT5 candles) ☐
 

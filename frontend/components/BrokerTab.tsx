@@ -2,6 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  getBridgeAccount,
+  getBridgeHealth,
+  getBridgePositions,
+  getBridgeUrl,
+  isBridgeOfflineError,
+  setBridgeUrl,
+  type MT5Account,
+  type MT5BridgeHealth,
+  type MT5Position,
+} from "../lib/mt5-bridge";
+import {
   brokerTick,
   cancelBrokerOrder,
   closeBrokerPosition,
@@ -84,6 +95,57 @@ export default function BrokerTab() {
   const [tickInstrument, setTickInstrument] = useState("EUR/USD");
   const [tickPrice, setTickPrice] = useState("");
   const [tickResult, setTickResult] = useState<string | null>(null);
+
+  // MT5 bridge (Feature 7) — read-only local service. D2 is still
+  // open, so the order placement above is untouched; this section
+  // only READS from the user's own MT5 terminal.
+  const [bridgeUrlInput, setBridgeUrlInput] = useState(getBridgeUrl());
+  const [bridgeHealth, setBridgeHealth] = useState<MT5BridgeHealth | null>(
+    null
+  );
+  const [bridgeAccount, setBridgeAccount] = useState<MT5Account | null>(null);
+  const [bridgePositions, setBridgePositions] = useState<MT5Position[]>([]);
+  const [bridgeChecked, setBridgeChecked] = useState(false);
+  const [bridgeLoading, setBridgeLoading] = useState(false);
+  const [bridgeOffline, setBridgeOffline] = useState(false);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+
+  const checkBridge = useCallback(async () => {
+    setBridgeLoading(true);
+    setBridgeError(null);
+    setBridgeOffline(false);
+    try {
+      const url = setBridgeUrl(bridgeUrlInput);
+      setBridgeUrlInput(url);
+      const health = await getBridgeHealth(url);
+      setBridgeHealth(health);
+      if (health.terminal_connected) {
+        const [acct, pos] = await Promise.all([
+          getBridgeAccount(url),
+          getBridgePositions(url),
+        ]);
+        setBridgeAccount(acct);
+        setBridgePositions(pos);
+      } else {
+        setBridgeAccount(null);
+        setBridgePositions([]);
+        setBridgeError(
+          health.error ?? "MT5 terminal is not connected."
+        );
+      }
+    } catch (err) {
+      setBridgeHealth(null);
+      setBridgeAccount(null);
+      setBridgePositions([]);
+      setBridgeOffline(isBridgeOfflineError(err));
+      setBridgeError(
+        err instanceof Error ? err.message : "Could not reach the bridge."
+      );
+    } finally {
+      setBridgeLoading(false);
+      setBridgeChecked(true);
+    }
+  }, [bridgeUrlInput]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -316,6 +378,118 @@ export default function BrokerTab() {
           <p style={{ fontSize: 13 }}>{account.note}</p>
         </div>
       )}
+
+      <div
+        style={{
+          border: "1px solid #ccc",
+          borderRadius: 8,
+          padding: 16,
+          marginBottom: 20,
+        }}
+      >
+        <h3 style={{ marginTop: 0 }}>MT5 bridge — read-only</h3>
+        <p style={{ fontSize: 13, color: "#555" }}>
+          A small service on your own machine that reads candles,
+          account and positions from your MT5 terminal. It can never
+          place, modify or close a trade. When the bridge is offline,
+          the app falls back to chart screenshots — nothing else
+          changes.
+        </p>
+        <label style={labelStyle}>
+          Bridge URL
+          <input
+            style={inputStyle}
+            value={bridgeUrlInput}
+            onChange={(e) => setBridgeUrlInput(e.target.value)}
+            placeholder="http://127.0.0.1:8001"
+          />
+        </label>
+        <button
+          style={{ ...buttonStyle, marginRight: 8 }}
+          disabled={bridgeLoading}
+          onClick={checkBridge}
+        >
+          {bridgeLoading ? "Checking…" : "Check bridge"}
+        </button>
+        <button
+          style={buttonStyle}
+          disabled={bridgeLoading}
+          onClick={() => {
+            setBridgeChecked(false);
+            setBridgeHealth(null);
+            setBridgeAccount(null);
+            setBridgePositions([]);
+            setBridgeError(null);
+            setBridgeOffline(false);
+          }}
+        >
+          Clear
+        </button>
+        {!bridgeChecked && !bridgeLoading && (
+          <p style={{ fontSize: 14, color: "#555" }}>
+            Not checked yet. Start the bridge on your Windows PC (
+            <code>mt5-bridge</code>) and check it here.
+          </p>
+        )}
+        {bridgeChecked && bridgeError && (
+          <div
+            style={{
+              background: "#fde8e8",
+              border: "1px solid #e57373",
+              borderRadius: 6,
+              padding: 12,
+              marginTop: 12,
+            }}
+          >
+            <strong>
+              {bridgeOffline
+                ? "Bridge offline — falling back to screenshots."
+                : "Bridge is up, but the terminal is not connected."}
+            </strong>
+            <p style={{ fontSize: 13, marginBottom: 0 }}>{bridgeError}</p>
+          </div>
+        )}
+        {bridgeChecked && bridgeHealth?.terminal_connected && (
+          <div style={{ marginTop: 12 }}>
+            <p style={{ fontSize: 14 }}>
+              <strong>Online</strong> — terminal connected:{" "}
+              {bridgeHealth.terminal?.name} (
+              {bridgeHealth.terminal?.company}, build{" "}
+              {bridgeHealth.terminal?.build})
+            </p>
+            {bridgeAccount && (
+              <p style={{ fontSize: 14 }}>
+                MT5 account {bridgeAccount.login} · Balance:{" "}
+                <strong>
+                  {bridgeAccount.currency} {bridgeAccount.balance}
+                </strong>{" "}
+                · Equity:{" "}
+                <strong>
+                  {bridgeAccount.currency} {bridgeAccount.equity}
+                </strong>{" "}
+                · Server: {bridgeAccount.server}
+              </p>
+            )}
+            <h4 style={{ marginBottom: 8 }}>
+              Open positions in MT5 (read-only)
+            </h4>
+            {bridgePositions.length === 0 && (
+              <p style={{ fontSize: 14, color: "#555" }}>
+                No open positions in MT5.
+              </p>
+            )}
+            <ul style={{ fontSize: 14 }}>
+              {bridgePositions.map((p) => (
+                <li key={p.ticket}>
+                  {p.type} {p.symbol} · {p.volume} lots · open{" "}
+                  {p.price_open} → {p.price_current} · SL {p.sl} · TP{" "}
+                  {p.tp} · profit {p.profit}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
 
       <div
         style={{

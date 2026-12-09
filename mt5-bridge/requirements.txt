@@ -1,0 +1,11 @@
+# MT5 bridge — read-only local service (Feature 7).
+# Windows only: MetaTrader5 ships win_amd64 wheels (Python 3.6-3.14).
+# Install on the Windows PC that runs the MT5 terminal:
+#   pip install -r requirements.txt
+#   python main.py
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+# Latest verified on PyPI (27 Sep 2026); check for a newer release
+# before installing. Windows wheels only — pip on Linux/macOS finds
+# no matching distribution, by design.
+MetaTrader5==5.0.6231
