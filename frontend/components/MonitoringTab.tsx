@@ -38,6 +38,14 @@ import {
   ScreenMonitor,
 } from "../lib/screen-monitor";
 import {
+  browserSessionRecorderDeps,
+  buildSessionLog,
+  downloadBlob,
+  recordingFileName,
+  SessionRecorder,
+  type ConversationLine,
+} from "../lib/session-recorder";
+import {
   alertToneForStatus,
   browserVoiceDeps,
   isWebSpeechSupported,
@@ -176,6 +184,48 @@ export default function MonitoringTab() {
   const handsFreeRef = useRef(false);
   const lastSpokenRef = useRef<string | null>(null);
 
+  // Session recording (Feature 10).
+  //
+  // The Record button records the shared screen + microphone to a
+  // .webm via SessionRecorder (frontend/lib/session-recorder.ts),
+  // plus a downloadable text log: every AI instruction from the
+  // session's backend instruction_log (timestamped when issued) and
+  // the hands-free conversation below. The log covers the whole
+  // session, not just the recording window — the header says so.
+  // The .webm does NOT capture the AI's synthetic voice (browser
+  // speech synthesis is not routable into a MediaRecorder stream);
+  // what the AI said is in the text log instead. Files are made in
+  // the browser and are never uploaded anywhere.
+  const recorderRef = useRef<SessionRecorder | null>(null);
+  const conversationRef = useRef<ConversationLine[]>([]);
+  const [recordingState, setRecordingState] = useState<
+    "idle" | "recording" | "stopped"
+  >("idle");
+  const [recordingMicDenied, setRecordingMicDenied] = useState(false);
+  const [recordingBlob, setRecordingBlob] = useState<Blob | null>(null);
+  const [recordingStartedAtMs, setRecordingStartedAtMs] = useState<
+    number | null
+  >(null);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [recordingElapsedS, setRecordingElapsedS] = useState(0);
+  const [conversationCount, setConversationCount] = useState(0);
+
+  // One line of the hands-free conversation, for the session log.
+  // "you" = a final transcript the trader said; "ai" = a sentence
+  // the app spoke aloud. Called from the voice callbacks and from
+  // the live loop when a new instruction is spoken.
+  const pushConversation = useCallback(
+    (speaker: "you" | "ai", text: string) => {
+      conversationRef.current.push({
+        at: new Date().toISOString(),
+        speaker,
+        text,
+      });
+      setConversationCount(conversationRef.current.length);
+    },
+    []
+  );
+
   useEffect(() => {
     setHandsFreeSupported(isWebSpeechSupported());
     setHandsFree(readHandsFreeEnabled());
@@ -250,9 +300,40 @@ export default function MonitoringTab() {
     setSnapshots([]);
     setLiveBias(null);
     lastSpokenRef.current = null;
+    // A different session starts with no recording attached: the
+    // recorder (if any) was stopped by the session switch, and its
+    // .webm belongs to the old session. Same for the conversation.
+    conversationRef.current = [];
+    setConversationCount(0);
+    recorderRef.current = null;
+    setRecordingState("idle");
+    setRecordingBlob(null);
+    setRecordingStartedAtMs(null);
+    setRecordingMicDenied(false);
+    setRecordingElapsedS(0);
+    setRecordingError(null);
   }, [selected?.id]);
 
+  // Elapsed recording time, ticking once a second while recording.
+  useEffect(() => {
+    if (recordingState !== "recording" || recordingStartedAtMs === null) {
+      return;
+    }
+    const tick = () =>
+      setRecordingElapsedS(
+        Math.floor((Date.now() - recordingStartedAtMs) / 1000)
+      );
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [recordingState, recordingStartedAtMs]);
+
   const stopLiveShare = useCallback(() => {
+    // Stop any recording first: the .webm is finalised and stays
+    // available for download; the share tracks are stopped below.
+    // (On tab unmount the blob is lost with the component state —
+    // the UI says to download before leaving the tab.)
+    recorderRef.current?.stop();
     if (intervalRef.current !== null) {
       clearInterval(intervalRef.current);
       intervalRef.current = null;
@@ -297,24 +378,29 @@ export default function MonitoringTab() {
     const controller = new VoiceChatController(
       browserVoiceDeps(),
       {
-        onCommand: () => {
+        onCommand: (text) => {
           // Questions are answered on the Voice tab, where the
           // grounded command handler and a voice session live.
           // This tab only listens for "check now".
-          controller.speak(
+          pushConversation("you", text);
+          const reply =
             "Voice commands live on the Voice tab. Here, say check " +
-              "now for an immediate analysis.",
-          );
+            "now for an immediate analysis.";
+          pushConversation("ai", reply);
+          controller.speak(reply);
         },
-        onCheckNow: () => {
+        onCheckNow: (text) => {
+          pushConversation("you", text);
           const monitor = monitorRef.current;
           if (!monitor?.isRunning) {
-            controller.speak(
-              "Start screen share first — I need your chart to check it.",
-            );
+            const reply =
+              "Start screen share first — I need your chart to check it.";
+            pushConversation("ai", reply);
+            controller.speak(reply);
             return;
           }
           monitor.forceNextCall();
+          pushConversation("ai", "Checking now.");
           controller.speak("Checking now.");
         },
         onStateChange: (state) => setVoiceState(state),
@@ -412,6 +498,10 @@ export default function MonitoringTab() {
         newSpoken !== lastSpokenRef.current
       ) {
         lastSpokenRef.current = newSpoken;
+        // The spoken instruction is part of the conversation for
+        // the session log; the instruction itself is also in the
+        // backend instruction_log, labelled [AI <state>] there.
+        pushConversation("ai", newSpoken);
         const tone = alertToneForStatus(result.status ?? "");
         if (tone) voiceChatRef.current?.playAlert(tone);
         voiceChatRef.current?.speak(newSpoken);
@@ -492,6 +582,112 @@ export default function MonitoringTab() {
       );
     }
   }, [handleShareEnded, liveTick]);
+
+  // Session recording (Feature 10): the shared screen + mic to
+  // .webm, plus the text log. The recorder is created fresh per run
+  // and its callbacks ignore late events from a previous session's
+  // recorder (the ref is cleared on session change).
+  const startRecording = useCallback(async () => {
+    const stream = streamRef.current;
+    if (!stream || !liveActive) {
+      setRecordingError("Start screen share first, then record.");
+      return;
+    }
+    const deps = browserSessionRecorderDeps();
+    if (!deps) {
+      setRecordingError(
+        "This browser cannot record (MediaRecorder is unavailable). " +
+          "Use Chrome or Edge."
+      );
+      return;
+    }
+    setRecordingError(null);
+    const recorder = new SessionRecorder(deps, {
+      onStateChange: (state) => {
+        if (recorderRef.current !== recorder) return;
+        setRecordingState(state);
+        setRecordingMicDenied(recorder.micDenied);
+        setRecordingStartedAtMs(recorder.startedAtMs);
+        if (state === "stopped") {
+          setRecordingBlob(recorder.blob);
+          if (
+            recorder.startedAtMs !== null &&
+            recorder.stoppedAtMs !== null
+          ) {
+            setRecordingElapsedS(
+              Math.floor(
+                (recorder.stoppedAtMs - recorder.startedAtMs) / 1000
+              )
+            );
+          }
+        }
+      },
+      onError: (message) => {
+        if (recorderRef.current !== recorder) return;
+        setRecordingError(message);
+      },
+    });
+    recorderRef.current = recorder;
+    await recorder.start(stream);
+  }, [liveActive]);
+
+  const stopRecording = useCallback(() => {
+    recorderRef.current?.stop();
+  }, []);
+
+  const downloadRecording = useCallback(() => {
+    const session = selectedRef.current;
+    if (!recordingBlob || recordingStartedAtMs === null || !session) return;
+    downloadBlob(
+      recordingBlob,
+      recordingFileName(session.id, recordingStartedAtMs, "webm")
+    );
+  }, [recordingBlob, recordingStartedAtMs]);
+
+  // The log is built from a FRESH session fetch so it is complete
+  // even for instructions issued since the last tick refresh; on
+  // failure it falls back to the instruction log on screen.
+  const downloadSessionLog = useCallback(async () => {
+    const session = selectedRef.current;
+    if (!session) return;
+    let instructions = session.instruction_log;
+    try {
+      const fresh = await getMonitoringSession(session.id);
+      instructions = fresh.instruction_log;
+      setSelected(fresh);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === fresh.id ? fresh : s))
+      );
+    } catch {
+      // Offline / backend down: use the log on screen.
+    }
+    const recorder = recorderRef.current;
+    const text = buildSessionLog({
+      sessionId: session.id,
+      instrument: session.instrument,
+      timeframe: session.timeframe,
+      strategyName: session.strategy_name,
+      recordingStartedAt:
+        recordingStartedAtMs === null
+          ? null
+          : new Date(recordingStartedAtMs).toISOString(),
+      recordingStoppedAt:
+        recorder?.stoppedAtMs == null
+          ? null
+          : new Date(recorder.stoppedAtMs).toISOString(),
+      micIncluded: recorder ? recorder.micIncluded : null,
+      instructions,
+      conversation: conversationRef.current,
+    });
+    downloadBlob(
+      new Blob([text], { type: "text/plain" }),
+      recordingFileName(
+        session.id,
+        recordingStartedAtMs ?? Date.now(),
+        "txt"
+      )
+    );
+  }, [recordingStartedAtMs]);
 
   // Capture the current shared frame as the snapshot for one
   // timeframe. Replaces any earlier snapshot for that timeframe —
@@ -1200,6 +1396,92 @@ export default function MonitoringTab() {
                 )}
               </div>
             )}
+            <div
+              style={{
+                borderTop: "1px solid #ddd",
+                paddingTop: 12,
+                marginTop: 12,
+              }}
+            >
+              <h4 style={{ marginTop: 0 }}>Session recording</h4>
+              <p style={{ fontSize: 13, color: "#555" }}>
+                Record the shared screen and your microphone to a .webm
+                file, plus a text log of every AI instruction
+                (timestamped) and the hands-free conversation. The
+                recording does not capture the AI&apos;s synthetic voice
+                — what it said is in the text log instead. Files are
+                made in your browser and are never uploaded anywhere;
+                download them before leaving this tab.
+              </p>
+              {!liveActive && (
+                <p style={{ fontSize: 14 }}>
+                  Start screen share above to record.
+                </p>
+              )}
+              {liveActive && recordingState === "idle" && (
+                <button
+                  style={buttonStyle}
+                  onClick={() => void startRecording()}
+                >
+                  ● Record
+                </button>
+              )}
+              {recordingState === "recording" && (
+                <div>
+                  <p style={{ fontSize: 14, margin: "0 0 8px" }}>
+                    ● RECORDING — {recordingElapsedS}s
+                    {recordingMicDenied
+                      ? " · microphone denied, video only"
+                      : " · microphone on"}
+                  </p>
+                  <button style={buttonStyle} onClick={stopRecording}>
+                    Stop recording
+                  </button>
+                </div>
+              )}
+              {recordingState === "stopped" && (
+                <div>
+                  <p style={{ fontSize: 14, margin: "0 0 8px" }}>
+                    Recording stopped — {recordingElapsedS}s
+                    {recordingMicDenied
+                      ? " · microphone was denied, video only"
+                      : " · with microphone"}
+                    .
+                  </p>
+                  <button
+                    style={{ ...buttonStyle, marginRight: 8 }}
+                    onClick={downloadRecording}
+                    disabled={!recordingBlob}
+                  >
+                    Download .webm
+                  </button>
+                  <button
+                    style={buttonStyle}
+                    disabled={!liveActive}
+                    onClick={() => void startRecording()}
+                  >
+                    Record again
+                  </button>
+                </div>
+              )}
+              {recordingError && (
+                <p style={{ color: "#b3261e" }}>{recordingError}</p>
+              )}
+              <div style={{ marginTop: 12 }}>
+                <button
+                  style={buttonStyle}
+                  onClick={() => void downloadSessionLog()}
+                >
+                  Download session log (.txt)
+                </button>{" "}
+                <span style={{ fontSize: 13, color: "#555" }}>
+                  {selected.instruction_log.length} instruction
+                  {selected.instruction_log.length === 1 ? "" : "s"} ·{" "}
+                  {conversationCount} conversation line
+                  {conversationCount === 1 ? "" : "s"}
+                </span>
+              </div>
+            </div>
           </div>
 
           {actionError && <p style={{ color: "#b3261e" }}>{actionError}</p>}

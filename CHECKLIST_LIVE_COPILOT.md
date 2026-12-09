@@ -852,7 +852,7 @@ flow was not touched (no backend or Analyse/Monitoring change).
       paths absent remotely); remote head verified as `ee9dcf64` after
       the push; sync record now 18 entries.
 
-## Feature 9 — Voice ✅ DONE 9 Dec 2026 ~22:40 WAT, commit (see below)
+## Feature 9 — Voice ✅ DONE 9 Dec 2026 ~22:40 WAT, commit `6625354`
 
 Hands-free browser voice (Web Speech API, Chrome/Edge) alongside the
 existing Phase 5 hold-to-talk server voice — nothing removed, no new
@@ -946,15 +946,61 @@ is live.
       change and confirm it is spoken (tone first on entry/exit/
       get-ready); confirm the app never answers its own speech.
       Not claimed as verified.
-- [ ] Commit + push; verify remote head.
+- [x] Commit + push; verify remote head.
+      Evidence: commit `662535454df8e9ba993a4218743d7d73b7a28c7c`
+      ("Add hands-free voice: browser speech recognition, spoken
+      instructions, alert tones"), 8 files pushed via snapshot-push
+      (frontend/lib/voice-chat.ts, voice-chat.test.ts,
+      screen-monitor.ts, screen-monitor.test.ts, package.json,
+      components/VoiceTab.tsx, components/MonitoringTab.tsx,
+      CHECKLIST_LIVE_COPILOT.md — the checklist push also carries
+      the Feature 8 completion notes, which were local-only until
+      now); divergence check clean (remote head ee9dcf6 confirmed;
+      all 5 modified code paths byte-identical to remote at head,
+      both new files confirmed absent remotely, checklist diff was
+      only the local Feature 8 notes); remote head verified as
+      `6625354` after the push, parent ee9dcf6. Sync record updated
+      (19 entries).
 
-## Feature 10 — Session recording ☐
+## Feature 10 — Session recording ✅ DONE 9 Dec 2026 ~22:40 WAT, commit (see below)
 
-- [ ] "Record" button records the shared screen + mic to .webm; download it
+- [x] "Record" button records the shared screen + mic to .webm; download it
       plus a text log of every AI instruction (timestamped) and the
       conversation.
-- [ ] Tests: recording start/stop; log lines timestamped and complete.
+      Evidence: frontend/lib/session-recorder.ts — SessionRecorder state
+      machine (idle → recording → stopped) on a combined stream
+      (getDisplayMedia video + getUserMedia mic, mic denied → video-only
+      and reported, never a failed recording); .webm blob download from
+      the Monitoring tab; log built by buildSessionLog from the backend
+      instruction_log (ISO timestamps, already recorded by
+      backend/monitoring.py log_instruction — no new persistence needed)
+      plus the hands-free conversation (final transcripts + spoken
+      replies, wired from the Monitoring tab voice callbacks and the
+      live loop), merged in time order; voice-chat.ts onCheckNow now
+      passes the full transcript so the log records what was said.
+      The .webm does NOT capture the AI's synthetic voice (documented
+      in the UI text and in the log header); what the AI said is in
+      the log instead. Recording stops cleanly when the share ends
+      (stopLiveShare stops the recorder first, blob preserved).
+- [x] Tests: recording start/stop; log lines timestamped and complete.
+      Evidence: 17 new tests — 16 in
+      frontend/lib/session-recorder.test.ts (state machine, stop-
+      without-start no-op, double-start creates one recorder, restart
+      replaces the blob, mic-denied video-only, mic tracks stopped /
+      screen tracks untouched, no-video-track error, recorder-throws
+      error, mime-type pick, file-name format, log merge/order/
+      completeness, mic-denied + empty-session log, video-only log
+      line, downloadBlob false outside a browser, browser deps null
+      under node) + 1 new voice-chat.test.ts test (onCheckNow
+      receives the transcript). npm test 110/110 pass (93 passing
+      before this feature + 17 new); tsc clean; next build passes;
+      backend pytest 442 passed (unchanged — Feature 10 is frontend
+      only); runtime dir empty.
 - [ ] Verify: record a short session, download both files, play the .webm.
+      OPEN — real-browser check not possible headlessly (no live
+      browser here). Needs: share a chart, Record, speak "check now",
+      stop, download .webm + .txt, play the .webm (screen + mic audio),
+      read the log (instructions timestamped, conversation present).
 - [ ] Commit + push; verify remote head.
 
 ## Feature 11 — Trade management after entry ☐

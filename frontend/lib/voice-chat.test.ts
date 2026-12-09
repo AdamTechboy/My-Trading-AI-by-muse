@@ -184,7 +184,7 @@ function makeController(overrides: {
   synthesis: FakeSynthesis;
   audioContext: FakeAudioContext;
   commands: string[];
-  checkNows: number[];
+  checkNows: string[];
   states: string[];
   interims: string[];
   errors: string[];
@@ -199,7 +199,7 @@ function makeController(overrides: {
       : overrides.synthesis;
   const audioContext = new FakeAudioContext();
   const commands: string[] = [];
-  const checkNows: number[] = [];
+  const checkNows: string[] = [];
   const states: string[] = [];
   const interims: string[] = [];
   const errors: string[] = [];
@@ -212,7 +212,7 @@ function makeController(overrides: {
     },
     {
       onCommand: (text) => commands.push(text),
-      onCheckNow: () => checkNows.push(1),
+      onCheckNow: (text) => checkNows.push(text),
       onStateChange: (state) => states.push(state),
       onInterim: (text) => interims.push(text),
       onError: (message) => errors.push(message),
@@ -248,6 +248,13 @@ test("containsCheckNow: near-misses do not fire", () => {
   assert.equal(containsCheckNow("now check the chart"), false);
   assert.equal(containsCheckNow("what are you seeing"), false);
   assert.equal(containsCheckNow(""), false);
+});
+
+test("onCheckNow receives the full transcript, for the session log", () => {
+  const h = makeController();
+  h.controller.start();
+  h.recognition.emitResult("Hey, can you check now please?", true);
+  assert.deepEqual(h.checkNows, ["Hey, can you check now please?"]);
 });
 
 // ----------------------------------------------------------------------

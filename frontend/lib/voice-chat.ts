@@ -407,8 +407,13 @@ export function playAlertTone(
 export interface VoiceChatCallbacks {
   /** A final transcript that is a command (not "check now"). */
   onCommand: (text: string) => void;
-  /** A final transcript contained "check now". */
-  onCheckNow: () => void;
+  /**
+   * A final transcript contained "check now". Receives the full
+   * transcript — the Monitoring tab logs it in the session log
+   * (Feature 10), so "check the chart now please" is recorded as
+   * said, not reduced to the bare phrase.
+   */
+  onCheckNow: (text: string) => void;
   /** Listening / speaking / idle / unsupported. */
   onStateChange?: (state: VoiceChatState) => void;
   /** Interim (not yet final) transcript, for display. */
@@ -627,7 +632,7 @@ export class VoiceChatController {
     const text = finalText.trim();
     if (!text) return;
     if (containsCheckNow(text)) {
-      this.callbacks.onCheckNow();
+      this.callbacks.onCheckNow(text);
       return;
     }
     this.callbacks.onCommand(text);
