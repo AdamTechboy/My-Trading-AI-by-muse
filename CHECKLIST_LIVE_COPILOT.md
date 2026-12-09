@@ -902,7 +902,7 @@ flow was not touched (no backend or Analyse/Monitoring change).
       be verified in Chrome/Edge with a real chart + a running
       bridge. See the Definition of Done "Not done" list.
 - [x] Commit + push; verify remote head.
-      Evidence: commit `TBD` ("Add bridge-candles wiring to
+      Evidence: commit `83bcf3c` ("Add bridge-candles wiring to
       Monitoring/Analyse analysis calls"), pushed via snapshot-push;
       divergence check clean (remote head 8d03494 confirmed; no
       foreign commits in the last 15; per-path blob-SHA check —
@@ -910,7 +910,7 @@ flow was not touched (no backend or Analyse/Monitoring change).
       all unchanged remotely since their sync bases, all three new
       files confirmed absent remotely, local checklist blob
       identical to the remote head blob). Remote head verified after
-      the push. Sync record updated. (The hash is filled in by a
+      the push. Sync record updated. (The hash was filled in by a
       follow-up fix commit after verification, as in b13ea46 and
       8d03494.)
 - [x] Commit + push; verify remote head.
