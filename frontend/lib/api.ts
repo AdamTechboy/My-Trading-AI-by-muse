@@ -85,18 +85,31 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  options?: RequestInit & { noAuthRedirect?: boolean }
+): Promise<T> {
   let res: Response;
-  const isForm = options?.body instanceof FormData;
+  const { noAuthRedirect, ...fetchOptions } = options ?? {};
+  const isForm = fetchOptions?.body instanceof FormData;
   try {
     res = await fetch(`${API_URL}${path}`, {
+      // The session lives in a signed httpOnly cookie set by the
+      // backend. It must travel on every call, including
+      // cross-origin (Vercel frontend -> Render backend).
+      credentials: "include",
       ...(isForm ? {} : { headers: { "Content-Type": "application/json" } }),
-      ...options,
+      ...fetchOptions,
     });
   } catch {
     throw new ApiError(
       `Backend unreachable at ${API_URL}. Start it with: cd backend && uvicorn main:app --reload`
     );
+  }
+  if (res.status === 401 && !noAuthRedirect && typeof window !== "undefined") {
+    // Session missing or expired: send the user to the login page.
+    // (The login page itself uses noAuthRedirect, so this cannot loop.)
+    window.location.href = "/login";
   }
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
@@ -115,6 +128,42 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+// ----------------------------------------------------------------------
+// Authentication (Step 1)
+//
+// Single-user password login. The session lives in a signed httpOnly
+// cookie set by the backend — nothing secret is stored in the browser.
+// Every request sends credentials: "include" (see request() above),
+// and a 401 anywhere else sends the user to /login.
+// ----------------------------------------------------------------------
+
+export async function login(password: string): Promise<void> {
+  await request<{ authenticated: boolean }>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ password }),
+    noAuthRedirect: true,
+  });
+}
+
+export async function logout(): Promise<void> {
+  await request<{ authenticated: boolean }>("/auth/logout", {
+    method: "POST",
+    noAuthRedirect: true,
+  });
+}
+
+export async function checkAuth(): Promise<boolean> {
+  try {
+    await request<{ authenticated: boolean }>("/auth/me", {
+      noAuthRedirect: true,
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return false;
+    throw err;
+  }
 }
 
 export async function listStrategies(): Promise<TradingPlan[]> {

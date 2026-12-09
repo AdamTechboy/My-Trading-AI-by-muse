@@ -1,0 +1,46 @@
+"""Shared pytest setup for the backend suite.
+
+Two things happen here, both deliberate:
+
+1. Auth credentials are generated per test run. ``APP_PASSWORD`` and
+   ``APP_COOKIE_SECRET`` are set to random values in ``os.environ``
+   (only when not already present in the environment), so the login
+   flow works in tests. No password or secret value is ever written
+   in the repo — the values exist only in memory for the duration of
+   the run. Tests that need the password read it back from
+   ``os.environ``. ``auth.py`` reads the environment at call time,
+   so values set here take effect.
+
+2. The auth gate is bypassed for the feature tests. The app's
+   ``require_auth`` dependency is overridden to always allow, so
+   the strategy / analysis / monitoring / broker / voice tests keep
+   exercising business logic without logging in first. This is a
+   test-only override: it lives in ``dependency_overrides``, never
+   in production code.
+
+   The bypass is safe only because ``backend/test_auth.py`` proves
+   the real gate separately: it removes the override and asserts
+   401 without a cookie on EVERY protected route (route-inventory
+   test), 200 with a cookie, wrong-password rejection, logout
+   clearing the cookie, and expired/tampered cookie rejection. If
+   a route is ever added without ``Depends(require_auth)``, the
+   inventory test fails.
+"""
+
+import os
+import secrets
+
+import pytest
+
+import main
+from auth import require_auth
+
+
+@pytest.fixture(autouse=True)
+def _test_auth_config():
+    """Generate test credentials and bypass the auth gate."""
+    os.environ.setdefault("APP_PASSWORD", secrets.token_urlsafe(24))
+    os.environ.setdefault("APP_COOKIE_SECRET", secrets.token_urlsafe(32))
+    main.app.dependency_overrides[require_auth] = lambda: True
+    yield
+    main.app.dependency_overrides.pop(require_auth, None)

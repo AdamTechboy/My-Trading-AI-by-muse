@@ -1,6 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { checkAuth, logout } from "../lib/api";
 import AnalyseTab from "../components/AnalyseTab";
 import BacktestTab from "../components/BacktestTab";
 import BrokerTab from "../components/BrokerTab";
@@ -143,9 +145,47 @@ function renderTab(tab: Tab, focusPlanId: string | null, onPlanCreated: (id: str
 }
 
 export default function Home() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<Tab>("Analyse");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [focusPlanId, setFocusPlanId] = useState<string | null>(null);
+  // Step 1 auth guard: the session cookie lives on the backend's
+  // origin, so the browser never sends it to this origin and
+  // Next.js middleware cannot check it. The shell therefore asks
+  // GET /auth/me on mount and sends unauthenticated users to
+  // /login; lib/api.ts also redirects there on any later 401.
+  const [authState, setAuthState] = useState<"checking" | "ok">("checking");
+
+  useEffect(() => {
+    let cancelled = false;
+    checkAuth()
+      .then((ok) => {
+        if (cancelled) return;
+        if (ok) setAuthState("ok");
+        else router.replace("/login");
+      })
+      .catch(() => {
+        // Backend unreachable or another failure: the login page
+        // shows the error when the user tries to sign in.
+        if (!cancelled) router.replace("/login");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  if (authState === "checking") {
+    return (
+      <div className="app-shell">
+        <div className="main-column">
+          <main className="page-container">
+            <p>Checking your session…</p>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
   const page = PAGE_META[activeTab];
   const tabNumber = String(TABS.indexOf(activeTab) + 1).padStart(2, "0");
 
@@ -235,6 +275,19 @@ export default function Home() {
               <p>AI reads the setup. The risk engine validates the numbers.</p>
             </div>
           </div>
+          <button
+            className="nav-item"
+            type="button"
+            onClick={async () => {
+              try {
+                await logout();
+              } finally {
+                router.replace("/login");
+              }
+            }}
+          >
+            <span className="nav-label">Log out</span>
+          </button>
           <div className="sidebar-footnote">
             <span className="footnote-dot" />
             <span>PERSONAL WORKSPACE</span>

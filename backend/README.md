@@ -46,7 +46,10 @@ python3 -m pytest . -v
 
 | Endpoint | What it does |
 | --- | --- |
-| `GET /health` | Liveness check |
+| `GET /health` | Liveness check (public — no login needed) |
+| `POST /auth/login` | Log in with the server password; sets the signed httpOnly session cookie (30 days) |
+| `POST /auth/logout` | Clear the session cookie |
+| `GET /auth/me` | Session check — 200 when logged in, 401 when not |
 | `GET /strategies` | List saved trading plans |
 | `POST /strategies` | Create a plan (validated, 201) |
 | `GET /strategies/active` | The active plan (404 when none) |
@@ -728,6 +731,12 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `FEED_API_KEY` | — (required for live monitoring) | Price feed API key |
 | `FEED_BASE_URL` | — | Price feed REST base URL |
 | `CORS_ORIGINS` | `http://localhost:3000` | Allowed browser origins |
+| `APP_PASSWORD` | — (required for login) | Single-user password (or set `APP_PASSWORD_HASH` instead) |
+| `APP_PASSWORD_HASH` | — (preferred) | SHA-256 hex of the password; wins over `APP_PASSWORD` when set |
+| `APP_COOKIE_SECRET` | — (required for login) | Long random secret that signs the session cookie |
+| `COOKIE_SECURE` | `false` | `true` in production (HTTPS, cross-origin) |
+| `COOKIE_SAMESITE` | `Lax` | `None` in production (Vercel → Render); forces `Secure` on |
+| `COOKIE_MAX_AGE_SECONDS` | `2592000` (30 days) | Session length in seconds |
 
 All values in `.env.example` are placeholders. This repository
 contains no real API keys, tokens, or credentials.

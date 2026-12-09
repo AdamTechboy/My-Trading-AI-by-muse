@@ -48,6 +48,15 @@ import monitoring
 import notifications
 import voice_commands
 from analysis import build_vision_prompt, evaluate_reading, parse_vision_reading
+from auth import (
+    LoginRequest,
+    auth_configured,
+    cookie_max_age,
+    issue_session_cookie,
+    require_auth,
+    session_cookie_params,
+    verify_password,
+)
 from backtest import run_backtest
 from broker import (
     BROKER_NOT_CONFIGURED_MESSAGE,
@@ -148,6 +157,7 @@ _cors_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -331,9 +341,73 @@ def health() -> dict:
     return {"status": "ok", "service": "trading-ai-backend", "version": "0.8.0"}
 
 
+# ---------------------------------------------------------------- auth
+# Step 1: single-user password login. A signed httpOnly cookie
+# (30 days) gates every API route except /health and these /auth/*
+# endpoints. The password and the cookie signing secret are server
+# environment variables only (APP_PASSWORD / APP_PASSWORD_HASH and
+# APP_COOKIE_SECRET) — never in the repo, never in the client. The
+# cookie is set on the backend's origin, so the frontend guards
+# itself client-side via GET /auth/me (see frontend/app/page.tsx).
+# Login is 503 when the server is not configured, so a missing
+# password can never be "logged in" around.
+
+@app.post("/auth/login")
+def login(req: LoginRequest, response: Response) -> dict:
+    """Log in with the server password and receive the session cookie.
+
+    The password is verified and discarded — it is never logged and
+    never appears in the response. A wrong password is a 401 with no
+    cookie; an unconfigured server is a 503.
+    """
+    if not auth_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Authentication is not configured on this server "
+                "(APP_PASSWORD and APP_COOKIE_SECRET must be set)."
+            ),
+        )
+    if not verify_password(req.password):
+        raise HTTPException(status_code=401, detail="Wrong password.")
+    params = session_cookie_params()
+    response.set_cookie(
+        key="trading_ai_session",
+        value=issue_session_cookie(),
+        max_age=cookie_max_age(),
+        path="/",
+        httponly=True,
+        secure=params["secure"],
+        samesite=params["samesite"],
+    )
+    return {"authenticated": True}
+
+
+@app.post("/auth/logout")
+def logout(response: Response) -> dict:
+    """Clear the session cookie. Deliberately ungated: a stale or
+    invalid cookie must always be clearable."""
+    params = session_cookie_params()
+    response.delete_cookie(
+        key="trading_ai_session",
+        path="/",
+        httponly=True,
+        secure=params["secure"],
+        samesite=params["samesite"],
+    )
+    return {"authenticated": False}
+
+
+@app.get("/auth/me", dependencies=[Depends(require_auth)])
+def auth_me() -> dict:
+    """Ask "am I logged in?" — 200 with a valid session cookie, 401
+    without one. The frontend shell calls this on mount."""
+    return {"authenticated": True}
+
+
 # ---------------------------------------------------------------- risk
 
-@app.post("/risk/calculate")
+@app.post("/risk/calculate", dependencies=[Depends(require_auth)])
 def risk_calculate(req: RiskRequest, store: StrategyStore = Depends(get_store)) -> dict:
     """Validate levels and compute risk numbers deterministically.
 
@@ -390,13 +464,13 @@ def risk_calculate(req: RiskRequest, store: StrategyStore = Depends(get_store)) 
 # NOTE: /strategies/active is declared before /strategies/{plan_id} so
 # FastAPI matches "active" as the literal route, not as a plan id.
 
-@app.get("/strategies")
+@app.get("/strategies", dependencies=[Depends(require_auth)])
 def list_strategies(store: StrategyStore = Depends(get_store)) -> dict:
     """List all saved trading plans, with each plan's active flag."""
     return {"plans": [_out(p, store) for p in store.list()]}
 
 
-@app.post("/strategies", status_code=201)
+@app.post("/strategies", status_code=201, dependencies=[Depends(require_auth)])
 def create_strategy(
     plan: TradingPlanCreate, store: StrategyStore = Depends(get_store)
 ) -> dict:
@@ -407,7 +481,7 @@ def create_strategy(
     return {"saved": True, "plan": _out(saved, store)}
 
 
-@app.get("/strategies/active")
+@app.get("/strategies/active", dependencies=[Depends(require_auth)])
 def get_active_strategy(store: StrategyStore = Depends(get_store)) -> dict:
     """Return the active plan — the one the engine enforces."""
     plan = store.get_active()
@@ -416,7 +490,7 @@ def get_active_strategy(store: StrategyStore = Depends(get_store)) -> dict:
     return _out(plan, store)
 
 
-@app.get("/strategies/{plan_id}")
+@app.get("/strategies/{plan_id}", dependencies=[Depends(require_auth)])
 def get_strategy(plan_id: str, store: StrategyStore = Depends(get_store)) -> dict:
     plan = store.get(plan_id)
     if plan is None:
@@ -424,7 +498,7 @@ def get_strategy(plan_id: str, store: StrategyStore = Depends(get_store)) -> dic
     return _out(plan, store)
 
 
-@app.put("/strategies/{plan_id}")
+@app.put("/strategies/{plan_id}", dependencies=[Depends(require_auth)])
 def update_strategy(
     plan_id: str, plan: TradingPlanCreate, store: StrategyStore = Depends(get_store)
 ) -> dict:
@@ -436,14 +510,14 @@ def update_strategy(
     return {"saved": True, "plan": _out(updated, store)}
 
 
-@app.delete("/strategies/{plan_id}", status_code=204)
+@app.delete("/strategies/{plan_id}", status_code=204, dependencies=[Depends(require_auth)])
 def delete_strategy(plan_id: str, store: StrategyStore = Depends(get_store)) -> None:
     """Delete a plan. Deleting the active plan leaves no active plan."""
     if not store.delete(plan_id):
         raise HTTPException(status_code=404, detail="strategy plan not found")
 
 
-@app.post("/strategies/{plan_id}/activate")
+@app.post("/strategies/{plan_id}/activate", dependencies=[Depends(require_auth)])
 def activate_strategy(plan_id: str, store: StrategyStore = Depends(get_store)) -> dict:
     """Make a plan the active one. Only one plan is active at a time."""
     plan = store.activate(plan_id)
@@ -461,7 +535,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg"}
 
 
-@app.post("/analysis/screenshot")
+@app.post("/analysis/screenshot", dependencies=[Depends(require_auth)])
 async def analyse_screenshot(
     file: UploadFile = File(...),
     strategy_id: str | None = Form(default=None),
@@ -678,7 +752,7 @@ async def analyse_screenshot(
     }
 
 
-@app.get("/analyses")
+@app.get("/analyses", dependencies=[Depends(require_auth)])
 def list_analyses(
     limit: int = Query(default=20, ge=1, le=100),
     analysis_store: AnalysisStore = Depends(get_analysis_store),
@@ -695,7 +769,7 @@ def list_analyses(
 # before anything is stored.
 
 
-@app.post("/trade-plans", status_code=201)
+@app.post("/trade-plans", status_code=201, dependencies=[Depends(require_auth)])
 def create_trade_plan(
     req: TradePlanCreateRequest,
     store: StrategyStore = Depends(get_store),
@@ -874,7 +948,7 @@ def create_trade_plan(
     }
 
 
-@app.get("/trade-plans")
+@app.get("/trade-plans", dependencies=[Depends(require_auth)])
 def list_trade_plans(
     status: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
@@ -887,7 +961,7 @@ def list_trade_plans(
     return {"trade_plans": plans[:limit]}
 
 
-@app.get("/trade-plans/{plan_id}")
+@app.get("/trade-plans/{plan_id}", dependencies=[Depends(require_auth)])
 def get_trade_plan(
     plan_id: str,
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
@@ -899,7 +973,7 @@ def get_trade_plan(
     return raw
 
 
-@app.post("/trade-plans/{plan_id}/status")
+@app.post("/trade-plans/{plan_id}/status", dependencies=[Depends(require_auth)])
 def update_trade_plan_status(
     plan_id: str,
     req: TradePlanStatusUpdate,
@@ -952,7 +1026,7 @@ def update_trade_plan_status(
     }
 
 
-@app.delete("/trade-plans/{plan_id}", status_code=204)
+@app.delete("/trade-plans/{plan_id}", status_code=204, dependencies=[Depends(require_auth)])
 def delete_trade_plan(
     plan_id: str,
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
@@ -1109,7 +1183,7 @@ def _sync_trade_plan_with_session(
         trade_plan_store.update(updated.model_dump(mode="json"))
 
 
-@app.post("/monitoring/sessions", status_code=201)
+@app.post("/monitoring/sessions", status_code=201, dependencies=[Depends(require_auth)])
 def create_monitoring_session(
     req: MonitoringSessionCreate,
     store: StrategyStore = Depends(get_store),
@@ -1184,7 +1258,7 @@ def create_monitoring_session(
     return {"created": True, "session": session.model_dump(mode="json")}
 
 
-@app.get("/monitoring/sessions")
+@app.get("/monitoring/sessions", dependencies=[Depends(require_auth)])
 def list_monitoring_sessions(
     limit: int = Query(default=20, ge=1, le=100),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
@@ -1193,7 +1267,7 @@ def list_monitoring_sessions(
     return {"sessions": monitoring_store.list(limit=limit)}
 
 
-@app.get("/monitoring/sessions/{session_id}")
+@app.get("/monitoring/sessions/{session_id}", dependencies=[Depends(require_auth)])
 def get_monitoring_session(
     session_id: str,
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
@@ -1202,7 +1276,7 @@ def get_monitoring_session(
     return _load_session(session_id, monitoring_store).model_dump(mode="json")
 
 
-@app.post("/monitoring/sessions/{session_id}/tick")
+@app.post("/monitoring/sessions/{session_id}/tick", dependencies=[Depends(require_auth)])
 def monitoring_tick(
     session_id: str,
     req: MonitoringTickRequest,
@@ -1429,7 +1503,7 @@ def monitoring_tick(
     return updated.model_dump(mode="json")
 
 
-@app.post("/monitoring/sessions/{session_id}/confirm-entry")
+@app.post("/monitoring/sessions/{session_id}/confirm-entry", dependencies=[Depends(require_auth)])
 def confirm_monitoring_entry(
     session_id: str,
     place_order: bool = Query(
@@ -1524,7 +1598,7 @@ def confirm_monitoring_entry(
     return body
 
 
-@app.post("/monitoring/sessions/{session_id}/decline")
+@app.post("/monitoring/sessions/{session_id}/decline", dependencies=[Depends(require_auth)])
 def decline_monitoring_entry(
     session_id: str,
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
@@ -1541,7 +1615,7 @@ def decline_monitoring_entry(
     return updated.model_dump(mode="json")
 
 
-@app.post("/monitoring/sessions/{session_id}/stop")
+@app.post("/monitoring/sessions/{session_id}/stop", dependencies=[Depends(require_auth)])
 def stop_monitoring_session(
     session_id: str,
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
@@ -1557,7 +1631,7 @@ def stop_monitoring_session(
     return updated.model_dump(mode="json")
 
 
-@app.post("/monitoring/sessions/{session_id}/reset")
+@app.post("/monitoring/sessions/{session_id}/reset", dependencies=[Depends(require_auth)])
 def reset_monitoring_session(
     session_id: str,
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
@@ -1840,7 +1914,7 @@ async def _process_voice_turn(
     }
 
 
-@app.post("/voice/sessions", status_code=201)
+@app.post("/voice/sessions", status_code=201, dependencies=[Depends(require_auth)])
 def create_voice_session(
     req: VoiceSessionCreate,
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
@@ -1868,7 +1942,7 @@ def create_voice_session(
     return {"created": True, "session": session.model_dump(mode="json")}
 
 
-@app.get("/voice/sessions")
+@app.get("/voice/sessions", dependencies=[Depends(require_auth)])
 def list_voice_sessions(
     limit: int = Query(default=20, ge=1, le=100),
     voice_store: VoiceSessionStore = Depends(get_voice_store),
@@ -1877,7 +1951,7 @@ def list_voice_sessions(
     return {"sessions": voice_store.list(limit=limit)}
 
 
-@app.get("/voice/sessions/{session_id}")
+@app.get("/voice/sessions/{session_id}", dependencies=[Depends(require_auth)])
 def get_voice_session(
     session_id: str,
     voice_store: VoiceSessionStore = Depends(get_voice_store),
@@ -1886,7 +1960,7 @@ def get_voice_session(
     return _load_voice_session(session_id, voice_store).model_dump(mode="json")
 
 
-@app.post("/voice/sessions/{session_id}/turns")
+@app.post("/voice/sessions/{session_id}/turns", dependencies=[Depends(require_auth)])
 async def voice_turn(
     session_id: str,
     file: UploadFile = File(...),
@@ -1959,7 +2033,7 @@ async def voice_turn(
     )
 
 
-@app.post("/voice/sessions/{session_id}/commands")
+@app.post("/voice/sessions/{session_id}/commands", dependencies=[Depends(require_auth)])
 async def voice_text_command(
     session_id: str,
     req: VoiceCommandRequest,
@@ -1995,7 +2069,7 @@ async def voice_text_command(
     )
 
 
-@app.post("/voice/sessions/{session_id}/end")
+@app.post("/voice/sessions/{session_id}/end", dependencies=[Depends(require_auth)])
 def end_voice_session(
     session_id: str,
     voice_store: VoiceSessionStore = Depends(get_voice_store),
@@ -2013,7 +2087,7 @@ def end_voice_session(
     return session.model_dump(mode="json")
 
 
-@app.delete("/voice/sessions/{session_id}", status_code=204)
+@app.delete("/voice/sessions/{session_id}", status_code=204, dependencies=[Depends(require_auth)])
 def delete_voice_session(
     session_id: str,
     voice_store: VoiceSessionStore = Depends(get_voice_store),
@@ -2028,7 +2102,7 @@ def delete_voice_session(
     journal_store.clear_voice_link(session_id)
 
 
-@app.post("/voice/speak")
+@app.post("/voice/speak", dependencies=[Depends(require_auth)])
 async def speak_instruction(
     req: SpeakRequest,
     provider: VoiceProvider | None = Depends(get_voice_provider_dep),
@@ -2064,7 +2138,7 @@ async def speak_instruction(
 # notification.
 
 
-@app.get("/notifications")
+@app.get("/notifications", dependencies=[Depends(require_auth)])
 def list_notifications(
     unread_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=100),
@@ -2078,7 +2152,7 @@ def list_notifications(
     }
 
 
-@app.post("/notifications/{notification_id}/read")
+@app.post("/notifications/{notification_id}/read", dependencies=[Depends(require_auth)])
 def mark_notification_read(
     notification_id: str,
     notification_store: NotificationStore = Depends(get_notification_store),
@@ -2090,7 +2164,7 @@ def mark_notification_read(
     return raw
 
 
-@app.post("/notifications/read-all")
+@app.post("/notifications/read-all", dependencies=[Depends(require_auth)])
 def mark_all_notifications_read(
     notification_store: NotificationStore = Depends(get_notification_store),
 ) -> dict:
@@ -2106,7 +2180,7 @@ def mark_all_notifications_read(
 # trades. Backtest trades are never stored here.
 
 
-@app.get("/journal")
+@app.get("/journal", dependencies=[Depends(require_auth)])
 def list_journal(
     strategy: str | None = Query(default=None),
     instrument: str | None = Query(default=None),
@@ -2125,7 +2199,7 @@ def list_journal(
     }
 
 
-@app.get("/journal/{entry_id}")
+@app.get("/journal/{entry_id}", dependencies=[Depends(require_auth)])
 def get_journal_entry(
     entry_id: str,
     journal_store: JournalStore = Depends(get_journal_store),
@@ -2137,7 +2211,7 @@ def get_journal_entry(
     return entry
 
 
-@app.delete("/journal/{entry_id}", status_code=204)
+@app.delete("/journal/{entry_id}", status_code=204, dependencies=[Depends(require_auth)])
 def delete_journal_entry(
     entry_id: str,
     journal_store: JournalStore = Depends(get_journal_store),
@@ -2155,7 +2229,7 @@ def delete_journal_entry(
 # promise.
 
 
-@app.get("/performance")
+@app.get("/performance", dependencies=[Depends(require_auth)])
 def get_performance(
     journal_store: JournalStore = Depends(get_journal_store),
 ) -> dict:
@@ -2177,7 +2251,7 @@ def get_performance(
 # separately from the journal, never counted in live performance.
 
 
-@app.post("/backtests", status_code=201)
+@app.post("/backtests", status_code=201, dependencies=[Depends(require_auth)])
 def run_backtest_endpoint(
     req: BacktestCreateRequest,
     store: StrategyStore = Depends(get_store),
@@ -2242,7 +2316,7 @@ def run_backtest_endpoint(
     return stored
 
 
-@app.get("/backtests")
+@app.get("/backtests", dependencies=[Depends(require_auth)])
 def list_backtests(
     limit: int = Query(default=20, ge=1, le=100),
     backtest_store: BacktestStore = Depends(get_backtest_store),
@@ -2251,7 +2325,7 @@ def list_backtests(
     return {"backtests": backtest_store.list(limit=limit)}
 
 
-@app.get("/backtests/{run_id}")
+@app.get("/backtests/{run_id}", dependencies=[Depends(require_auth)])
 def get_backtest(
     run_id: str,
     backtest_store: BacktestStore = Depends(get_backtest_store),
@@ -2329,7 +2403,7 @@ def _close_plan_with_outcome(
     return updated.model_dump(mode="json")
 
 
-@app.get("/broker/status")
+@app.get("/broker/status", dependencies=[Depends(require_auth)])
 def broker_status() -> dict:
     """Broker status: paper always available; live only when
     credentials are configured, and live trading only when
@@ -2356,7 +2430,7 @@ def broker_status() -> dict:
     }
 
 
-@app.get("/broker/account")
+@app.get("/broker/account", dependencies=[Depends(require_auth)])
 def broker_account(
     broker: str = Query(default="paper", pattern="^(paper|live)$"),
     broker_store: BrokerStore = Depends(get_broker_store),
@@ -2377,7 +2451,7 @@ def broker_account(
     return PaperBroker(broker_store).get_account()
 
 
-@app.post("/broker/orders", status_code=201)
+@app.post("/broker/orders", status_code=201, dependencies=[Depends(require_auth)])
 def place_broker_order(
     req: BrokerOrderCreate,
     response: Response,
@@ -2498,7 +2572,7 @@ def place_broker_order(
     }
 
 
-@app.get("/broker/orders")
+@app.get("/broker/orders", dependencies=[Depends(require_auth)])
 def list_broker_orders(
     broker: str = Query(default="paper", pattern="^(paper|live)$"),
     limit: int = Query(default=50, ge=1, le=100),
@@ -2519,7 +2593,7 @@ def list_broker_orders(
     return {"orders": PaperBroker(broker_store).list_orders(limit=limit)}
 
 
-@app.get("/broker/orders/{order_id}")
+@app.get("/broker/orders/{order_id}", dependencies=[Depends(require_auth)])
 def get_broker_order(
     order_id: str,
     broker: str = Query(default="paper", pattern="^(paper|live)$"),
@@ -2545,7 +2619,7 @@ def get_broker_order(
     return order
 
 
-@app.post("/broker/orders/{order_id}/cancel")
+@app.post("/broker/orders/{order_id}/cancel", dependencies=[Depends(require_auth)])
 def cancel_broker_order(
     order_id: str,
     broker: str = Query(default="paper", pattern="^(paper|live)$"),
@@ -2573,7 +2647,7 @@ def cancel_broker_order(
     return order
 
 
-@app.get("/broker/positions")
+@app.get("/broker/positions", dependencies=[Depends(require_auth)])
 def list_broker_positions(
     broker: str = Query(default="paper", pattern="^(paper|live)$"),
     open_only: bool = Query(default=False),
@@ -2599,7 +2673,7 @@ def list_broker_positions(
     }
 
 
-@app.post("/broker/positions/{position_id}/close")
+@app.post("/broker/positions/{position_id}/close", dependencies=[Depends(require_auth)])
 def close_broker_position(
     position_id: str,
     req: BrokerPositionCloseRequest,
@@ -2697,7 +2771,7 @@ def close_broker_position(
     return position
 
 
-@app.post("/broker/tick")
+@app.post("/broker/tick", dependencies=[Depends(require_auth)])
 def broker_tick(
     req: BrokerTickRequest,
     broker_store: BrokerStore = Depends(get_broker_store),
