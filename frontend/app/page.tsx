@@ -144,6 +144,7 @@ function renderTab(tab: Tab, focusPlanId: string | null, onPlanCreated: (id: str
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<Tab>("Analyse");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [focusPlanId, setFocusPlanId] = useState<string | null>(null);
   const page = PAGE_META[activeTab];
   const tabNumber = String(TABS.indexOf(activeTab) + 1).padStart(2, "0");
@@ -159,7 +160,8 @@ export default function Home() {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className={"sidebar" + (mobileMenuOpen ? " mobile-menu-open" : "")}>
+        <div className="sidebar-mobile-header">
         <a className="brand-lockup" href="/" aria-label="Trading AI home">
           <span className="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 40 40" width="29" height="29" fill="none">
@@ -172,6 +174,21 @@ export default function Home() {
             <small>TRADING INTELLIGENCE</small>
           </span>
         </a>
+        <button
+          className="mobile-menu-toggle"
+          type="button"
+          aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="primary-navigation"
+          onClick={() => setMobileMenuOpen((open) => !open)}
+        >
+          {mobileMenuOpen ? (
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          ) : (
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          )}
+        </button>
+        </div>
 
         <div className="workspace-switcher">
           <span className="workspace-avatar">M</span>
@@ -182,7 +199,7 @@ export default function Home() {
           <span className="workspace-chevron" aria-hidden="true">⌄</span>
         </div>
 
-        <nav className="sidebar-nav" aria-label="Main navigation" role="tablist">
+        <nav id="primary-navigation" className="sidebar-nav" aria-label="Main navigation" role="tablist">
           {NAV_GROUPS.map((group) => (
             <div className="nav-group" key={group.label}>
               <div className="nav-group-label">{group.label}</div>
@@ -195,7 +212,10 @@ export default function Home() {
                     role="tab"
                     aria-selected={activeTab === tab}
                     aria-controls="workspace-panel"
-                    onClick={() => setActiveTab(tab)}
+                    onClick={() => {
+                      setActiveTab(tab);
+                      setMobileMenuOpen(false);
+                    }}
                   >
                     <span className="nav-icon"><NavIcon tab={tab} /></span>
                     <span className="nav-label">{tab}</span>
