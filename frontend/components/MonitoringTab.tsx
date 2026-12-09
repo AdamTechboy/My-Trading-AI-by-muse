@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import NotificationsPanel from "./NotificationsPanel";
 import {
+  analyseScreenshot,
   confirmMonitoringEntry,
   createMonitoringSession,
   declineMonitoringEntry,
@@ -20,6 +21,13 @@ import {
   type TradePlan,
   type TradingPlan,
 } from "../lib/api";
+import {
+  canvasToJpegFile,
+  displayStatusForState,
+  drawVideoFrame,
+  hasChanged,
+  ScreenMonitor,
+} from "../lib/screen-monitor";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -95,6 +103,198 @@ export default function MonitoringTab() {
   // and a live order is never placed from a monitoring confirm.
   const [placePaperOrder, setPlacePaperOrder] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<string | null>(null);
+
+  // Live screen monitoring (Feature 1).
+  //
+  // The user shares a chart window with getDisplayMedia. A 1-second
+  // interval samples the video, fingerprints the frame, and asks the
+  // ScreenMonitor (frontend/lib/screen-monitor.ts) whether the AI may
+  // be called. On "call" the frame goes through the EXISTING path:
+  // POST /analysis/screenshot (JPEG, against this session's plan),
+  // then POST /monitoring/sessions/{id}/tick with the analysis id —
+  // the loop advances exactly as if the trader had uploaded the
+  // screenshot by hand. No new backend endpoint exists for this.
+  // A failed AI call never stops the loop; the next eligible frame
+  // retries. Ending the share (button or browser UI) stops the loop
+  // and makes no further API calls; the session itself is left alone.
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const monitorRef = useRef<ScreenMonitor | null>(null);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inFlightRef = useRef(false);
+  const prevFingerprintRef = useRef<number[] | null>(null);
+  const selectedRef = useRef<MonitoringSession | null>(null);
+  const [liveActive, setLiveActive] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveNote, setLiveNote] = useState<string | null>(null);
+  const [liveAiCalls, setLiveAiCalls] = useState(0);
+  const [liveCountdownS, setLiveCountdownS] = useState<number | null>(null);
+  const [liveConfidence, setLiveConfidence] = useState<string | null>(null);
+  const [liveRr, setLiveRr] = useState<number | null>(null);
+
+  // The interval reads the session through a ref so it never works
+  // on a stale closure after the trader picks another session.
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
+
+  const stopLiveShare = useCallback(() => {
+    if (intervalRef.current !== null) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    const stream = streamRef.current;
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) videoRef.current.srcObject = null;
+    monitorRef.current?.stop();
+    prevFingerprintRef.current = null;
+    inFlightRef.current = false;
+    setLiveActive(false);
+    setLiveCountdownS(null);
+  }, []);
+
+  const handleShareEnded = useCallback(() => {
+    monitorRef.current?.handleShareEnded();
+    stopLiveShare();
+    setLiveNote(
+      "Screen share ended — live monitoring stopped cleanly. " +
+        "No further AI calls will be made."
+    );
+  }, [stopLiveShare]);
+
+  // Stop sharing when the component unmounts (tab switch / logout).
+  useEffect(() => {
+    return () => stopLiveShare();
+  }, [stopLiveShare]);
+
+  const liveTick = useCallback(async () => {
+    const session = selectedRef.current;
+    const monitor = monitorRef.current;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!session || !monitor || !monitor.isRunning || !video || !canvas) {
+      return;
+    }
+    const tradeOpen =
+      session.state === "IN_TRADE" || session.state === "MANAGING";
+    const displayStatus = displayStatusForState(session.state);
+    const now = Date.now();
+    if (inFlightRef.current) {
+      // A call is still running: keep the countdown fresh, skip the
+      // frame — the floor in decide() already prevents a second call
+      // from starting while this one is out.
+      return;
+    }
+    const fingerprint = drawVideoFrame(video, canvas);
+    if (!fingerprint) return; // Video has no frame yet.
+    const changed = hasChanged(prevFingerprintRef.current, fingerprint);
+    prevFingerprintRef.current = fingerprint;
+    const dueInMs = monitor.nextDueInMs(now, changed, tradeOpen, displayStatus);
+    setLiveCountdownS(
+      dueInMs === Infinity ? null : Math.ceil(dueInMs / 1000)
+    );
+    if (monitor.decide(now, changed, tradeOpen, displayStatus) !== "call") {
+      return;
+    }
+    inFlightRef.current = true;
+    try {
+      const file = await canvasToJpegFile(canvas);
+      if (!file) {
+        throw new Error("Could not capture a frame from the shared screen.");
+      }
+      // Analyse against THIS session's plan, not whatever plan is
+      // active — the tick below re-validates against the same plan.
+      const result = await analyseScreenshot(file, {
+        strategy_id: session.strategy_id,
+      });
+      const updated = await monitoringTick(session.id, {
+        screenshot_analysis_id: result.id,
+      });
+      setSelected(updated);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === updated.id ? updated : s))
+      );
+      setLiveAiCalls(monitor.aiCalls);
+      setLiveConfidence(result.confidence_note || null);
+      setLiveRr(
+        result.risk
+          ? result.risk.risk_reward_ratio
+          : updated.risk
+            ? updated.risk.risk_reward_ratio
+            : null
+      );
+      // The current analysis response has no nextCheckSeconds
+      // (Feature 3 adds it); until then the throttle uses the
+      // 20s/8s floor only.
+      monitor.noteNextCheck(null);
+      setLiveError(null);
+    } catch (err) {
+      // A failed AI call never stops the loop: the next eligible
+      // frame retries. The error is shown, not swallowed.
+      setLiveError(
+        err instanceof Error ? err.message : "Live AI call failed."
+      );
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, []);
+
+  const startLiveShare = useCallback(async () => {
+    const session = selectedRef.current;
+    if (!session) {
+      setLiveError("Select or start a monitoring session first.");
+      return;
+    }
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getDisplayMedia
+    ) {
+      setLiveError(
+        "Screen sharing is not available in this browser. Use Chrome or Edge."
+      );
+      return;
+    }
+    setLiveError(null);
+    setLiveNote(null);
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      streamRef.current = stream;
+      const video = videoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        await video.play().catch(() => undefined);
+      }
+      // The browser's own "Stop sharing" button ends the tracks:
+      // treat that exactly like our Stop button.
+      stream.getTracks().forEach((track) => {
+        track.addEventListener("ended", handleShareEnded);
+      });
+      const monitor = new ScreenMonitor();
+      monitor.start();
+      monitorRef.current = monitor;
+      prevFingerprintRef.current = null;
+      setLiveAiCalls(0);
+      setLiveConfidence(null);
+      setLiveRr(null);
+      setLiveActive(true);
+      intervalRef.current = setInterval(() => {
+        void liveTick();
+      }, 1000);
+    } catch (err) {
+      setLiveError(
+        err instanceof Error
+          ? `Screen share failed: ${err.message}`
+          : "Screen share failed."
+      );
+    }
+  }, [handleShareEnded, liveTick]);
 
   const loadSessions = useCallback(async () => {
     try {
@@ -383,6 +583,7 @@ export default function MonitoringTab() {
             <button
               key={s.id}
               onClick={() => {
+                if (liveActive && s.id !== selected?.id) stopLiveShare();
                 setSelected(s);
                 setTickConditions({});
                 setActionError(null);
@@ -559,6 +760,78 @@ export default function MonitoringTab() {
             >
               Refresh
             </button>
+          </div>
+
+          <div
+            style={{
+              borderTop: "1px solid #ddd",
+              paddingTop: 12,
+              marginTop: 12,
+            }}
+          >
+            <h4 style={{ marginTop: 0 }}>Live screen monitoring</h4>
+            <p style={{ fontSize: 13, color: "#555" }}>
+              Share your chart window and the AI reads it once a second
+              — but it only calls the AI when the chart changed and at
+              least 20s passed since the last call (8s while a trade is
+              open or the status is GET READY). A failed call never
+              stops the loop. Nothing here ever places a trade.
+            </p>
+            {!liveActive && (
+              <button
+                style={buttonStyle}
+                onClick={() => void startLiveShare()}
+              >
+                Start screen share
+              </button>
+            )}
+            {liveActive && (
+              <button style={buttonStyle} onClick={stopLiveShare}>
+                Stop sharing
+              </button>
+            )}
+            {liveError && (
+              <p style={{ color: "#b3261e" }}>{liveError}</p>
+            )}
+            {liveNote && <p style={{ fontSize: 14 }}>{liveNote}</p>}
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              style={{
+                width: "100%",
+                maxHeight: 420,
+                background: "#000",
+                borderRadius: 6,
+                marginTop: 12,
+                display: liveActive ? "block" : "none",
+              }}
+            />
+            <canvas ref={canvasRef} style={{ display: "none" }} />
+            {liveActive && (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ fontSize: 28, fontWeight: 700 }}>
+                  {displayStatusForState(selected.state)}
+                </div>
+                <p style={{ fontSize: 14, margin: "6px 0" }}>
+                  {latest
+                    ? latest.instruction
+                    : "Watching your shared chart…"}
+                </p>
+                <p style={{ fontSize: 13, color: "#555", margin: "4px 0" }}>
+                  Confidence: {liveConfidence ?? "—"}
+                  {" · "}R:R 1:{liveRr ?? "—"}
+                  {" · "}AI calls: {liveAiCalls}
+                  {" · "}Next check:{" "}
+                  {liveCountdownS === null
+                    ? "— (waiting for a chart change)"
+                    : liveCountdownS <= 0
+                      ? "due now"
+                      : `in ${liveCountdownS}s`}
+                </p>
+              </div>
+            )}
           </div>
 
           {actionError && <p style={{ color: "#b3261e" }}>{actionError}</p>}
