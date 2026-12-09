@@ -7,6 +7,7 @@
         "liquidity_sweep",
         "market_structure_shift"
       ],
+      "entry_rules": "",
       "market": "Forex",
       "max_account_risk_percent": 1.0,
       "max_daily_loss_r": 2.0,
@@ -14,6 +15,10 @@
       "minimum_rr": 2.0,
       "name": "Default plan",
       "stop_loss_rule": "beyond_invalidation_point",
+      "strategies": [
+        "ict",
+        "smc"
+      ],
       "strategy": "Market structure + liquidity + order blocks",
       "timeframes": [
         "15M",
@@ -30,6 +35,11 @@
       },
       "minItems": 1,
       "type": "array"
+    },
+    "entry_rules": {
+      "default": "",
+      "description": "The trader's own entry rules, in their own words. Injected into the analysis prompt after the generic rulebook rules, under an explicit override marker: where they disagree with a generic rule, the trader's rules win.",
+      "type": "string"
     },
     "excluded_conditions": {
       "description": "Optional. Conditions that veto a setup, e.g. high-impact news windows.",
@@ -85,6 +95,22 @@
         "atr_multiple"
       ],
       "type": "string"
+    },
+    "strategies": {
+      "description": "Rulebook strategies the plan selects (Feature 4). Only these are injected into the analysis prompt. Empty means derive from the legacy `strategy` text. Keys: ict, smc, price_action, supply_demand, fibonacci, wyckoff, trend_following.",
+      "items": {
+        "enum": [
+          "ict",
+          "smc",
+          "price_action",
+          "supply_demand",
+          "fibonacci",
+          "wyckoff",
+          "trend_following"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     },
     "strategy": {
       "description": "Strategy from the registry (ICT, SMC, or a custom registry entry).",

@@ -113,10 +113,13 @@ minimum RR below 1.0, risk above 100%, or empty entry conditions.
 2. The backend builds the vision prompt **from the active plan** —
    strategy, entry conditions, stop-loss rule, minimum RR — so the
    model checks the trader's rules, not generic signals. The prompt
-   also carries the ICT/SMC checks from
-   [docs/STRATEGIES.md](docs/STRATEGIES.md): HTF bias, liquidity
-   sweep, market structure shift, displacement, order-block / FVG
-   retest, invalidation, and Fibonacci as confluence only.
+   also carries the strategy rulebook from
+   [backend/rulebook.py](backend/rulebook.py) (see
+   [docs/STRATEGIES.md](docs/STRATEGIES.md)): only the strategies
+   the plan selects are injected, the trader's own entry-rules text
+   overrides the generic rules, and Fibonacci levels are computed
+   by the backend from the swing anchors the model gives — the
+   model never invents a level price.
 3. The vision model returns strict JSON: instrument, timeframe,
    market structure, zones, a per-rule checklist, a direction
    (BUY / SELL / NONE) and proposed levels. Malformed output is a

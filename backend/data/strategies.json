@@ -16,6 +16,8 @@
       "name": "Default plan",
       "stop_loss_rule": "beyond_invalidation_point",
       "strategy": "Market structure + liquidity + order blocks",
+      "strategies": ["ict", "smc"],
+      "entry_rules": "",
       "timeframes": [
         "15M",
         "5M"

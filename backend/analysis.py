@@ -5,11 +5,13 @@ The flow is:
 
 1. The prompt builders turn the trader's **active plan** into a
    prompt, so the model checks the trader's rules — not generic
-   signals — using the ICT/SMC concepts in ``docs/STRATEGIES.md``.
-   The model answers with ONE forced tool call
-   (:data:`STRUCTURED_ANALYSIS_TOOL`): a co-pilot status, per-timeframe
-   bias, checklist, levels, a trade proposal, one spoken instruction,
-   confidence and ``next_check_seconds``.
+   signals — using the strategy rulebook in ``rulebook.py``: only
+   the strategies the plan selects are injected, and the trader's
+   own entry-rules text overrides the generic rules (see
+   ``docs/STRATEGIES.md``). The model answers with ONE forced tool
+   call (:data:`STRUCTURED_ANALYSIS_TOOL`): a co-pilot status,
+   per-timeframe bias, checklist, levels, a trade proposal, one
+   spoken instruction, confidence and ``next_check_seconds``.
 2. The tool-call arguments are parsed strictly by
    :func:`parse_structured_analysis`. Malformed output is a
    :class:`VisionParseError`, never a guessed verdict.
@@ -38,6 +40,7 @@ from vision import VisionParseError
 
 from models import TradingPlan
 from risk_engine import calculate_trade
+from rulebook import build_rulebook_section, fib_levels_for_anchor
 
 
 # ----------------------------------------------------------------------
@@ -519,7 +522,7 @@ _STRUCTURED_RULES = """ANSWER WITH ONE TOOL CALL
 - `timeframe_bias`: one entry per chart shown, in the order given, with a short reason.
 - `checklist`: one item per entry condition, using the condition key exactly as listed above for "rule". Add further checklist items only for the checks above.
 - `levels_to_draw`: every level the trader should draw, each with a label, a price and a kind (support, resistance, order_block, fair_value_gap, demand, supply, entry, stop_loss, take_profit, invalidation). You give prices to draw — you cannot draw on the chart.
-- `fib_anchors`: the swing each Fibonacci retracement is drawn on, as `from` / `to` prices and a note naming the swing. Empty when no fib applies.
+- `fib_anchors`: the swing each Fibonacci retracement is drawn on, as `from` / `to` prices and a note naming the swing. Give the ANCHOR only — the backend computes the retracement and extension levels from it, so never compute or invent level prices yourself. `from` is the swing's start, `to` its end: LOW to HIGH for an uptrend draw, HIGH to LOW for a downtrend draw, anchored to the swing that caused the latest BOS/displacement, using the wick extremes. Empty when no fib applies.
 - `trade`: the proposed trade, or null when no trade is proposed. Give entry, stop_loss and take_profit ONLY when the status is ENTER_BUY or ENTER_SELL (or the updated levels for a management status). Read the prices from the chart axes. If a level cannot be read clearly, the status must be WAIT — never guess a price.
 - `management`: what to do with an open trade, in plain words. Empty when no trade is open.
 - `spoken_instruction`: ONE short sentence the trader hears, e.g. "Wait — the sweep has not happened yet." or "Buy EUR/USD now at 1.08500, stop 1.08300, target 1.08900."
@@ -562,30 +565,18 @@ def _plan_block(plan: TradingPlan) -> str:
 - Maximum daily loss: {plan.max_daily_loss_r}R (net, closed trades)"""
 
 
-def _checks_block() -> str:
-    """The ICT / SMC checks, identical in both prompts."""
-    return """WHAT TO CHECK (ICT / SMC concepts)
-- Higher-timeframe bias: market structure direction, premium vs discount.
-- Liquidity: pools above/below swing highs/lows, equal highs/lows.
-- Liquidity sweep: price took the liquidity, then closed back.
-- Market structure shift (MSS) / change of character (CHoCH): the first break of structure against the prior direction after a sweep.
-- Displacement: a strong impulsive move with large-bodied candles and fair value gaps left behind. Weak overlapping moves are not displacement.
-- Entry zone: retest/tap of the order block or fair value gap created by the displacement. If price never returns, there is no entry — do not chase.
-- Invalidation: the level which, if price closes beyond it, proves the idea wrong. The stop loss goes beyond it.
-- Fibonacci (confluence only): the 0.618-0.65 golden pocket may add confluence with an order block or fair value gap. It never creates a setup by itself and never moves the invalidation point."""
-
-
 def build_vision_prompt(
     plan: TradingPlan, *, history_text: str = ""
 ) -> str:
     """Build the chart-reading prompt from the trader's active plan.
 
     The model is told to check this plan's rules, one by one, using
-    the ICT/SMC concepts from ``docs/STRATEGIES.md`` — and to answer
-    with exactly one ``trading_analysis`` tool call. ``history_text``
-    (from :func:`format_history_context`) carries the previous 5
-    instructions and any open trade, so the model stays consistent
-    instead of flip-flopping; empty when there is no history.
+    the strategy rulebook (``rulebook.py`` — only the strategies the
+    plan selects, plus the trader's own entry rules as an override)
+    — and to answer with exactly one ``trading_analysis`` tool call.
+    ``history_text`` (from :func:`format_history_context`) carries the
+    previous 5 instructions and any open trade, so the model stays
+    consistent instead of flip-flopping; empty when there is no history.
     """
     history = f"\n\n{history_text}" if history_text else ""
     return f"""You are an expert chart reader for a personal trading assistant. You read ONE trading chart screenshot and check it against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
@@ -593,7 +584,7 @@ def build_vision_prompt(
 {_plan_block(plan)}
 {history}
 
-{_checks_block()}
+{build_rulebook_section(plan)}
 
 {_STRUCTURED_RULES}"""
 
@@ -671,7 +662,7 @@ TOP-DOWN RULES
 - Each snapshot's age is stated in its label. A snapshot is a picture of the past: if it is old enough that the structure may have changed, say so in "warnings" and do not treat it as current. When in doubt because a timeframe is stale, the status is WAIT.
 - The entry, stop loss and take profit are read from the LIVE frame (the entry timeframe). The higher timeframes give bias and invalidation context only — never read entry levels off a higher timeframe.
 
-{_checks_block()}
+{build_rulebook_section(plan)}
 
 {_STRUCTURED_RULES}"""
 
@@ -885,6 +876,31 @@ def apply_hard_guards(
     return final, reasons
 
 
+def compute_fib_levels(
+    anchors: list[FibAnchor],
+) -> list[dict]:
+    """Compute Fibonacci levels from the model's anchors — backend-side.
+
+    The model gives only the anchor swing (``from`` / ``to``); the
+    levels are computed here with the rulebook formulas, never
+    invented by the model. An anchor with a missing end is skipped
+    (the model could only read one end — not enough to draw on); a
+    zero-length anchor is skipped too. Each computed entry carries
+    the anchor's note so the trader can see which swing it is.
+    """
+    computed: list[dict] = []
+    for anchor in anchors:
+        if anchor.from_ is None or anchor.to_ is None:
+            continue
+        try:
+            levels = fib_levels_for_anchor(anchor.from_, anchor.to_)
+        except ValueError:
+            continue
+        levels["note"] = anchor.note
+        computed.append(levels)
+    return computed
+
+
 def finalise_structured(
     structured: StructuredAnalysis,
     plan: TradingPlan,
@@ -907,13 +923,16 @@ def finalise_structured(
     (:func:`finalise_reading`). Then the hard guards override the
     status. The engine's veto always wins: a vetoed setup returns
     ``verdict: "NO TRADE"``, ``levels: None``, ``risk: None`` and
-    is never presented as a valid trade.
+    is never presented as a valid trade. Fibonacci levels are
+    computed from the answer's anchors by :func:`compute_fib_levels`
+    — the model gives the swing, the backend gives the prices.
 
     Returns ``status`` (after guards), ``verdict`` (BUY/SELL only
     for a surviving ENTER call, else NO TRADE), ``reasons``,
     ``levels``, ``risk``, ``vetoes``, ``next_check_seconds``
-    (clamped 5–900) and the converted ``reading`` for the caller
-    to record and respond with.
+    (clamped 5–900), ``fib_levels`` (backend-computed from the
+    anchors) and the converted ``reading`` for the caller to record
+    and respond with.
     """
     direction = {
         "ENTER_BUY": "BUY",
@@ -1001,6 +1020,7 @@ def finalise_structured(
         "next_check_seconds": clamp_next_check_seconds(
             structured.next_check_seconds
         ),
+        "fib_levels": compute_fib_levels(structured.fib_anchors),
         "reading": reading,
     }
 

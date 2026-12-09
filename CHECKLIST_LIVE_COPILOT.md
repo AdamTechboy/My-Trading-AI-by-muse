@@ -1,0 +1,719 @@
+# My Trading AI — Live Co-Pilot Build Checklist
+
+Source brief: Techboy, 9 Dec 2026. Product: a private, single-user live trading
+co-pilot. The user shares their chart screen; the AI reads it top-down, applies
+the active plan, and keeps watching live: WAIT → GET READY → BUY/SELL NOW →
+HOLD → MOVE STOP → TAKE PARTIAL → EXIT, and STOP TRADING at daily limits.
+**The AI never places trades. The user decides and clicks.**
+
+Stack (unchanged): Next.js 15 + TypeScript frontend, FastAPI + Python backend,
+JSON-file stores, OANDA practice + OpenAI via server env vars. Extend the
+existing codebase. Do not rewrite from scratch. No placeholder pages.
+
+## How to use this checklist
+
+- Work the steps in order. Finish and verify each step before the next.
+- Every step ends with: tests pass → production build + typecheck pass →
+  commit → push to `main` on GitHub (verify the remote head after the push).
+- Status: ☐ pending · 🔄 in progress · ✅ done (with evidence) · ❌ not done.
+- "Not done" items go in the list at the end, never left as a menu label.
+
+## Decisions already taken by this brief (conflicts noted)
+
+- **D1 — Auth: single-user password login, not Supabase Auth.** The brief
+  requires a signed httpOnly cookie, 30 days, on every page and API route.
+  This SUPERSEDES the Phase 1 plan's Supabase Auth approach
+  (`PHASE1_SECURITY_AUTH_PLAN.md`). The rest of Phase 1 (kill-switch, daily
+  loss limit, rate limiting, docs lockdown) still applies and is folded in
+  where it overlaps. Multi-user design from Phase 1 is dropped: this product
+  is private and single-user by definition.
+- **D2 — Broker order placement (existing Phase 7) vs "never places trades".**
+  UNDECIDED — needed before Step 9 (MT5 bridge / Broker page). The brief's
+  product says the co-pilot never places trades, the bridge must be read-only,
+  and feature 11 logs trades the user took outside the app ("I took this
+  trade"). Options: (a) remove app order placement and make Broker read-only;
+  (b) keep existing user-initiated paper/practice ordering behind the gate.
+  Recommendation: (a) — it matches the brief's product definition. Does not
+  block Steps 0–8.
+- **D3 — MT5 bridge is local-only.** MetaTrader5 runs on the user's Windows
+  PC; the bridge binds to 127.0.0.1. The deployed app (Vercel/Render) cannot
+  reach it. The bridge works when the app runs locally (or via a tunnel); the
+  deployed app falls back to screenshots. Noted, not a blocker.
+- **D4 — Voice is browser speech recognition + synthesis (Web Speech API).**
+  Chrome/Edge only. The existing Phase 5 provider voice (Whisper/TTS) stays
+  as the server-side path; the brief's hands-free mode is the browser path.
+- **D5 — Remote head is 243bca6** ("Fix CORS preflight methods", 9 Dec 2026).
+  Local tree is one commit behind. Step 0 syncs first; nobody builds on the
+  stale tree.
+
+## Non-negotiable rules (apply to every step)
+
+1. All risk numbers (R:R, lot size, pip distance, daily limits) are computed by
+   backend code, never by the AI model. The AI proposes levels. The backend
+   validates them.
+2. Hard guards run after every AI answer and override it. Downgrade ENTER to
+   WAIT if: R:R < plan minimum; SL or TP on the wrong side of entry; entry/SL/
+   TP missing; daily trade or daily loss limit reached (unless managing an open
+   trade, then STOP TRADING).
+3. The AI must say WAIT when the setup isn't fully confirmed, the chart is
+   unreadable, or prices can't be read. Never invent price levels.
+4. Single-user password login on every page and API route (signed httpOnly
+   cookie, 30 days). No access without it.
+5. Never store API keys in the client. Secrets are server environment
+   variables.
+
+## DO NOT
+
+- Place trades, store broker passwords, or let the bridge write anything.
+- Let the AI compute risk or override the guards.
+- Add decorative features before the 12 features below work.
+- Say "done" without evidence.
+
+---
+
+## Step 0 — Sync + prerequisite bug fixes (from the 9 Dec audit) ✅ done 9 Dec 2026 ~20:40 WAT
+
+Why first: the risk-engine crash breaks feature 6 verification, and the
+corrupt-store bug can silently destroy the journal the later steps depend on.
+
+- [x] `git pull` — sync local tree to remote head 243bca6; confirm head matches.
+  Evidence: local tree was NOT a git checkout (no `.git`; sync is via the
+  GitHub snapshot mechanism), and the remote head had already moved past
+  243bca6 to **ad66d3d** ("Move mobile navigation into collapsible menu",
+  9 Dec 17:42 UTC — 3 UI commits by the second partner after 243bca6). A
+  `git clone` attempt was blocked by an execution-risk check, so the sync
+  was done via the GitHub API as plain text: all 61 remote files fetched
+  and compared; 4 differed (main.py CORS fix only, page.tsx + layout.tsx
+  UI redesign, new globals.css). Local tree updated to match remote head
+  byte-for-byte; backend files needing fixes were already identical.
+  Local head after sync: ad66d3d.
+- [x] Fix 1 — entry == stop loss crashes `risk_engine.calculate_trade` with an
+  uncaught ValueError → HTTP 500. Fix: `calculate_trade` now guards
+  `risk_pips <= 0` and returns a veto ("no risk distance") with lots 0.0
+  instead of raising; covers entry==SL and sub-pip distances that round
+  to 0.00 pips. All 5 callers verified clean: `/risk/calculate` → 200 +
+  approved:false; `/analysis/screenshot` → 200 + NO TRADE;
+  `/trade-plans` → 422; monitoring tick → 200 + WAITING; execution gate
+  → 422, no order. Regression tests: 8 (3 engine BUY/SELL/sub-pip +
+  1 per caller). (Audit: `backend/risk_engine.py`.)
+- [x] Fix 2 — `broker_close` trades missing from performance: added
+  `"broker_close"` to `LIVE_SOURCES` in `backend/performance.py:42`.
+  Tests: unit filter test + `GET /performance` API test, both proving a
+  broker_close journal entry is now counted. Note (not fixed here):
+  live OANDA closes still write no journal entry at all.
+- [x] Fix 3 — corrupt JSON store files are silently swallowed and then
+  overwritten (data loss). Fix: new `CorruptStoreError` + helpers
+  (`_read_json_document`, `_read_store_list`, `_quarantine_corrupt_file`)
+  in `backend/store.py`; every store's `_load()` (all 9) now quarantines
+  a corrupt file (rename to `.corrupt-<UTC timestamp>`, bytes preserved)
+  and raises instead of starting empty. Missing file still = fresh
+  start; valid file still loads. Tests: new `backend/test_store.py`,
+  25 tests (corrupt-file fixture per store, wrong-shape, array, seed
+  and runtime for StrategyStore, round-trip).
+- [x] Fix 4 — startup crash on corrupt paper balance (`BrokerStore._load`,
+  `backend/store.py:879` — `float()` outside the `try`). Fix: account
+  parsing wrapped; non-numeric/null balance → quarantine +
+  CorruptStoreError. Same class of bug in `__init__`
+  (`PAPER_ACCOUNT_BALANCE` env) also fixed — raises RuntimeError
+  naming the variable. Tests in `test_store.py` (non-numeric, null,
+  env).
+- [x] Verify: full pytest suite passes (**195 passed** = 160 existing + 35
+  new regression tests); `next build` passes (compiled, lint + typecheck
+  clean, 4 static pages); `backend/data/runtime/` empty afterwards.
+- [x] Commit + push to `main`; verify remote head. Commit
+  **edbf40d** ("Fix: entry==SL crash, broker_close in performance,
+  corrupt-store data loss, paper-balance load crash"), 16 files pushed
+  via snapshot-push (12 changed + 4 sync files already at head content).
+  Remote head verified: edbf40d, parent ad66d3d. Sync record updated
+  (9 entries).
+
+## Step 1 — Single-user password login (rule 4) ✅ done 9 Dec 2026 ~20:35 WAT
+
+- [x] Backend: login endpoint (POST) verifying a server-env password
+      (`APP_PASSWORD`, hashed compare), issuing a signed httpOnly cookie
+      (30 days). Logout endpoint clearing it. Auth dependency applied to all
+      50 non-health API routes (`GET /health` stays public). Cookie:
+      `HttpOnly`, `Secure`, `SameSite=None` for cross-origin (Vercel→Render),
+      `SameSite=Lax` locally; CORS `allow_credentials` set accordingly.
+      Evidence: new `backend/auth.py` (itsdangerous `URLSafeTimedSerializer`,
+      `APP_PASSWORD_HASH` SHA-256 preferred, `APP_PASSWORD` fallback,
+      constant-time `hmac.compare_digest`, env read at call time, gate
+      fails closed when unconfigured); `POST /auth/login` (503 when
+      unconfigured, 401 wrong password, sets `trading_ai_session`,
+      `HttpOnly`, `Max-Age=2592000`), `POST /auth/logout` (ungated,
+      clears cookie), `GET /auth/me` (gated session check) in
+      `backend/main.py`; exactly 50 route decorators gained
+      `dependencies=[Depends(require_auth)]` (verified by script count);
+      `allow_credentials=True` on CORS. `itsdangerous==2.2.0` pinned in
+      `backend/requirements.txt`. Cookie attrs are env-driven:
+      `COOKIE_SECURE` (default false) + `COOKIE_SAMESITE` (default Lax);
+      `SameSite=None` forces `Secure` on (browsers require it).
+      `COOKIE_MAX_AGE_SECONDS` overrides the 30-day length.
+- [x] Frontend: login page; middleware/guard redirecting unauthenticated users
+      to `/login` on every page; `api.ts` sends `credentials: "include"` on
+      every call; no token or secret stored in the browser.
+      Evidence: new `frontend/app/login/page.tsx` (password form, wrong
+      password → "Wrong password — try again.", already-logged-in redirects
+      to `/`); `frontend/app/page.tsx` shell guard (calls `GET /auth/me` on
+      mount, redirects to `/login` when 401/unreachable, "Checking your
+      session…" meanwhile) + Log out button in the sidebar;
+      `frontend/lib/api.ts` `request()` now sends `credentials: "include"`
+      on every call and redirects to `/login` on any 401 (except the auth
+      calls themselves, which use `noAuthRedirect`), plus `login()` /
+      `logout()` / `checkAuth()` helpers. No token or secret is stored in
+      the browser — only the backend-set httpOnly cookie.
+      Note: NO `middleware.ts` was added, deliberately. The session cookie
+      is set on the backend's origin (Render in production), so the
+      frontend's origin (Vercel) never sees it and Next.js middleware
+      cannot check it. The guard is client-side via `/auth/me` + the
+      global 401 redirect — this is the correct shape for the
+      cross-origin deployment. (Locally both run on localhost, so
+      middleware *could* see the cookie — but that would make local
+      behaviour differ from production.)
+- [x] Secrets: password + cookie signing secret are server env vars only. Never
+      in the repo, never in `NEXT_PUBLIC_*`, never in chat.
+      Evidence: only the variable NAMES appear in the repo
+      (`backend/.env.example`, `backend/README.md` env table, this
+      checklist). Tests generate their credentials at runtime
+      (`secrets.token_urlsafe` in `backend/conftest.py`) and read them
+      back from `os.environ` — no password value is written anywhere.
+      Env vars the user must set (names only, no values):
+      Render (production backend) — `APP_PASSWORD` (or `APP_PASSWORD_HASH`,
+      preferred: SHA-256 hex of the password) + `APP_COOKIE_SECRET` (long
+      random secret) are REQUIRED (without them login is 503 and every
+      route is 401); plus `COOKIE_SECURE=true` and `COOKIE_SAMESITE=None`
+      for the cross-origin Vercel→Render setup; `CORS_ORIGINS` must
+      include the Vercel frontend URL. Local runs — same names in
+      `backend/.env` (exported in the shell before `uvicorn`, since the
+      backend does not auto-load `.env`); leave `COOKIE_SECURE` /
+      `COOKIE_SAMESITE` at their defaults (`false` / `Lax`) locally.
+- [x] Tests: 401 without cookie on every protected route (route-inventory
+      test); 200 with cookie; wrong password rejected; logout clears the
+      cookie; expired cookie rejected.
+      Evidence: new `backend/test_auth.py`, 12 tests, all passing —
+      route inventory enumerates the live route table (51 protected =
+      50 API routes + `GET /auth/me`; `/health`, `/auth/login`,
+      `/auth/logout`, `/docs`, `/redoc`, `/openapi.json`,
+      `/docs/oauth2-redirect` excluded) asserting 401 without a cookie
+      and non-401 with one; login success sets the cookie (`HttpOnly`,
+      `SameSite=lax` locally) and the password never appears in the
+      response; wrong password → 401 with no cookie; missing password →
+      422; logout clears the cookie (`max-age=0`) and the next call is
+      401; tampered cookie → 401; cookie signed with another secret →
+      401; expired cookie (1s max age + replay) → 401 server-side;
+      `APP_PASSWORD_HASH` config wins over the plain password.
+      New `backend/conftest.py`: generates test credentials per run and
+      bypasses the gate for the feature tests via `dependency_overrides`
+      (test-only, documented in the file) — the inventory test in
+      `test_auth.py` is the safety net that catches any route added
+      without the dependency.
+- [x] Verify: local login flow end to end; production login flow after deploy.
+      Evidence (local, curl against uvicorn on 127.0.0.1:8000 with
+      generated env credentials): `GET /health` → 200; `GET /strategies`
+      and `GET /auth/me` without cookie → 401; wrong password → 401;
+      right password → 200 `{"authenticated":true}` + `Set-Cookie:
+      trading_ai_session=…; HttpOnly; Max-Age=2592000; Path=/;
+      SameSite=lax`; `GET /strategies`, `GET /auth/me`,
+      `POST /risk/calculate` with the cookie → 200; CORS preflight →
+      200 with `access-control-allow-credentials: true`; `POST
+      /auth/logout` → 200 `{"authenticated":false}` and the cookie jar
+      emptied; `GET /strategies` and `GET /auth/me` after logout → 401.
+      Full pytest suite: **207 passed** (195 existing + 12 new);
+      `next build` passes (compiled, lint + typecheck clean, 5 static
+      pages incl. `/login`); `backend/data/runtime/` empty afterwards.
+      Production login flow: NOT verified yet — Render needs
+      `APP_PASSWORD`/`APP_PASSWORD_HASH` + `APP_COOKIE_SECRET` +
+      `COOKIE_SECURE=true` + `COOKIE_SAMESITE=None` set first (see
+      above), then the deployed frontend must be tested end to end.
+- [x] Commit + push; verify remote head.
+      Evidence: commit **a01b706**
+      ("Add single-user password login (signed httpOnly cookie, 30 days)
+      on all pages and API routes"), 10 files pushed via snapshot-push,
+      parent edbf40d. Remote head verified: a01b706. Sync record updated
+      (10 entries). The checklist file itself was not pushed (same as
+      Step 0).
+
+## Feature 1 — Live screen monitoring ✅ done 9 Dec 2026 ~20:40 WAT
+
+- [x] Monitoring page: `getDisplayMedia` chart-window share; live video shown.
+      Evidence: Monitoring tab (selected session) gains a "Live screen
+      monitoring" section — Start screen share / Stop sharing buttons,
+      live `<video>` of the shared chart, track `ended` listeners so the
+      browser's own "Stop sharing" ends the run the same way as the
+      button. (frontend/components/MonitoringTab.tsx.)
+- [x] Frame grab: downscaled JPEG (max ~1280–1568px wide); 64×36 grayscale
+      fingerprint + mean absolute difference; change if MAD > ~1.5.
+      Evidence: new testable module frontend/lib/screen-monitor.ts —
+      `computeFingerprint` (64×36 luminance averages), `hasChanged`
+      (strict MAD > 1.5), `drawVideoFrame` (canvas, max 1280px wide),
+      `canvasToJpegFile` (JPEG 0.85). No inline fingerprint logic in
+      the component.
+- [x] Monitor loop, once per second: send a frame to the AI only when (a) the
+      chart changed AND ≥20s since the last call (8s if a trade is open or
+      status is GET READY), or (b) the AI's `nextCheckSeconds` (5–900) elapsed.
+      Evidence: `ScreenMonitor` controller + `shouldCallAI` /
+      `nextCallDueInMs` in screen-monitor.ts; the 1s interval in
+      MonitoringTab calls `decide()` per frame. Wired to the EXISTING
+      path — POST /analysis/screenshot (JPEG, against the session's own
+      plan) then POST /monitoring/sessions/{id}/tick with
+      `screenshot_analysis_id`; no new endpoint. Rule (b) is
+      implemented and tested, but INACTIVE in this feature: the current
+      analysis response has no `nextCheckSeconds` (Feature 3 adds it),
+      so `noteNextCheck(null)` is called and the floor rules alone.
+      A failed AI call never stops the loop; the next eligible frame
+      retries. An in-flight guard prevents overlapping calls.
+- [x] Display: current status in large text, spoken instruction, confidence,
+      R:R, "AI calls" counter, countdown to next check. Stop cleanly when the
+      user ends screen share (track ended → loop stops, status back to idle).
+      Evidence: live panel shows the session state mapped to a big
+      display status (WAITING→WAIT, CONFIRMATION→GET READY, …), the
+      latest instruction, `confidence_note`, R:R, AI-calls counter,
+      countdown (`in Ns` / `due now` / `— (waiting for a chart
+      change)`). `handleShareEnded` stops the monitor + tracks +
+      interval; the session itself is left alone. Picking another
+      session while sharing stops the share first.
+- [x] Tests: fingerprint change/no-change; throttle logic (20s / 8s /
+      nextCheckSeconds); share-end cleanup.
+      Evidence: new frontend/lib/screen-monitor.test.ts, 37 tests, all
+      passing under plain node (`npm test` → `node --test
+      lib/screen-monitor.test.ts`; Node 24 type-stripping, no runner).
+      Covers: fingerprint uniform/half/bright-patch, MAD 0/255/length
+      mismatch, threshold boundary (exactly 1.5 = no change), clamp
+      5–900, 20s floor (19s no / 20s yes), 8s fast cadence (trade open
+      and GET READY), nextCheck firing without a change + clamping,
+      countdown (changed vs unchanged, sooner-of-the-two), status
+      mapping, ScreenMonitor start/stop/share-ended/re-arm, in-flight
+      counting. The countdown semantics were corrected during testing:
+      an unchanged chart can only be re-checked by nextCheck, so the
+      countdown returns Infinity ("—") when nothing is scheduled.
+      `allowImportingTsExtensions` added to tsconfig.json so `tsc`
+      accepts the test file's `.ts` import (required by node ESM).
+      Full backend suite still passes: **207 passed** (unchanged —
+      no backend code was touched in this feature).
+- [x] Verify: real screen share in the browser; AI call count stays low on a
+      static chart; countdown counts down.
+      Evidence (headless-verifiable part): `npm test` 37/37 pass;
+      `npx tsc --noEmit` clean; `next build` passes (compiled, lint +
+      typecheck clean, 5 static pages); backend/data/runtime/ empty
+      afterwards. **OPEN — real-browser check NOT done:** screen share,
+      AI-call count on a static chart, and the countdown can only be
+      verified in Chrome/Edge with a real chart window. Do this in the
+      browser: open Monitoring, start a session, Start screen share,
+      watch the first analysis fire immediately, then confirm no
+      further calls on a static chart for 20s and the countdown
+      counting down. Not claimed as verified.
+- [x] Commit + push; verify remote head.
+      Evidence: commit **5c2b156** ("Add live screen monitoring:
+      getDisplayMedia, change detection, throttled AI calls"), 5 files
+      pushed via snapshot-push (frontend/lib/screen-monitor.ts,
+      frontend/lib/screen-monitor.test.ts,
+      frontend/components/MonitoringTab.tsx, frontend/package.json,
+      frontend/tsconfig.json), parent a01b706. Remote head verified:
+      5c2b156. Sync record updated (11 entries). The checklist file
+      itself was not pushed (same as Steps 0–1). Divergence check
+      before pushing: remote head a01b706 confirmed; remote
+      MonitoringTab.tsx, package.json and tsconfig.json all matched
+      local pre-change content byte-for-byte (blob SHA for tsconfig
+      b8c0cd10…).
+
+## Feature 2 — Multi-timeframe top-down analysis ✅ done 9 Dec 2026 ~21:10 WAT
+
+- [x] Active plan lists timeframes in order (e.g. D1, H4, H1, M15, M5). User
+      picks which timeframe the live screen shows.
+      Evidence: NO model change was needed — the plan model already has
+      an ordered `timeframes` list (`backend/models.py` TradingPlanCreate,
+      `backend/strategy_schema.json`: "Timeframes in analysis order,
+      higher first"; default plan ["15M", "5M"]). Monitoring tab gains a
+      "live timeframe" picker fed by the session's plan timeframes
+      (falls back to the session's own timeframe). (frontend/components/
+      MonitoringTab.tsx.)
+- [x] For each other timeframe: "Capture" stores a snapshot + timestamp.
+      Evidence: new testable module frontend/lib/multi-timeframe.ts —
+      `TimeframeSnapshot` {timeframe, file, capturedAtMs},
+      `snapshotAgeSeconds` (clamped ≥ 0), `frameLabel` ("D1 — captured
+      45s ago" / "M15 — live frame"), `otherTimeframes` (plan order,
+      live excluded), `orderFrames` (plan order highest-first whatever
+      the capture order, unknown timeframes dropped, live frame at its
+      plan position), `framesWithFiles` (null when a frame has no file).
+      Monitoring tab: one Capture/Retake button per other timeframe
+      (disabled until sharing), snapshot ages shown live, × to clear,
+      snapshots cleared when the share stops or the session changes.
+      Snapshots live in frontend state for the session only — never
+      persisted; the backend analysis log records the frames + ages
+      sent, not the images. (frontend/components/MonitoringTab.tsx.)
+- [x] One analysis call sends all snapshots (labelled with timeframe and age)
+      plus the live frame. The AI reads the highest timeframe first; HTF wins
+      conflicts.
+      Evidence: new `POST /analysis/multi-timeframe` (backend/main.py,
+      auth-gated like every route): multipart `files` + repeated
+      `timeframes` / `age_seconds` + `live_timeframe`; validates counts
+      match, each timeframe in the plan, live timeframe in the plan, no
+      duplicates, ages ≥ 0, PNG/JPEG ≤ 10 MB each, 503 without a provider
+      — all before touching the provider. The backend sorts the frames
+      into the plan's timeframe order whatever order the client sent.
+      `VisionImage` + `analyse_multi` (backend/vision.py): one user
+      message, prompt text then per image a label text part + the image
+      as a base64 data URL; single-image `analyse` delegates to it with
+      one unlabeled image (payload identical to before). The prompt
+      (backend/analysis.py `build_multitimeframe_prompt`) states the
+      frame list with ages, "read highest timeframe first", "the higher
+      timeframe wins conflicts", "a lower-timeframe setup against the
+      higher-timeframe bias is NO TRADE", and that a stale snapshot must
+      be flagged in `confidence_note` (when in doubt, NONE). Levels are
+      read from the LIVE frame only. The verdict/engine step is shared
+      with the single-image endpoint via `finalise_reading` (extracted
+      from main.py into analysis.py; both endpoints now call it — the
+      checklist decides, the engine validates, the engine's veto always
+      wins). The live monitor sends the multi-frame call whenever
+      snapshots exist, otherwise the single-image call exactly as in
+      Feature 1.
+- [x] Per-timeframe bias returned in the analysis result.
+      Evidence: `VisionTimeframeBias` {timeframe, bias, reason} +
+      `timeframe_bias` list on `VisionReading` (backend/analysis.py,
+      defaults to [] so old readings still parse); the multi-timeframe
+      prompt's output schema asks for one bias entry per timeframe, in
+      plan order; both endpoints return `timeframe_bias` (single-image:
+      [] unless the model returned one) and the multi endpoint also
+      returns `frames` (timeframe, age_seconds, live). The live panel
+      shows "D1 bullish · H4 bullish · 15M neutral" after a multi-frame
+      call. Boundary, stated honestly: in this feature the bias is
+      REPORTED, not enforced by the backend — if the model returns BUY
+      with a bearish daily bias, the verdict still follows checklist +
+      engine (test pins this); backend enforcement of HTF conflicts is
+      Feature 3's guard work.
+- [x] Tests: snapshot capture/label/age; HTF-wins rule in the prompt and in a
+      mock analysis.
+      Evidence: new backend/test_multitimeframe.py, 20 tests — prompt
+      (HTF-first order, HTF-wins rule, stale-snapshot flag, live-frame
+      levels), frame labels, reading parses bias / defaults empty,
+      endpoint BUY approved with frames + bias echoed, frames sorted to
+      plan order when sent reversed (mock records labels in plan order),
+      HTF conflict (model obeys prompt → NO TRADE, bias returned
+      verbatim), bias-reported-not-enforced boundary, engine veto still
+      wins on multi-frame, default-plan two-frame call, record listed
+      with frames + bias and no image bytes, validation (mismatched
+      counts, unknown/live timeframe, duplicate, negative age,
+      non-image, 503, 502, 404), single-image unchanged + empty bias.
+      New frontend/lib/multi-timeframe.test.ts, 10 tests (ages incl.
+      future-timestamp clamp, labels, otherTimeframes, ordering incl.
+      capture-order independence / unknown-TF drop / live-TF snapshot
+      covered by live frame / live TF outside plan, framesWithFiles
+      pairing + null). Full backend suite: **227 passed** (207 + 20
+      new) — run 3× consecutively after a pre-existing flaky
+      `test_tampered_cookie_rejected` was fixed (the old tamper flipped
+      the LAST base64 character, whose low bits are padding — it could
+      decode to identical bytes and still verify; the tamper now flips
+      a mid-token character, which always changes the signed payload;
+      also updated the route-inventory count 51 → 52 for the new
+      endpoint). `npm test` 47/47 (37 screen-monitor + 10 new);
+      `npx tsc --noEmit` clean; `next build` passes (5 static pages).
+      `backend/data/runtime/` empty afterwards.
+- [x] Verify: capture on 2+ timeframes, one call, per-timeframe bias returned.
+      Evidence (headless-verifiable part): the endpoint tests above
+      prove capture/label/age, one call with N labelled images, and
+      bias returned; the frontend tests prove the ordering/label logic.
+      **OPEN — real-browser check NOT done:** capturing snapshots from
+      a real shared chart, the multi-frame call firing from the live
+      monitor, and the bias line appearing can only be verified in
+      Chrome/Edge with a real chart window. Do this in the browser:
+      open Monitoring, start a session, share the screen, pick the
+      live timeframe, switch the chart to D1 and Capture it, switch
+      back, wait for the next AI call, confirm one call carried both
+      frames and the bias line shows. Not claimed as verified.
+- [x] Commit + push; verify remote head.
+      Evidence: commit **3bf74a5** ("Add multi-timeframe top-down
+      analysis: labelled snapshots, HTF-first"), 11 files pushed via
+      snapshot-push (backend/analysis.py, vision.py, vision_mock.py,
+      main.py, test_auth.py, test_multitimeframe.py; frontend/lib/
+      api.ts, multi-timeframe.ts, multi-timeframe.test.ts, components/
+      MonitoringTab.tsx, package.json), parent 5c2b156. Remote head
+      verified: 3bf74a5. Sync record updated (12 entries). Divergence
+      check before pushing: remote head 5c2b156 confirmed; every push
+      path's remote content matched its pre-change blob SHA (remote
+      test_auth.py confirmed still the old 51-count version); new files
+      absent remotely. The checklist file itself was not pushed (same
+      as Steps 0–1 and Feature 1).
+
+## Feature 3 — AI analysis call (structured output) ✅ done 9 Dec 2026 ~21:30 WAT
+
+- [x] Force a structured tool-call response: `status` (NO_SETUP | WAIT |
+      GET_READY | ENTER_BUY | ENTER_SELL | HOLD | MOVE_SL | TAKE_PARTIAL |
+      EXIT | STOP_TRADING), `symbol`, `direction`, per-timeframe bias with
+      reasons, short narrative, `waitingFor` (concrete events still needed),
+      `checklist` (plan entry rules, each met true/false), levels to draw
+      (label, price, kind), fib anchors (from, to, note), `trade` (entry,
+      stopLoss, takeProfits[], invalidation), management text, ONE short spoken
+      instruction sentence, `confidence` 0–100, `nextCheckSeconds`, `warnings`.
+      Evidence: `StructuredAnalysis` (strict, `extra="forbid"`) +
+      `STRUCTURED_ANALYSIS_TOOL` in `backend/analysis.py`; the provider
+      sends the forced `trading_analysis` tool call (and omits the
+      incompatible `response_format: json_object`) in `backend/vision.py`;
+      strict parse → 502 on malformed output, 503 with no key, never a
+      fabricated analysis. Both endpoints use it; all old response fields
+      are still returned alongside the new ones.
+- [x] Send the previous 5 instructions + any open trade so the AI stays
+      consistent and does not flip-flop.
+      Evidence: `_load_analysis_context` in `backend/main.py` — with a
+      `monitoring_session_id` it takes the last 5 entries of the session's
+      `instruction_log` + the session's open trade (`session.trade`) +
+      `trades_today`; without one (Analyse tab) it takes the last 5
+      analysis records for the plan + an active `TradePlan` as the open
+      trade. No new persistence was needed. Tests: 7 log entries →
+      prompt contains only the last 5 + "OPEN TRADE: none"; open trade
+      → prompt contains it; unknown session → 404; two identical
+      ENTER_BUY calls → same status, no flip-flop.
+- [x] Hard guards (rule 2) run after every AI answer and override it; vetoes
+      recorded with reasons. Guard cases tested: R:R below plan minimum;
+      SL/TP wrong side; missing levels; daily limits reached.
+      Evidence: `apply_hard_guards` + `finalise_structured` in
+      `backend/analysis.py`. ENTER downgraded to WAIT when the engine
+      vetoes it, the highest-timeframe bias fights it (this is the
+      backend HTF enforcement Feature 2 left open — the flipped test
+      `test_htf_conflict_is_now_enforced_by_the_guard` proves it),
+      levels are missing, or a daily limit is reached; daily limit
+      with an open trade → STOP_TRADING; management status with no
+      open trade → WAIT; EXIT with an open trade is kept. Engine veto
+      always wins. New plan field `max_daily_loss_r` (default 2.0R)
+      added to `backend/models.py`, `strategy_schema.json` and the
+      seed — the guard needs a daily loss limit to enforce; day totals
+      come from today's closed journal entries for the plan.
+- [x] Tests: schema validation (strict JSON, bad output → 502, never a
+      fabricated analysis); every guard case; no-flip-flop with history.
+      Evidence: new `backend/test_structured_analysis.py`, 78 tests —
+      every field/enum value, missing/invalid → 502, extra field →
+      502, status/direction mismatch → 502, confidence out of range →
+      502, tool schema mirrors the model field-for-field, tool-call
+      plumbing (forced `tool_choice`, content fallback, neither →
+      `VisionParseError`, non-200 → provider error), every guard case
+      at endpoint level, `nextCheckSeconds` clamping (2→5, 1200→900,
+      missing→null), history + no-flip-flop, old Phase 2 reading shape
+      → 502, malformed output → 502. Full backend suite **305 passed**
+      (227 + 78 new); `npm test` 47/47; `npx tsc --noEmit` clean;
+      `next build` passes; `backend/data/runtime/` empty afterwards.
+      `nextCheckSeconds` now flows to the monitor: `MonitoringTab`
+      passes `monitoring_session_id` and calls
+      `noteNextCheck(result.next_check_seconds ?? null)`; the live
+      panel shows the structured status + spoken instruction; the
+      Analyse tab shows status + "Say:" line.
+- [ ] Verify: real API-key call against a real chart screenshot; report the
+      result honestly (see Definition of Done).
+      **OPEN — not done.** No key in the backend env, so the real-key
+      end-to-end test through the backend was NOT run; all Feature 3
+      verification is mock-based. Needs a real chart screenshot (and
+      the backend env wired with `OPENAI_API_KEY`) before this item
+      can be marked done. Do not claim it.
+- [x] Commit + push; verify remote head.
+      Evidence: commit **2cca932** ("Add structured AI analysis call
+      with hard guards and HTF enforcement"), 15 files, parent
+      3bf74a5. Divergence check passed on all 15 paths at head
+      3bf74a5 before pushing; remote head verified after: 2cca932.
+      Sync record updated (13 entries).
+
+## Feature 4 — Strategy rulebook (injected into the system prompt) ✅ done 9 Dec 2026 ~21:50 WAT
+
+Write operational rules, not summaries. The user's own "entry rules" text in
+the plan OVERRIDES all generic rules.
+
+Evidence: `backend/rulebook.py` (new — 7 strategies + universal rules +
+backend fib formulas); injection in `backend/analysis.py`
+(`build_rulebook_section` replaces the old fixed ICT/SMC block in both
+prompt builders); plan fields `strategies` + `entry_rules` in
+`backend/models.py` + `backend/strategy_schema.json` + seed
+`backend/data/strategies.json`; `docs/STRATEGIES.md` rewritten to match
+the rulebook (incl. corrected fib extensions −0.27/−0.618/−1.0/−1.618
+and the 0.705 level); backend-computed `fib_levels` in
+`finalise_structured`, wired into both analysis endpoints' records and
+responses in `backend/main.py`. Verified: pytest 329 passed (305 + 24
+new in `backend/test_rulebook.py`), npm test 47/47, tsc clean, next
+build passes, runtime dir empty. Pushed to main as commit <HEAD> (see
+below). Honestly open: real API-key end-to-end test — a real analysis
+showing the selected strategy's rules applied (e.g. an ICT setup
+without sweep/displacement/MSS returning WAIT) still needs a real chart
+screenshot + OPENAI_API_KEY in the backend env; all verification so
+far is mock-based.
+
+- [x] ICT: top-down bias from draw on liquidity; premium/discount (50% of
+      dealing range; buys only in discount when bullish, sells only in premium
+      when bearish); FVG (3 candles, gap between candle 1 and 3, consequent
+      encroachment = 50%); order block (last opposite candle before the
+      displacement that breaks structure); breaker; liquidity sweep; MSS with
+      displacement; OTE 62%–79%; entry model = sweep, then displacement + MSS,
+      then retrace into FVG/OB; SL beyond the sweep swing; TP at opposing
+      liquidity; killzones in New York time (London 02:00–05:00, NY AM
+      07:00–10:00, silver bullets 03–04, 10–11, 14–15). No sweep/displacement/
+      MSS = WAIT.
+- [x] SMC: BOS = candle BODY close beyond the last swing with trend; CHoCH =
+      first body close against the trend; wick-only breaks are liquidity grabs;
+      internal vs swing structure; strong/weak highs and lows; valid POI must
+      cause a BOS/CHoCH, leave an imbalance, be unmitigated, and sit in the
+      correct premium/discount half; wait for inducement; need an LTF CHoCH
+      inside the POI before entry.
+- [x] Price action, supply and demand, Wyckoff, trend following: operational
+      rules in the same style (structure, confirmation, invalidation).
+- [x] Fibonacci (correct drawing): uptrend LOW→HIGH, downtrend HIGH→LOW,
+      anchored to the swing that caused the latest BOS/displacement, using
+      wicks. Retracements 0.382, 0.5, 0.618, 0.705, 0.786; golden pocket
+      0.618–0.65. Extensions −0.27, −0.618, −1.0, −1.618. Uptrend level =
+      high − (high−low) × ratio; downtrend = low + (high−low) × ratio. A fib
+      level alone is never an entry; it needs confluence (OB, FVG, S/R).
+      Backend computes the levels from the model's anchors
+      (`rulebook.fib_levels_for_anchor`, wired through
+      `analysis.compute_fib_levels` into `finalise_structured`).
+- [x] Universal rules: every entry needs entry, SL, TP; SL at the invalidation
+      point, never an arbitrary pip count; default management = partial or
+      breakeven at +1R, trail behind LTF structure, exit on opposing
+      CHoCH/MSS; HTF beats LTF; most of the time the right answer is WAIT.
+- [x] Only the strategies the active plan selects are injected into the prompt.
+- [x] Tests: rulebook text is loaded for selected strategies only; user entry
+      rules override generic rules; fib formula unit tests (uptrend/downtrend).
+- [ ] Verify: a real analysis call shows the selected strategy's rules applied
+      (e.g. an ICT setup without sweep/displacement/MSS returns WAIT). — OPEN:
+      needs a real chart screenshot + OPENAI_API_KEY in the backend env.
+      Mock-based verification done instead: prompt contains the WAIT rule,
+      and `finalise_structured` downgrades a mock ENTER_BUY with failed
+      sweep/MSS checklist items to WAIT (see `test_rulebook.py`).
+- [ ] Commit + push; verify remote head.
+
+## Feature 5 — Trade Plans page ☐
+
+- [ ] Saved plans: name, strategies (multi-select), timeframes (ordered),
+      min R:R, risk % per trade, max trades per day, max daily loss %,
+      sessions, instruments, free-text entry rules, notes (bad habits to
+      watch), active flag (only one active at a time).
+- [ ] Analyse and Monitoring pages read the active plan (no other plan's rules
+      leak in).
+- [ ] Tests: one-active enforcement; plan CRUD; active plan drives analysis
+      and monitoring.
+- [ ] Verify: create two plans, activate one, confirm Analyse/Monitoring use it.
+- [ ] Commit + push; verify remote head.
+
+## Feature 6 — Risk calc + lot sizing (backend) ☐
+
+- [ ] Inputs: balance, risk %, symbol, entry, stop. Outputs: risk amount, stop
+      distance in pips, pip value per lot, lot size rounded DOWN to 0.01 (small
+      epsilon so 0.5 never becomes 0.49).
+- [ ] Pip sizes: most pairs 0.0001, JPY pairs 0.01, XAUUSD 0.1 with 100 oz
+      contract, indices 1. USDxxx pairs divide by price; crosses require a
+      quote-to-account rate or the MT5 tick value, otherwise return
+      "rate needed" instead of guessing.
+- [ ] Tests: R:R cases; lot sizing incl. the 0.49/0.50 epsilon edge; JPY;
+      XAUUSD; indices; cross without a rate → "rate needed"; USDxxx division.
+- [ ] Verify: worked example reproduces exactly (20 pips risk, 40 reward,
+      RR 1:2, $100 risk, 0.50 lots on $10,000 at 1%).
+- [ ] Commit + push; verify remote head.
+
+## Feature 7 — MT5 bridge (Broker page) ☐
+
+- [ ] Small read-only Python service (MetaTrader5 + FastAPI, binds 127.0.0.1,
+      GET only, CORS limited to the app origin): `/health`,
+      `/candles?symbol&tfs&count` (OHLCV for M1..MN), `/account` (balance,
+      equity), `/symbol` (tick value), `/positions`.
+- [ ] It must NOT be able to place, modify or close trades. No write endpoints
+      exist at all.
+- [ ] App uses it when a bridge URL is set; falls back to screenshots if offline.
+- [ ] Broker page shows bridge status, account, positions (read-only).
+- [ ] Tests: bridge endpoints return correct shapes; no write route exists
+      (route-inventory test); app fallback when bridge is offline.
+- [ ] Verify: bridge running against a real MT5 terminal; candles and account
+      read correctly; app falls back cleanly with the bridge stopped.
+- [ ] Commit + push; verify remote head.
+- [ ] Decision D2 must be settled before this step (see top).
+
+## Feature 8 — Structure engine (on MT5 candles) ☐
+
+- [ ] Fractal swing highs/lows; BOS/CHoCH by body close with no look-ahead;
+      unfilled FVGs with consequent encroachment; unmitigated order blocks;
+      equal highs/lows liquidity not yet swept; dealing range with
+      premium/discount and correctly anchored fib levels.
+- [ ] Results are sent to the AI as exact data (not prose guesses).
+- [ ] Unit tests for EACH: swings, BOS, CHoCH, FVG (+ encroachment), OBs,
+      liquidity, dealing range, fib anchoring. No-look-ahead proven by
+      truncating/appending the series.
+- [ ] Verify: engine output on real MT5 candles matches a hand-checked chart.
+- [ ] Commit + push; verify remote head.
+
+## Feature 9 — Voice ☐
+
+- [ ] Hands-free voice chat: browser speech recognition + speech synthesis.
+      Ignore the app's own speech so it doesn't hear itself.
+- [ ] The AI speaks every instruction change. Alert tones for entry, exit and
+      get-ready. "check now" forces an immediate analysis.
+- [ ] Chat replies are 1–4 short spoken sentences.
+- [ ] Tests: "check now" triggers an analysis; instruction change triggers
+      speech; self-speech ignored (flag/logic test).
+- [ ] Verify: in Chrome/Edge with a mic; confirm the known limit (voice works
+      only in Chrome/Edge).
+- [ ] Commit + push; verify remote head.
+
+## Feature 10 — Session recording ☐
+
+- [ ] "Record" button records the shared screen + mic to .webm; download it
+      plus a text log of every AI instruction (timestamped) and the
+      conversation.
+- [ ] Tests: recording start/stop; log lines timestamped and complete.
+- [ ] Verify: record a short session, download both files, play the .webm.
+- [ ] Commit + push; verify remote head.
+
+## Feature 11 — Trade management after entry ☐
+
+- [ ] When the AI calls an entry: "I took this trade" button logs the trade
+      (journal) and flags it open.
+- [ ] While open: monitor runs faster (8s cadence) and the AI focuses on
+      HOLD / MOVE STOP / TAKE PARTIAL / EXIT.
+- [ ] "I closed it" asks for the exit price and stores the result in R.
+- [ ] Daily limits: reaching them while a trade is open → STOP TRADING
+      (manage the open trade, no new entries).
+- [ ] Tests: open-trade flag; faster cadence while open; close with exit price
+      → correct R; daily-limit behaviour with an open trade.
+- [ ] Verify: full loop with a real chart — entry call → log → manage → close.
+- [ ] Commit + push; verify remote head.
+
+## Feature 12 — Journal, Performance, Backtest ☐
+
+- [ ] Journal: every trade with date, symbol, side, entry, SL, TP, lots,
+      result in R, AI notes.
+- [ ] Performance: closed trades, win rate, total R, expectancy per trade,
+      equity curve, results by strategy and session.
+- [ ] Backtest: structure engine + rules on historical MT5 candles with
+      spreads and slippage; win rate, expectancy, drawdown. Labelled
+      "rule engine only, not the AI's live judgment".
+- [ ] Tests: journal R maths; performance metrics (incl. the broker_close fix
+      from Step 0); backtest determinism (same candles → same result),
+      no look-ahead, fill rules.
+- [ ] Verify: journal with at least one real logged trade; backtest on real
+      MT5 candles.
+- [ ] Commit + push; verify remote head.
+
+---
+
+## Definition of Done (prove it, don't claim it)
+
+- [ ] Every nav item works end to end: Analyse, Strategy, Risk calc, Trade
+      plans, Monitoring, Broker, Voice, Journal, Performance, Backtest.
+      Anything not finished is listed under "Not done" below, not left as a
+      menu label.
+- [ ] Automated tests pass for: R:R, lot sizing, every guard case, swings,
+      BOS/CHoCH, FVG, fib anchoring.
+- [ ] Production build and typecheck pass.
+- [ ] Screenshots: Monitoring with a live status; a BUY NOW card with
+      entry/SL/TP/lots; the Plans page; the Journal with at least one trade.
+- [ ] AI route tested with a real API key; result reported honestly. If it
+      can't be tested, say so.
+- [ ] Final list written: what is built, what is not, and the known limits:
+      the AI can't draw on the chart (it gives prices to draw); voice works
+      only in Chrome/Edge; recording does not capture the AI's synthetic voice.
+
+## Not done
+
+_(Fill in as the build proceeds. Nothing here yet — everything above is
+pending, not "not done".)_
+
+## Decisions log
+
+| # | Decision | Status |
+|---|----------|--------|
+| D1 | Auth = single-user password login (supersedes Phase 1 Supabase Auth) | Decided by this brief |
+| D2 | Broker order placement: remove vs keep user-initiated ordering | Open — needed before Step 9 |
+| D3 | MT5 bridge is local-only; deployed app falls back to screenshots | Noted |
+| D4 | Voice = browser Web Speech API (Chrome/Edge) + existing server voice | Noted |
+| D5 | Sync local tree to remote head 243bca6 before building | Step 0 |

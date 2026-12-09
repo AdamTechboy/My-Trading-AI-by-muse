@@ -800,6 +800,7 @@ async def analyse_screenshot(
                 item.model_dump(by_alias=True)
                 for item in structured.fib_anchors
             ],
+            "fib_levels": final["fib_levels"],
             "trade": (
                 structured.trade.model_dump()
                 if structured.trade is not None
@@ -870,6 +871,7 @@ async def analyse_screenshot(
             item.model_dump(by_alias=True)
             for item in structured.fib_anchors
         ],
+        "fib_levels": final["fib_levels"],
         "trade": (
             structured.trade.model_dump()
             if structured.trade is not None
@@ -1149,6 +1151,7 @@ async def analyse_multi_timeframe(
                 item.model_dump(by_alias=True)
                 for item in structured.fib_anchors
             ],
+            "fib_levels": final["fib_levels"],
             "trade": (
                 structured.trade.model_dump()
                 if structured.trade is not None
@@ -1217,6 +1220,7 @@ async def analyse_multi_timeframe(
             item.model_dump(by_alias=True)
             for item in structured.fib_anchors
         ],
+        "fib_levels": final["fib_levels"],
         "trade": (
             structured.trade.model_dump()
             if structured.trade is not None

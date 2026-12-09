@@ -18,7 +18,9 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from rulebook import validate_strategy_keys
 
 
 class TradingStyle(str, Enum):
@@ -525,9 +527,32 @@ class TradingPlanCreate(BaseModel):
     market: Market = Market.FOREX
     timeframes: list[str] = Field(default=["15M", "5M"], min_length=1)
     strategy: str = "Market structure + liquidity + order blocks"
+    # Rulebook strategies the plan selects (Feature 4 — the
+    # multi-select Feature 5's Trade Plans page will set). Only
+    # these are injected into the analysis prompt. Empty means
+    # "derive from the legacy `strategy` text" (see
+    # ``rulebook.selected_strategy_keys``) — plans saved before
+    # this field existed keep behaving exactly as they did.
+    strategies: list[str] = Field(default_factory=list)
+    # The trader's own entry rules, in their own words. Injected
+    # into the analysis prompt AFTER the generic rulebook rules,
+    # under an explicit override marker: where they disagree with
+    # a generic rule, the trader's rules win.
+    entry_rules: str = ""
     entry_conditions: list[str] = Field(
         default=["liquidity_sweep", "market_structure_shift"], min_length=1
     )
+
+    @field_validator("strategies", mode="after")
+    @classmethod
+    def _validate_strategies(cls, value: list[str]) -> list[str]:
+        """Each selected strategy must exist in the rulebook.
+
+        An unknown key is a 422 — a plan must not select a strategy
+        the rulebook cannot inject, or the prompt would silently
+        drop it.
+        """
+        return validate_strategy_keys(value)
     excluded_conditions: list[str] = Field(default_factory=list)
     stop_loss_rule: StopLossRule = StopLossRule.BEYOND_INVALIDATION
     minimum_rr: float = Field(default=2.0, ge=1.0)
@@ -676,6 +701,8 @@ DEFAULT_PLAN = TradingPlan(
     market=Market.FOREX,
     timeframes=["15M", "5M"],
     strategy="Market structure + liquidity + order blocks",
+    strategies=["ict", "smc"],
+    entry_rules="",
     entry_conditions=["liquidity_sweep", "market_structure_shift"],
     excluded_conditions=[],
     stop_loss_rule=StopLossRule.BEYOND_INVALIDATION,
