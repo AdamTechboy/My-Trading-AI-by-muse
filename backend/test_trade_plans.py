@@ -352,3 +352,13 @@ def test_get_unknown_plan_404(client):
         client.post("/trade-plans/nope/status", json={"status": "active"}).status_code
         == 404
     )
+
+
+def test_manual_levels_entry_equals_stop_loss_rejected(client):
+    # Regression: entry == stop loss crashed the endpoint with an
+    # uncaught ValueError (HTTP 500) instead of the intended 422.
+    bad = {**BUY_MANUAL, "stop_loss": 1.08500}  # entry == stop loss
+    resp = create_plan(client, **bad)
+    assert resp.status_code == 422
+    assert "risk distance" in resp.json()["detail"]
+    assert client.get("/trade-plans").json()["trade_plans"] == []

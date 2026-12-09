@@ -137,6 +137,24 @@ def calculate_trade(
     reward_pips = pips_between(entry, take_profit, pip_size)
     rr = risk_reward_ratio(risk_pips, reward_pips) if risk_pips > 0 else 0.0
 
+    if risk_pips <= 0:
+        # Zero risk distance: entry == stop loss, or a sub-pip gap
+        # that rounds to 0.00 pips. There is nothing to size, so
+        # veto instead of raising in position_size_lots — every
+        # caller (risk calc, analysis, trade plans, monitoring,
+        # execution gate) relies on the veto to refuse the setup
+        # cleanly instead of answering HTTP 500.
+        if entry == stop_loss:
+            vetoes.append(
+                "stop loss is at the entry price — "
+                "there is no risk distance"
+            )
+        else:
+            vetoes.append(
+                "stop loss is too close to the entry price to "
+                f"measure a risk distance ({risk_pips:.2f} pips)"
+            )
+
     if rr < min_rr:
         vetoes.append(
             f"risk-to-reward {rr:.2f} is below the plan minimum {min_rr:.2f}"
@@ -147,7 +165,11 @@ def calculate_trade(
         )
 
     amount = risk_amount(account_balance, risk_percent)
-    lots = position_size_lots(amount, risk_pips, pip_value_per_lot)
+    lots = (
+        position_size_lots(amount, risk_pips, pip_value_per_lot)
+        if risk_pips > 0
+        else 0.0
+    )
 
     return RiskResult(
         direction=direction,

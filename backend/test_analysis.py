@@ -329,3 +329,24 @@ def test_analyses_are_listed(client):
         assert entry["size_bytes"] == len(PNG_1X1)
         assert "image_bytes" not in entry
         assert "image" not in entry
+
+
+EQUAL_SL_READING = {
+    **BUY_READING,
+    # The model proposes entry == stop loss: no risk distance.
+    "stop_loss": 1.08500,
+}
+
+
+def test_model_proposing_entry_equals_stop_loss_is_no_trade(client):
+    # Regression: a model-proposed entry == stop loss crashed the
+    # endpoint with an uncaught ValueError (HTTP 500). The engine
+    # veto must win and the verdict must be NO TRADE.
+    set_provider(EQUAL_SL_READING)
+    resp = post_chart(client, content=PNG_1X1)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["verdict"] == "NO TRADE"
+    assert body["levels"] is None
+    assert body["risk"] is None
+    assert any("risk distance" in v for v in body["vetoes"])

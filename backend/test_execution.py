@@ -188,3 +188,21 @@ def test_gate_live_with_credentials_but_disabled_403(stores, monkeypatch):
     assert excinfo.value.status_code == 403
     _, _, _, broker_store = stores
     assert broker_store.list_orders() == []
+
+
+def test_gate_entry_equals_stop_loss_vetoed(stores):
+    # Regression: entry == stop loss crashed the execution gate
+    # with an uncaught ValueError (HTTP 500) instead of the
+    # intended 422 veto. No order may be placed.
+    client, _, trade_plan_store, _ = stores
+    plan = create_plan(client)
+    # Tamper the stored plan so entry == stop loss.
+    raw = dict(trade_plan_store.get(plan["id"]))
+    raw["stop_loss"] = 1.08500
+    trade_plan_store.update(raw)
+    with pytest.raises(ExecutionError) as excinfo:
+        gate(stores, plan["id"])
+    assert excinfo.value.status_code == 422
+    assert "risk distance" in excinfo.value.detail
+    _, _, _, broker_store = stores
+    assert broker_store.list_orders() == []

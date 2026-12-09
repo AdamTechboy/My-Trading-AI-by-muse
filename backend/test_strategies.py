@@ -259,3 +259,19 @@ def test_store_persists_to_runtime_file(tmp_path):
     assert json.loads(
         (tmp_path / "runtime" / "strategies.json").read_text(encoding="utf-8")
     )["active_id"] == "default"
+
+
+def test_risk_calculate_entry_equals_stop_loss_vetoed(client):
+    # Regression: entry == stop loss crashed the endpoint with an
+    # uncaught ValueError (HTTP 500). It must answer 200 with the
+    # setup vetoed, like every other engine veto.
+    resp = client.post(
+        "/risk/calculate", json={**WORKED_EXAMPLE, "stop_loss": 1.08500}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["approved"] is False
+    assert body["risk_pips"] == 0
+    assert body["risk_reward_ratio"] == 0.0
+    assert body["position_size_lots"] == 0.0
+    assert any("risk distance" in v for v in body["vetoes"])

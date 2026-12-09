@@ -519,3 +519,32 @@ def test_sessions_listed_newest_first(client):
     second = create_session(client, instrument="GBP/USD")
     listed = client.get("/monitoring/sessions").json()["sessions"]
     assert [s["id"] for s in listed] == [second["id"], first["id"]]
+
+
+def test_tick_entry_equals_stop_loss_stays_waiting(client):
+    # Regression: a tick whose levels have entry == stop loss
+    # crashed the monitoring loop with an uncaught ValueError
+    # (HTTP 500). The loop must stay in WAITING with the veto.
+    session = create_session(client)
+    tick(
+        client,
+        session["id"],
+        price=1.0840,
+        conditions=forming_conditions(),
+        direction="BUY",
+    )
+    resp = tick(
+        client,
+        session["id"],
+        price=1.08500,
+        conditions=full_conditions(),
+        direction="BUY",
+        entry=1.08500,
+        stop_loss=1.08500,
+        take_profit=1.08900,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["state"] == "WAITING"
+    assert any("risk distance" in r for r in body["reasons"])
+    assert body["levels"] is None

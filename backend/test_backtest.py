@@ -576,3 +576,16 @@ def test_backtests_api_errors(client):
         "/backtests", json={"candle_source": "simulated", "candle_limit": 5}
     )
     assert resp.status_code == 422, resp.text
+
+
+def test_performance_counts_broker_close(client):
+    # Regression: a closed paper position (source="broker_close")
+    # was journaled but never counted by GET /performance.
+    test_client, journal_store = client
+    journal_store.create(_journal_entry(outcome_r=2.0, source="broker_close"))
+    journal_store.create(_journal_entry(outcome_r=-1.0, source="broker_close"))
+    body = test_client.get("/performance").json()
+    assert body["total_trades"] == 2
+    assert body["wins"] == 1
+    assert body["losses"] == 1
+    assert body["total_r"] == 1.0

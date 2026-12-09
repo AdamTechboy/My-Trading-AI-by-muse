@@ -157,3 +157,16 @@ def test_summary_note_when_trades_exist():
     assert summary["total_trades"] == 1
     assert "never counted" in summary["note"]
     assert "not a promise" in summary["note"] or "promise" in summary["note"]
+
+
+def test_live_filter_counts_broker_close():
+    # Regression: paper position closes are journaled with
+    # source="broker_close" (main.py) but LIVE_SOURCES omitted it,
+    # so every broker close was invisible to GET /performance.
+    entries = [
+        entry(2.0, source="broker_close"),
+        entry(-1.0, source="broker_close"),
+        entry(5.0, source="backtest"),
+    ]
+    live = live_journal_trades(entries)
+    assert [t["outcome_r"] for t in live] == [2.0, -1.0]

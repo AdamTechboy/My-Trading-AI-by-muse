@@ -24,6 +24,7 @@ import json
 import os
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from models import DEFAULT_PLAN, DEFAULT_PLAN_ID, TradingPlan, TradingPlanCreate
@@ -46,6 +47,85 @@ DEFAULT_RUNTIME_PATH = Path(
 
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+class CorruptStoreError(RuntimeError):
+    """A store file exists but cannot be read.
+
+    The file was quarantined instead of silently discarded: its
+    bytes are preserved under ``<name>.corrupt-<timestamp>`` and
+    nothing was overwritten. The store refuses to start empty —
+    the operator must inspect (and, if possible, repair) the
+    quarantined file before the store can load again.
+    """
+
+
+def _quarantine_corrupt_file(path: Path) -> Path:
+    """Rename a corrupt store file out of the way, preserving it.
+
+    The quarantine name carries a UTC timestamp (microseconds), so
+    a later corrupt file never overwrites an earlier one. Returns
+    the quarantine path.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    os.replace(path, target)
+    return target
+
+
+def _fail_corrupt(path: Path, reason: str) -> "NoReturn":
+    """Quarantine a corrupt store file and fail loudly.
+
+    Always raises :class:`CorruptStoreError`. If the quarantine
+    rename itself fails, the file is left in place and the error
+    says so — either way the file is never silently overwritten.
+    """
+    try:
+        quarantined = _quarantine_corrupt_file(path)
+        detail = f"quarantined as {quarantined}"
+    except OSError as exc:
+        detail = f"quarantine failed ({exc}); file left in place"
+    raise CorruptStoreError(
+        f"store file {path} is corrupt ({reason}); {detail} — "
+        "no data was overwritten"
+    )
+
+
+def _read_json_document(path: Path) -> dict | None:
+    """Read one store file as a JSON object, or None if absent.
+
+    A file that exists but is not valid JSON, or not a JSON object,
+    is quarantined and raises :class:`CorruptStoreError`. A missing
+    file is a fresh start and returns None. Any other read error
+    (e.g. permissions) propagates unchanged — it is already loud.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as exc:
+        _fail_corrupt(path, f"invalid JSON: {exc}")
+    if not isinstance(data, dict):
+        _fail_corrupt(path, "expected a JSON object")
+    return data
+
+
+def _read_store_list(path: Path, key: str) -> list | None:
+    """Read one store file's record list, or None if absent.
+
+    Returns the list stored under ``key``. A corrupt file (invalid
+    JSON, not an object, or the key missing/not a list) is
+    quarantined and raises :class:`CorruptStoreError`.
+    """
+    data = _read_json_document(path)
+    if data is None:
+        return None
+    records = data.get(key)
+    if not isinstance(records, list):
+        _fail_corrupt(path, f"expected a list under {key!r}")
+    return records
+
 
 
 # ----------------------------------------------------------------------
@@ -81,13 +161,9 @@ class AnalysisStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(data.get("analyses"), list):
-            self._entries = data["analyses"]
+        records = _read_store_list(self.runtime_path, "analyses")
+        if records is not None:
+            self._entries = records
 
     def _save(self) -> None:
         self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,13 +240,9 @@ class TradePlanStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(data.get("trade_plans"), list):
-            for raw in data["trade_plans"]:
+        records = _read_store_list(self.runtime_path, "trade_plans")
+        if records is not None:
+            for raw in records:
                 if isinstance(raw, dict) and raw.get("id"):
                     self._plans[raw["id"]] = raw
 
@@ -257,13 +329,9 @@ class MonitoringSessionStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(data.get("sessions"), list):
-            for raw in data["sessions"]:
+        records = _read_store_list(self.runtime_path, "sessions")
+        if records is not None:
+            for raw in records:
                 if isinstance(raw, dict) and raw.get("id"):
                     self._sessions[raw["id"]] = raw
 
@@ -364,13 +432,9 @@ class VoiceSessionStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(data.get("sessions"), list):
-            for raw in data["sessions"]:
+        records = _read_store_list(self.runtime_path, "sessions")
+        if records is not None:
+            for raw in records:
                 if isinstance(raw, dict) and raw.get("id"):
                     self._sessions[raw["id"]] = raw
 
@@ -481,15 +545,9 @@ class NotificationStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(
-            data.get("notifications"), list
-        ):
-            for raw in data["notifications"]:
+        records = _read_store_list(self.runtime_path, "notifications")
+        if records is not None:
+            for raw in records:
                 if isinstance(raw, dict) and raw.get("id"):
                     self._notifications[raw["id"]] = raw
 
@@ -607,13 +665,9 @@ class JournalStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(data.get("entries"), list):
-            for raw in data["entries"]:
+        records = _read_store_list(self.runtime_path, "entries")
+        if records is not None:
+            for raw in records:
                 if isinstance(raw, dict) and raw.get("id"):
                     self._entries[raw["id"]] = raw
 
@@ -775,13 +829,9 @@ class BacktestStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(data, dict) and isinstance(data.get("runs"), list):
-            for raw in data["runs"]:
+        records = _read_store_list(self.runtime_path, "runs")
+        if records is not None:
+            for raw in records:
                 if isinstance(raw, dict) and raw.get("id"):
                     self._runs[raw["id"]] = raw
 
@@ -866,10 +916,20 @@ class BrokerStore:
         self, runtime_path: Path | str = DEFAULT_BROKER_FILE
     ) -> None:
         self.runtime_path = Path(runtime_path)
-        self._account: dict = {
-            "balance": float(
+        try:
+            starting_balance = float(
                 os.environ.get("PAPER_ACCOUNT_BALANCE", "10000") or 10000
-            ),
+            )
+        except (ValueError, TypeError) as exc:
+            # Same class of bug as the stored-balance crash: a
+            # non-numeric env value must fail loudly and name the
+            # variable, not crash construction with a bare float().
+            raise RuntimeError(
+                "PAPER_ACCOUNT_BALANCE is not a number: "
+                f"{os.environ.get('PAPER_ACCOUNT_BALANCE')!r} ({exc})"
+            ) from exc
+        self._account: dict = {
+            "balance": starting_balance,
             "currency": "USD",
         }
         self._orders: dict[str, dict] = {}
@@ -877,18 +937,23 @@ class BrokerStore:
         self._load()
 
     def _load(self) -> None:
-        try:
-            with open(self.runtime_path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
-            return
-        if not isinstance(data, dict):
+        data = _read_json_document(self.runtime_path)
+        if data is None:
             return
         if isinstance(data.get("account"), dict):
-            self._account = {
-                "balance": float(data["account"].get("balance", 10000.0)),
-                "currency": str(data["account"].get("currency", "USD")),
-            }
+            try:
+                self._account = {
+                    "balance": float(data["account"].get("balance", 10000.0)),
+                    "currency": str(data["account"].get("currency", "USD")),
+                }
+            except (ValueError, TypeError) as exc:
+                # A stored balance that is not a number is
+                # corruption of the account: quarantine the file
+                # and fail loudly instead of crashing at startup.
+                _fail_corrupt(
+                    self.runtime_path,
+                    f"account balance is not a number: {exc}",
+                )
         if isinstance(data.get("orders"), list):
             for raw in data["orders"]:
                 if isinstance(raw, dict) and raw.get("id"):
@@ -1038,13 +1103,15 @@ class StrategyStore:
     # ------------------------------------------------------------ load
 
     def _read_document(self, path: Path) -> dict | None:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError):
+        # A missing file is a fresh start (None). A corrupt file is
+        # quarantined and raises CorruptStoreError — it must never
+        # fall through to the seed and then be overwritten with the
+        # seed's plans on the next save.
+        data = _read_json_document(path)
+        if data is None:
             return None
-        if not isinstance(data, dict) or not isinstance(data.get("plans"), list):
-            return None
+        if not isinstance(data.get("plans"), list):
+            _fail_corrupt(path, "expected a list under 'plans'")
         return data
 
     def _load(self) -> None:

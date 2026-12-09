@@ -38,8 +38,12 @@ from __future__ import annotations
 # line of defence, and any other unknown source is refused too.
 # Entries written before Phase 6 added the "source" field (Phase 5
 # voice logs) are live trades, so a missing source counts as
-# "voice_log".
-LIVE_SOURCES = frozenset({"trade_plan_close", "monitoring_exit", "voice_log"})
+# "voice_log". Paper broker closes ("broker_close") are live trades
+# too: closing a paper position writes exactly one journal entry
+# with that source, and it must be counted here.
+LIVE_SOURCES = frozenset(
+    {"trade_plan_close", "monitoring_exit", "voice_log", "broker_close"}
+)
 
 
 def live_journal_trades(entries: list[dict]) -> list[dict]:

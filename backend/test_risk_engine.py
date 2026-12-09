@@ -119,3 +119,61 @@ def test_sell_direction_worked_example():
     assert result.reward_pips == 40
     assert result.risk_reward_ratio == 2.0
     assert result.position_size_lots == 0.50
+
+
+def test_entry_equals_stop_loss_buy_vetoed():
+    # Regression: entry == stop loss raised ValueError in
+    # position_size_lots (risk_pips=0) instead of returning the
+    # veto, so the API answered HTTP 500. The engine must veto.
+    result = calculate_trade(
+        direction="BUY",
+        entry=1.08500,
+        stop_loss=1.08500,
+        take_profit=1.08900,
+        account_balance=10_000,
+        risk_percent=1.0,
+        min_rr=2.0,
+    )
+    assert not result.approved
+    assert result.risk_pips == 0
+    assert result.risk_reward_ratio == 0.0
+    assert result.position_size_lots == 0.0
+    assert any("risk distance" in v for v in result.vetoes)
+
+
+def test_entry_equals_stop_loss_sell_vetoed():
+    # Mirror image: SELL at 1.08500 with the stop loss also 1.08500.
+    result = calculate_trade(
+        direction="SELL",
+        entry=1.08500,
+        stop_loss=1.08500,
+        take_profit=1.08100,
+        account_balance=10_000,
+        risk_percent=1.0,
+        min_rr=2.0,
+    )
+    assert not result.approved
+    assert result.risk_pips == 0
+    assert result.risk_reward_ratio == 0.0
+    assert result.position_size_lots == 0.0
+    assert any("risk distance" in v for v in result.vetoes)
+
+
+def test_sub_pip_stop_distance_vetoed():
+    # The stop is 0.001 pips from the entry, which pips_between
+    # rounds to 0.00 pips — the same crash path as entry == SL,
+    # even though the levels are geometrically valid.
+    result = calculate_trade(
+        direction="BUY",
+        entry=1.08500,
+        stop_loss=1.0849999,
+        take_profit=1.08900,
+        account_balance=10_000,
+        risk_percent=1.0,
+        min_rr=2.0,
+    )
+    assert not result.approved
+    assert result.risk_pips == 0
+    assert result.risk_reward_ratio == 0.0
+    assert result.position_size_lots == 0.0
+    assert any("risk distance" in v for v in result.vetoes)
