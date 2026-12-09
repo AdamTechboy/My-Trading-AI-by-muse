@@ -1,9 +1,16 @@
 import type { Metadata } from "next";
+import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Trading AI",
+  title: "Muse AI — Trading Intelligence",
   description:
-    "Personal AI trading assistant. Analyses charts against your own saved plan. Not financial advice.",
+    "A personal AI trading workspace for chart analysis, strategy rules, risk validation, trade management and performance review.",
+  applicationName: "Muse AI",
+  viewport: {
+    width: "device-width",
+    initialScale: 1,
+  },
+  themeColor: "#080f18",
 };
 
 export default function RootLayout({
@@ -13,9 +20,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body style={{ margin: 0, fontFamily: "system-ui, sans-serif" }}>
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }
