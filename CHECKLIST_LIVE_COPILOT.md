@@ -1136,7 +1136,7 @@ trader-supplied exit price with the R computed by the backend.
       the result in R. Not claimed as verified.
 - [x] Commit + push; verify remote head.
 
-## Feature 12 — Journal, Performance, Backtest ✅ DONE 9 Dec 2026 ~23:30 WAT, commit `PENDING` (hash fixup follows, as in b13ea46)
+## Feature 12 — Journal, Performance, Backtest ✅ DONE 9 Dec 2026 ~23:30 WAT, commit `c3becc3c`
 
 Audit first: Phase 6 already provided the journal (one record of
 every live trade), performance (win rate, total R, expectancy,
