@@ -47,7 +47,14 @@ from fastapi.middleware.cors import CORSMiddleware
 import monitoring
 import notifications
 import voice_commands
-from analysis import build_vision_prompt, evaluate_reading, parse_vision_reading
+from analysis import (
+    MultiTimeframeFrame,
+    build_multitimeframe_prompt,
+    build_vision_prompt,
+    finalise_reading,
+    frame_label,
+    parse_vision_reading,
+)
 from auth import (
     LoginRequest,
     auth_configured,
@@ -122,6 +129,7 @@ from store import (
 from trade_plans import apply_status_transition, build_trade_plan
 from vision import (
     NOT_CONFIGURED_MESSAGE,
+    VisionImage,
     VisionNotConfiguredError,
     VisionParseError,
     VisionProvider,
@@ -623,53 +631,22 @@ async def analyse_screenshot(
             ),
         ) from exc
 
-    verdict, reasons = evaluate_reading(reading, plan)
-    levels: dict | None = None
-    risk_numbers: dict | None = None
-    vetoes: list[str] = []
-    if verdict in ("BUY", "SELL"):
-        direction = verdict
-        if (
-            reading.entry is None
-            or reading.stop_loss is None
-            or reading.take_profit is None
-        ):
-            reasons.append(
-                f"the model proposed {direction} but did not give "
-                "complete entry, stop loss and take profit levels"
-            )
-            verdict = "NO TRADE"
-        else:
-            result = calculate_trade(
-                direction=direction,
-                entry=reading.entry,
-                stop_loss=reading.stop_loss,
-                take_profit=reading.take_profit,
-                account_balance=account_balance,
-                risk_percent=risk_percent,
-                min_rr=plan.minimum_rr,
-                max_risk_percent=plan.max_account_risk_percent,
-                pip_size=pip_size,
-                pip_value_per_lot=pip_value_per_lot,
-            )
-            vetoes = list(result.vetoes)
-            if not result.approved:
-                # The engine's veto always wins over the model's proposal.
-                verdict = "NO TRADE"
-                reasons.extend(result.vetoes)
-            else:
-                levels = {
-                    "entry": result.entry,
-                    "stop_loss": result.stop_loss,
-                    "take_profit": result.take_profit,
-                }
-                risk_numbers = {
-                    "risk_pips": result.risk_pips,
-                    "reward_pips": result.reward_pips,
-                    "risk_reward_ratio": result.risk_reward_ratio,
-                    "risk_amount": result.risk_amount,
-                    "position_size_lots": result.position_size_lots,
-                }
+    # Shared verdict + engine step: the checklist decides the
+    # direction, the deterministic engine validates the levels,
+    # and the engine's veto always wins.
+    final = finalise_reading(
+        reading,
+        plan,
+        account_balance=account_balance,
+        risk_percent=risk_percent,
+        pip_size=pip_size,
+        pip_value_per_lot=pip_value_per_lot,
+    )
+    verdict = final["verdict"]
+    reasons = final["reasons"]
+    levels = final["levels"]
+    risk_numbers = final["risk"]
+    vetoes = final["vetoes"]
 
     record = analysis_store.record(
         {
@@ -736,6 +713,285 @@ async def analyse_screenshot(
         "instrument": reading.instrument,
         "timeframe": reading.timeframe,
         "market_structure": reading.market_structure,
+        "timeframe_bias": [
+            item.model_dump() for item in reading.timeframe_bias
+        ],
+        "zones": [zone.model_dump() for zone in reading.zones],
+        "checklist": [item.model_dump() for item in reading.checklist],
+        "confidence_note": reading.confidence_note,
+        "levels": levels,
+        "risk": risk_numbers,
+        "vetoes": vetoes,
+        "reasons": reasons,
+        "strategy_enforced": {
+            "id": plan.id,
+            "name": plan.name,
+            "minimum_rr": plan.minimum_rr,
+            "max_account_risk_percent": plan.max_account_risk_percent,
+        },
+    }
+
+
+@app.post("/analysis/multi-timeframe", dependencies=[Depends(require_auth)])
+async def analyse_multi_timeframe(
+    files: list[UploadFile] = File(...),
+    timeframes: list[str] = Form(...),
+    age_seconds: list[float] = Form(...),
+    live_timeframe: str = Form(...),
+    strategy_id: str | None = Form(default=None),
+    account_balance: float = Form(default=10000.0, gt=0),
+    risk_percent: float = Form(default=1.0, gt=0, le=100),
+    pip_size: float = Form(default=0.0001, gt=0),
+    pip_value_per_lot: float = Form(default=10.0, gt=0),
+    store: StrategyStore = Depends(get_store),
+    analysis_store: AnalysisStore = Depends(get_analysis_store),
+    notification_store: NotificationStore = Depends(get_notification_store),
+    provider: VisionProvider | None = Depends(get_vision_provider_dep),
+) -> dict:
+    """Analyse several charts of one instrument, top-down, in one call.
+
+    Feature 2: the trader's live screen (the entry timeframe) plus
+    one captured snapshot per other timeframe in the active plan.
+    Each file is labelled with its timeframe and its age in seconds;
+    the backend sorts the frames into the plan's timeframe order
+    (highest first) and tells the model to read them in that order,
+    with the higher timeframe winning conflicts. The verdict and
+    levels go through the same shared ``finalise_reading`` step as
+    the single-image endpoint — the checklist decides, the engine
+    validates, the engine's veto always wins. The response adds
+    ``frames`` (what was sent, with ages) and ``timeframe_bias``
+    (the model's per-timeframe bias, in plan order).
+    """
+    # Validate the frame list before touching the provider, so a
+    # malformed call is a 422 even with no provider configured.
+    if not files:
+        raise HTTPException(
+            status_code=422, detail="At least one chart image is required."
+        )
+    if not (len(files) == len(timeframes) == len(age_seconds)):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Each chart needs one timeframe and one age: got "
+                f"{len(files)} files, {len(timeframes)} timeframes, "
+                f"{len(age_seconds)} ages."
+            ),
+        )
+    if len(set(timeframes)) != len(timeframes):
+        raise HTTPException(
+            status_code=422,
+            detail="Each timeframe may appear only once per call.",
+        )
+    if any(age < 0 for age in age_seconds):
+        raise HTTPException(
+            status_code=422, detail="Snapshot ages cannot be negative."
+        )
+    images: list[tuple[bytes, str, str]] = []
+    for file in files:
+        if file.content_type not in ALLOWED_IMAGE_TYPES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Only PNG or JPEG chart screenshots are accepted "
+                    f"(got {file.content_type or 'unknown type'})."
+                ),
+            )
+        image_bytes = await file.read()
+        if len(image_bytes) == 0:
+            raise HTTPException(
+                status_code=422, detail="Uploaded file is empty."
+            )
+        if len(image_bytes) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Chart screenshot is too large ({len(image_bytes)} "
+                    "bytes). Maximum is 10 MB."
+                ),
+            )
+        images.append(
+            (image_bytes, file.content_type, file.filename or "chart")
+        )
+
+    if provider is None:
+        # No provider configured: honest 503, never a fabricated
+        # analysis. Checked after upload validation so a bad upload
+        # is still a 422.
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED_MESSAGE)
+
+    if strategy_id is not None:
+        plan = store.get(strategy_id)
+        if plan is None:
+            raise HTTPException(status_code=404, detail="strategy plan not found")
+    else:
+        plan = store.get_active()
+        if plan is None:
+            raise HTTPException(
+                status_code=404, detail="no active trading plan"
+            )
+
+    # Every frame must be a timeframe the plan actually lists, and
+    # the live frame must be one of them. Unknown or duplicate
+    # timeframes are a client error, not a guess.
+    plan_order = {tf: i for i, tf in enumerate(plan.timeframes)}
+    unknown = [tf for tf in timeframes if tf not in plan_order]
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Unknown timeframe(s) for this plan: "
+                + ", ".join(unknown)
+                + f". The plan lists: {', '.join(plan.timeframes)}."
+            ),
+        )
+    if live_timeframe not in plan_order:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Live timeframe {live_timeframe!r} is not in this "
+                f"plan's timeframes: {', '.join(plan.timeframes)}."
+            ),
+        )
+
+    # Sort into the plan's timeframe order (highest first) whatever
+    # order the client sent — the model must read top-down.
+    order = sorted(
+        range(len(files)), key=lambda i: plan_order[timeframes[i]]
+    )
+    frames = [
+        MultiTimeframeFrame(
+            timeframe=timeframes[i],
+            age_seconds=age_seconds[i],
+            live=timeframes[i] == live_timeframe
+            and age_seconds[i] == 0,
+        )
+        for i in order
+    ]
+    vision_images = [
+        VisionImage(
+            image_bytes=images[i][0],
+            mime_type=images[i][1],
+            label=frame_label(frames[k]),
+        )
+        for k, i in enumerate(order)
+    ]
+
+    prompt = build_multitimeframe_prompt(plan, frames)
+    try:
+        raw = await run_in_threadpool(
+            provider.analyse_multi, vision_images, prompt
+        )
+    except VisionParseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "The vision model returned output that could not be read "
+                f"as structured data. No verdict was produced. ({exc})"
+            ),
+        ) from exc
+    except VisionProviderError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"The vision provider failed: {exc}"
+        ) from exc
+    try:
+        reading = parse_vision_reading(raw)
+    except VisionParseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "The vision model returned JSON that does not match the "
+                "required reading schema. No verdict was produced. ({exc})"
+            ),
+        ) from exc
+
+    final = finalise_reading(
+        reading,
+        plan,
+        account_balance=account_balance,
+        risk_percent=risk_percent,
+        pip_size=pip_size,
+        pip_value_per_lot=pip_value_per_lot,
+    )
+    verdict = final["verdict"]
+    reasons = final["reasons"]
+    levels = final["levels"]
+    risk_numbers = final["risk"]
+    vetoes = final["vetoes"]
+    frame_records = [
+        {
+            "timeframe": frame.timeframe,
+            "age_seconds": frame.age_seconds,
+            "live": frame.live,
+        }
+        for frame in frames
+    ]
+    bias_records = [item.model_dump() for item in reading.timeframe_bias]
+
+    record = analysis_store.record(
+        {
+            "filename": images[order[0]][2],
+            "size_bytes": sum(len(image[0]) for image in images),
+            "content_type": images[order[0]][1],
+            "strategy_id": plan.id,
+            "strategy_name": plan.name,
+            "instrument": reading.instrument,
+            "timeframe": live_timeframe,
+            "frames": frame_records,
+            "timeframe_bias": bias_records,
+            "verdict": verdict,
+            "direction": reading.direction,
+            "checklist": [item.model_dump() for item in reading.checklist],
+            "model_proposed_levels": {
+                "entry": reading.entry,
+                "stop_loss": reading.stop_loss,
+                "take_profit": reading.take_profit,
+            },
+            "levels": levels,
+            "risk": risk_numbers,
+            "vetoes": vetoes,
+            "reasons": reasons,
+        }
+    )
+    # Same notification rule as the single-image endpoint.
+    if verdict in ("BUY", "SELL") and levels is not None and risk_numbers is not None:
+        _emit_notification(
+            notification_store,
+            type=NotificationType.ANALYSIS,
+            title=(
+                f"{verdict} {reading.instrument} {live_timeframe} — "
+                "chart analysis approved"
+            ),
+            body=(
+                f"Entry {levels['entry']}, stop loss "
+                f"{levels['stop_loss']}, take profit "
+                f"{levels['take_profit']}, risk-to-reward "
+                f"1:{risk_numbers['risk_reward_ratio']}, "
+                f"{risk_numbers['position_size_lots']} lots."
+            ),
+            analysis_id=record["id"],
+        )
+    else:
+        _emit_notification(
+            notification_store,
+            type=NotificationType.ANALYSIS,
+            title=f"NO TRADE — {reading.instrument} {live_timeframe}",
+            body=(
+                "No trade: "
+                + ("; ".join(reasons) if reasons else "no tradable setup")
+            ),
+            analysis_id=record["id"],
+        )
+    return {
+        "id": record["id"],
+        "created_at": record["created_at"],
+        "filename": images[order[0]][2],
+        "verdict": verdict,
+        "direction": reading.direction,
+        "instrument": reading.instrument,
+        "timeframe": live_timeframe,
+        "frames": frame_records,
+        "market_structure": reading.market_structure,
+        "timeframe_bias": bias_records,
         "zones": [zone.model_dump() for zone in reading.zones],
         "checklist": [item.model_dump() for item in reading.checklist],
         "confidence_note": reading.confidence_note,

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import NotificationsPanel from "./NotificationsPanel";
 import {
+  analyseMultiTimeframe,
   analyseScreenshot,
   confirmMonitoringEntry,
   createMonitoringSession,
@@ -17,10 +18,18 @@ import {
   resetMonitoringSession,
   stopMonitoringSession,
   type AnalysisRecord,
+  type AnalysisTimeframeBias,
   type MonitoringSession,
   type TradePlan,
   type TradingPlan,
 } from "../lib/api";
+import {
+  framesWithFiles,
+  orderFrames,
+  otherTimeframes,
+  snapshotAgeSeconds,
+  type TimeframeSnapshot,
+} from "../lib/multi-timeframe";
 import {
   canvasToJpegFile,
   displayStatusForState,
@@ -133,11 +142,65 @@ export default function MonitoringTab() {
   const [liveConfidence, setLiveConfidence] = useState<string | null>(null);
   const [liveRr, setLiveRr] = useState<number | null>(null);
 
+  // Multi-timeframe top-down analysis (Feature 2).
+  //
+  // The active plan lists timeframes in order (highest first). The
+  // trader picks which one the shared screen shows; for each other
+  // timeframe they tap "Capture" to store a snapshot (JPEG from the
+  // shared video) with a timestamp. When the monitor fires an AI
+  // call, the live frame plus all snapshots go in ONE call, labelled
+  // with timeframe and age, and the backend reads them top-down
+  // (highest first, HTF wins conflicts). Snapshots live in frontend
+  // state for the session only — they are never persisted; the
+  // backend's analysis log records the frames and ages sent.
+  const [liveTimeframe, setLiveTimeframe] = useState("");
+  const [snapshots, setSnapshots] = useState<TimeframeSnapshot[]>([]);
+  const [liveBias, setLiveBias] = useState<AnalysisTimeframeBias[] | null>(
+    null
+  );
+  const snapshotsRef = useRef<TimeframeSnapshot[]>([]);
+  const liveTimeframeRef = useRef("");
+  const strategiesRef = useRef<TradingPlan[]>([]);
+
+  // The plan's timeframes for the selected session, in order
+  // (highest first). Falls back to the session's own timeframe.
+  const planTimeframes = useCallback((): string[] => {
+    const session = selectedRef.current;
+    if (!session) return [];
+    const plan = strategiesRef.current.find(
+      (p) => p.id === session.strategy_id
+    );
+    return plan && plan.timeframes.length > 0
+      ? plan.timeframes
+      : [session.timeframe];
+  }, []);
+
   // The interval reads the session through a ref so it never works
   // on a stale closure after the trader picks another session.
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
+
+  // The interval also reads the snapshots, live timeframe and plans
+  // through refs for the same reason.
+  useEffect(() => {
+    snapshotsRef.current = snapshots;
+  }, [snapshots]);
+  useEffect(() => {
+    liveTimeframeRef.current = liveTimeframe;
+  }, [liveTimeframe]);
+  useEffect(() => {
+    strategiesRef.current = strategies;
+  }, [strategies]);
+
+  // A new session gets a fresh top-down setup: the live timeframe
+  // defaults to the session's timeframe, snapshots are cleared.
+  useEffect(() => {
+    if (!selected) return;
+    setLiveTimeframe(selected.timeframe);
+    setSnapshots([]);
+    setLiveBias(null);
+  }, [selected?.id]);
 
   const stopLiveShare = useCallback(() => {
     if (intervalRef.current !== null) {
@@ -153,6 +216,9 @@ export default function MonitoringTab() {
     monitorRef.current?.stop();
     prevFingerprintRef.current = null;
     inFlightRef.current = false;
+    // Snapshots are pictures of a chart that has since moved on:
+    // a new share starts with a clean top-down set.
+    setSnapshots([]);
     setLiveActive(false);
     setLiveCountdownS(null);
   }, []);
@@ -206,11 +272,30 @@ export default function MonitoringTab() {
       if (!file) {
         throw new Error("Could not capture a frame from the shared screen.");
       }
-      // Analyse against THIS session's plan, not whatever plan is
-      // active — the tick below re-validates against the same plan.
-      const result = await analyseScreenshot(file, {
-        strategy_id: session.strategy_id,
-      });
+      // Feature 2: when snapshots exist, the live frame plus all
+      // snapshots go in ONE multi-timeframe call (top-down, highest
+      // first). Otherwise the single-image call, exactly as before.
+      const frames = orderFrames(
+        planTimeframes(),
+        snapshotsRef.current,
+        liveTimeframeRef.current || session.timeframe,
+        now
+      );
+      const paired = framesWithFiles(frames, snapshotsRef.current, file);
+      const result =
+        paired !== null && frames.length > 1
+          ? await analyseMultiTimeframe(
+              paired.map(({ frame, file: f }) => ({
+                file: f,
+                timeframe: frame.timeframe,
+                ageSeconds: frame.ageSeconds,
+              })),
+              liveTimeframeRef.current || session.timeframe,
+              { strategy_id: session.strategy_id }
+            )
+          : await analyseScreenshot(file, {
+              strategy_id: session.strategy_id,
+            });
       const updated = await monitoringTick(session.id, {
         screenshot_analysis_id: result.id,
       });
@@ -220,6 +305,7 @@ export default function MonitoringTab() {
       );
       setLiveAiCalls(monitor.aiCalls);
       setLiveConfidence(result.confidence_note || null);
+      setLiveBias(result.timeframe_bias ?? null);
       setLiveRr(
         result.risk
           ? result.risk.risk_reward_ratio
@@ -295,6 +381,39 @@ export default function MonitoringTab() {
       );
     }
   }, [handleShareEnded, liveTick]);
+
+  // Capture the current shared frame as the snapshot for one
+  // timeframe. Replaces any earlier snapshot for that timeframe —
+  // the newest picture of that timeframe is the one the model
+  // should see. Snapshots only exist for timeframes other than the
+  // live one; the live frame is captured fresh on every AI call.
+  const captureSnapshot = useCallback(async (timeframe: string) => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas || !liveActive) {
+      setLiveError("Start screen share first, then capture a snapshot.");
+      return;
+    }
+    const fingerprint = drawVideoFrame(video, canvas);
+    if (!fingerprint) {
+      setLiveError("The shared screen has no frame yet — try again.");
+      return;
+    }
+    const file = await canvasToJpegFile(canvas, `${timeframe}.jpg`);
+    if (!file) {
+      setLiveError("Could not capture a snapshot from the shared screen.");
+      return;
+    }
+    setSnapshots((prev) => [
+      ...prev.filter((s) => s.timeframe !== timeframe),
+      { timeframe, file, capturedAtMs: Date.now() },
+    ]);
+    setLiveError(null);
+  }, [liveActive]);
+
+  const clearSnapshot = useCallback((timeframe: string) => {
+    setSnapshots((prev) => prev.filter((s) => s.timeframe !== timeframe));
+  }, []);
 
   const loadSessions = useCallback(async () => {
     try {
@@ -774,8 +893,11 @@ export default function MonitoringTab() {
               Share your chart window and the AI reads it once a second
               — but it only calls the AI when the chart changed and at
               least 20s passed since the last call (8s while a trade is
-              open or the status is GET READY). A failed call never
-              stops the loop. Nothing here ever places a trade.
+              open or the status is GET READY). Pick the timeframe on
+              the shared screen, capture snapshots of the other
+              timeframes in the plan, and the next AI call reads them
+              all top-down in one call. A failed call never stops the
+              loop. Nothing here ever places a trade.
             </p>
             {!liveActive && (
               <button
@@ -794,6 +916,86 @@ export default function MonitoringTab() {
               <p style={{ color: "#b3261e" }}>{liveError}</p>
             )}
             {liveNote && <p style={{ fontSize: 14 }}>{liveNote}</p>}
+            <div style={{ marginTop: 12 }}>
+              <label style={{ ...labelStyle, marginBottom: 8 }}>
+                Timeframe on the shared screen (live frame)
+                <select
+                  style={inputStyle}
+                  value={liveTimeframe || selected.timeframe}
+                  onChange={(e) => setLiveTimeframe(e.target.value)}
+                >
+                  {planTimeframes().map((tf) => (
+                    <option key={tf} value={tf}>
+                      {tf}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {otherTimeframes(
+                planTimeframes(),
+                liveTimeframe || selected.timeframe
+              ).length > 0 && (
+                <div style={{ fontSize: 14, marginBottom: 4 }}>
+                  <strong>Other timeframes — capture a snapshot:</strong>{" "}
+                  <span style={{ color: "#555" }}>
+                    switch your chart to that timeframe, then capture.
+                    Each snapshot is labelled with its timeframe and
+                    age, and all of them go to the AI in one call with
+                    the live frame.
+                  </span>
+                  <div style={{ marginTop: 8 }}>
+                    {otherTimeframes(
+                      planTimeframes(),
+                      liveTimeframe || selected.timeframe
+                    ).map((tf) => {
+                      const snap = snapshots.find(
+                        (s) => s.timeframe === tf
+                      );
+                      return (
+                        <span
+                          key={tf}
+                          style={{ display: "inline-block", marginRight: 8, marginBottom: 8 }}
+                        >
+                          <button
+                            style={buttonStyle}
+                            disabled={!liveActive}
+                            onClick={() => void captureSnapshot(tf)}
+                          >
+                            {snap ? `Retake ${tf}` : `Capture ${tf}`}
+                          </button>{" "}
+                          {snap && (
+                            <>
+                              <span style={{ fontSize: 13 }}>
+                                {tf} ·{" "}
+                                {snapshotAgeSeconds(
+                                  snap.capturedAtMs,
+                                  Date.now()
+                                )}
+                                s ago
+                              </span>{" "}
+                              <button
+                                style={{ ...buttonStyle, padding: "4px 8px" }}
+                                onClick={() => clearSnapshot(tf)}
+                              >
+                                ×
+                              </button>
+                            </>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {snapshots.length > 0 && (
+                    <p style={{ fontSize: 13, color: "#555", margin: "4px 0" }}>
+                      {snapshots.length} snapshot
+                      {snapshots.length > 1 ? "s" : ""} held — the next AI
+                      call sends them with the live frame, highest
+                      timeframe first.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
             <video
               ref={videoRef}
               autoPlay
@@ -830,6 +1032,14 @@ export default function MonitoringTab() {
                       ? "due now"
                       : `in ${liveCountdownS}s`}
                 </p>
+                {liveBias && liveBias.length > 0 && (
+                  <p style={{ fontSize: 13, margin: "4px 0" }}>
+                    <strong>Per-timeframe bias:</strong>{" "}
+                    {liveBias
+                      .map((b) => `${b.timeframe} ${b.bias}`)
+                      .join(" · ")}
+                  </p>
+                )}
               </div>
             )}
           </div>

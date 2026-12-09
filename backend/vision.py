@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
@@ -49,15 +50,41 @@ class VisionParseError(Exception):
     """The model returned output that is not valid structured JSON."""
 
 
+@dataclass
+class VisionImage:
+    """One chart image sent to the model, with its label.
+
+    ``label`` names the image in the message — e.g. "D1 — captured
+    45s ago" or "M15 — live frame" — so the model can tell the
+    frames apart in a multi-timeframe call. Empty for a plain
+    single-image call, where there is nothing to distinguish.
+    """
+
+    image_bytes: bytes
+    mime_type: str
+    label: str = ""
+
+
 class VisionProvider(Protocol):
-    """One chart image + one prompt in, one parsed JSON object out."""
+    """Chart images + one prompt in, one parsed JSON object out."""
 
     def analyse(self, image_bytes: bytes, mime_type: str, prompt: str) -> dict:
-        """Send the chart to the model and return its parsed JSON output.
+        """Send one chart to the model and return its parsed JSON output.
 
         Raises:
             VisionParseError: the model returned malformed JSON.
             VisionProviderError: the provider call itself failed.
+        """
+        ...
+
+    def analyse_multi(
+        self, images: list[VisionImage], prompt: str
+    ) -> dict:
+        """Send several labelled charts in one call and return parsed JSON.
+
+        The images arrive in the order given (highest timeframe first
+        for a multi-timeframe call); each is preceded in the message
+        by its label text. Same raises as :meth:`analyse`.
         """
         ...
 
@@ -84,24 +111,40 @@ class OpenAICompatibleVisionProvider:
         self.timeout_seconds = timeout_seconds
 
     def analyse(self, image_bytes: bytes, mime_type: str, prompt: str) -> dict:
-        data_url = (
-            f"data:{mime_type};base64,"
-            f"{base64.b64encode(image_bytes).decode('ascii')}"
+        """One chart, no label — the single-image call (Phase 2)."""
+        return self.analyse_multi(
+            [VisionImage(image_bytes, mime_type)], prompt
         )
+
+    def analyse_multi(
+        self, images: list[VisionImage], prompt: str
+    ) -> dict:
+        """Several labelled charts in one call.
+
+        One user message: the prompt text, then per image a label
+        text part (when the image has one) followed by the image as
+        a base64 data URL. The order is the caller's order — for a
+        multi-timeframe call that is highest timeframe first, so the
+        model reads top-down.
+        """
+        if not images:
+            raise VisionProviderError(
+                "vision provider called with no images"
+            )
+        content: list[dict] = [{"type": "text", "text": prompt}]
+        for image in images:
+            if image.label:
+                content.append({"type": "text", "text": image.label})
+            data_url = (
+                f"data:{image.mime_type};base64,"
+                f"{base64.b64encode(image.image_bytes).decode('ascii')}"
+            )
+            content.append(
+                {"type": "image_url", "image_url": {"url": data_url}}
+            )
         payload = {
             "model": self.model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": data_url},
-                        },
-                    ],
-                }
-            ],
+            "messages": [{"role": "user", "content": content}],
             "response_format": {"type": "json_object"},
             "temperature": 0,
         }
@@ -125,12 +168,12 @@ class OpenAICompatibleVisionProvider:
                 f"{resp.text[:500]}"
             )
         try:
-            content = resp.json()["choices"][0]["message"]["content"]
+            content_text = resp.json()["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise VisionParseError(
                 "vision provider returned a response without readable content"
             ) from exc
-        return _parse_model_json(content)
+        return _parse_model_json(content_text)
 
     @classmethod
     def from_env(cls) -> "OpenAICompatibleVisionProvider":

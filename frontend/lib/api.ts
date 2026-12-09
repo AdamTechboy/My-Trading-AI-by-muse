@@ -251,6 +251,18 @@ export interface AnalysisRisk {
   position_size_lots: number;
 }
 
+export interface AnalysisTimeframeBias {
+  timeframe: string;
+  bias: string;
+  reason: string;
+}
+
+export interface AnalysisFrame {
+  timeframe: string;
+  age_seconds: number;
+  live: boolean;
+}
+
 export interface AnalysisResult {
   id: string;
   created_at: string;
@@ -259,7 +271,11 @@ export interface AnalysisResult {
   direction: "BUY" | "SELL" | "NONE";
   instrument: string;
   timeframe: string;
+  // Feature 2: what was sent (frames, with ages) and the model's
+  // per-timeframe bias, in plan order. Absent on old responses.
+  frames?: AnalysisFrame[];
   market_structure: string;
+  timeframe_bias?: AnalysisTimeframeBias[];
   zones: VisionZone[];
   checklist: VisionChecklistItem[];
   confidence_note: string;
@@ -323,6 +339,49 @@ export async function listAnalyses(limit = 20): Promise<AnalysisRecord[]> {
     `/analyses?limit=${limit}`
   );
   return body.analyses;
+}
+
+// ----------------------------------------------------------------------
+// Multi-timeframe analysis (Feature 2)
+//
+// One call sends the live frame plus one captured snapshot per other
+// timeframe in the plan, each labelled with its timeframe and age.
+// The backend sorts them into the plan's timeframe order (highest
+// first) and reads top-down; the response carries the per-timeframe
+// bias alongside the usual verdict.
+// ----------------------------------------------------------------------
+
+export interface MultiTimeframeFrameInput {
+  file: File;
+  timeframe: string;
+  ageSeconds: number;
+}
+
+export async function analyseMultiTimeframe(
+  frames: MultiTimeframeFrameInput[],
+  liveTimeframe: string,
+  opts: AnalyseOptions = {}
+): Promise<AnalysisResult> {
+  const form = new FormData();
+  for (const frame of frames) {
+    form.append("files", frame.file);
+    form.append("timeframes", frame.timeframe);
+    form.append("age_seconds", String(frame.ageSeconds));
+  }
+  form.append("live_timeframe", liveTimeframe);
+  if (opts.strategy_id) form.append("strategy_id", opts.strategy_id);
+  if (opts.account_balance !== undefined)
+    form.append("account_balance", String(opts.account_balance));
+  if (opts.risk_percent !== undefined)
+    form.append("risk_percent", String(opts.risk_percent));
+  if (opts.pip_size !== undefined)
+    form.append("pip_size", String(opts.pip_size));
+  if (opts.pip_value_per_lot !== undefined)
+    form.append("pip_value_per_lot", String(opts.pip_value_per_lot));
+  return request<AnalysisResult>("/analysis/multi-timeframe", {
+    method: "POST",
+    body: form,
+  });
 }
 
 // ----------------------------------------------------------------------

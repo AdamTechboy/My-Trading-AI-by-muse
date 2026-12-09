@@ -7,12 +7,14 @@ override in tests — production code paths never use it unless it is
 explicitly injected.
 
 The last prompt it received is kept on ``last_prompt`` so tests can
-assert the prompt was built from the active plan.
+assert the prompt was built from the active plan. For multi-image
+calls the images it received are kept on ``last_images`` as
+``(size_bytes, mime_type, label)`` tuples, in the order sent.
 """
 
 from __future__ import annotations
 
-from vision import VisionParseError
+from vision import VisionImage, VisionParseError
 
 
 class MockVisionProvider:
@@ -29,11 +31,24 @@ class MockVisionProvider:
         self.last_prompt: str | None = None
         self.last_mime_type: str | None = None
         self.last_image_size: int | None = None
+        self.last_images: list[tuple[int, str, str]] = []
 
     def analyse(self, image_bytes: bytes, mime_type: str, prompt: str) -> dict:
+        return self.analyse_multi(
+            [VisionImage(image_bytes, mime_type)], prompt
+        )
+
+    def analyse_multi(
+        self, images: list[VisionImage], prompt: str
+    ) -> dict:
         self.last_prompt = prompt
-        self.last_mime_type = mime_type
-        self.last_image_size = len(image_bytes)
+        self.last_images = [
+            (len(img.image_bytes), img.mime_type, img.label)
+            for img in images
+        ]
+        if images:
+            self.last_mime_type = images[0].mime_type
+            self.last_image_size = len(images[0].image_bytes)
         if self.raise_parse_error:
             raise VisionParseError(
                 "mock provider: model returned malformed JSON"

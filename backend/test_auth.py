@@ -109,7 +109,8 @@ def _protected_routes() -> list:
 
     Enumerated from the live route table so a route added without
     the auth dependency is caught here, not silently unprotected.
-    51 = the 50 API routes + GET /auth/me.
+    52 = the 51 API routes (incl. POST /analysis/multi-timeframe,
+    Feature 2) + GET /auth/me.
     """
     routes = []
     for route in main.app.routes:
@@ -121,7 +122,7 @@ def _protected_routes() -> list:
             if (method, route.path) in _PUBLIC:
                 continue
             routes.append((method, route.path))
-    assert len(routes) == 51, f"expected 51 protected routes, got {len(routes)}"
+    assert len(routes) == 52, f"expected 52 protected routes, got {len(routes)}"
     return routes
 
 
@@ -214,7 +215,12 @@ def test_tampered_cookie_rejected(client):
     assert _login(client).status_code == 200
     good = client.cookies.get(COOKIE_NAME)
     assert good
-    tampered = good[:-1] + ("A" if good[-1] != "A" else "B")
+    # Corrupt a character in the MIDDLE of the token, not the last
+    # one: the last base64 character of a signature carries unused
+    # padding bits, so flipping it can decode to the same bytes and
+    # still verify. A mid-token flip always changes the signed
+    # payload and must fail verification.
+    tampered = good[:10] + ("A" if good[10] != "A" else "B") + good[11:]
     with TestClient(main.app) as fresh:
         resp = fresh.get(
             "/strategies", headers={"Cookie": f"{COOKIE_NAME}={tampered}"}
