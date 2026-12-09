@@ -8,16 +8,24 @@
       ],
       "excluded_conditions": [],
       "id": "default",
+      "instruments": [
+        "EUR/USD"
+      ],
       "market": "Forex",
       "max_account_risk_percent": 1.0,
       "max_daily_loss_r": 2.0,
       "max_trades_per_day": 3,
       "minimum_rr": 2.0,
       "name": "Default plan",
+      "notes": "",
       "stop_loss_rule": "beyond_invalidation_point",
       "strategy": "Market structure + liquidity + order blocks",
       "strategies": ["ict", "smc"],
       "entry_rules": "",
+      "sessions": [
+        "London",
+        "New York"
+      ],
       "timeframes": [
         "15M",
         "5M"

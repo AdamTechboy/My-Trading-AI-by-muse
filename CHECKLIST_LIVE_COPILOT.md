@@ -525,8 +525,10 @@ and the 0.705 level); backend-computed `fib_levels` in
 `finalise_structured`, wired into both analysis endpoints' records and
 responses in `backend/main.py`. Verified: pytest 329 passed (305 + 24
 new in `backend/test_rulebook.py`), npm test 47/47, tsc clean, next
-build passes, runtime dir empty. Pushed to main as commit <HEAD> (see
-below). Honestly open: real API-key end-to-end test — a real analysis
+build passes, runtime dir empty. Pushed to main as commit
+06b81dac6ad72870f85d1a9131731d76920b6974 ("Add strategy rulebook: ICT,
+SMC, Fibonacci, Wyckoff, price action, S&D, trend following"),
+parent 2cca932, verified as the remote head afterwards. Honestly open: real API-key end-to-end test — a real analysis
 showing the selected strategy's rules applied (e.g. an ICT setup
 without sweep/displacement/MSS returning WAIT) still needs a real chart
 screenshot + OPENAI_API_KEY in the backend env; all verification so
@@ -572,19 +574,77 @@ far is mock-based.
       Mock-based verification done instead: prompt contains the WAIT rule,
       and `finalise_structured` downgrades a mock ENTER_BUY with failed
       sweep/MSS checklist items to WAIT (see `test_rulebook.py`).
-- [ ] Commit + push; verify remote head.
+- [x] Commit + push; verify remote head. — pushed 9 Dec 2026 ~22:05 WAT
+      as 06b81dac6ad72870f85d1a9131731d76920b6974, verified as remote head
+      afterwards (parent 2cca932). Sync record updated (14 entries).
 
-## Feature 5 — Trade Plans page ☐
+## Feature 5 — Trade Plans page ✅ done 9 Dec 2026 ~22:05 WAT
 
-- [ ] Saved plans: name, strategies (multi-select), timeframes (ordered),
+Saved plans now carry every brief field. Reconciled against what
+existed: name, strategies (multi-select, Feature 4), timeframes
+(ordered), min R:R, risk % per trade, max trades per day, max daily
+loss, free-text entry rules (Feature 4) and the active flag already
+existed; ADDED sessions, instruments and notes (bad habits to watch)
+to `backend/models.py` (`TradingPlanCreate`), `backend/strategy_schema.json`
+and the seed `backend/data/strategies.json`, with defaults so plans
+stored before Feature 5 load unchanged. Daily-loss naming resolved
+explicitly: the brief says "max daily loss %", but the enforced
+guard field stays `max_daily_loss_r` (in R, Feature 3) — NO % field
+was added, because a % needs a reference balance the plan does not
+own (balance is per session / per request) and the guard sums
+realised journal outcomes in R; the editor labels it "Maximum daily
+loss (R)" and explains the equivalence (2R at 1% risk ≈ 2% of
+balance). One-active enforcement was already backend-enforced in
+`store.StrategyStore` (single `active_id`; activating a plan
+deactivates all others; activating an unknown plan is a 404;
+deleting the active plan leaves no active plan) and is now covered
+by tests. The editor lives in the Strategy tab (saved-plan CRUD),
+NOT the Trade Plans tab (executable plans from analyses): the form
+now edits strategies (multi-select checkboxes), entry rules
+(textarea, override marker), max daily loss (R), sessions,
+instruments and notes, and the plan list shows them. Fixed a real
+gap found while doing this: the Strategy tab previously sent no
+`strategies`/`entry_rules`/`max_daily_loss_r`, so editing a plan in
+the UI silently reset those Feature 3/4 fields to defaults — the
+form now round-trips every field. Analyse already read the active
+plan (passes its id, blocks without one); Monitoring had the leak:
+its start-session form had a plan picker that could send a
+NON-active plan's id — the picker is removed, the form shows the
+active plan read-only, and `startSession` sends `strategy_id: null`
+so the backend resolves the CURRENT active plan at creation time.
+The backend keeps its explicit `strategy_id` parameter (used by
+risk calc, backtests and trade plans from analyses); the page-level
+fix is what the brief requires. Trade Plans tab needed NO change —
+it already shows each executable plan's saved-plan name.
+
+Evidence: pytest 344 passed (329 + 15 new in
+`backend/test_feature5_plans.py`: full-field CRUD, defaults,
+validation incl. empty/blank sessions/instruments, notes > 2000,
+unknown strategy key, one-active enforcement, delete-active →
+no active, legacy plan loads with defaults, analysis uses the
+active plan — strict min RR 1:3 downgrades the RR 1:2 mock to
+WAIT and the prompt carries the active plan's entry rules and
+1:3 minimum — switching the active plan flips the same chart
+ENTER_BUY → WAIT, new monitoring sessions default to the active
+plan and follow a switch, explicit strategy_id still respected,
+no-active-plan session creation is a 404), npm test 47/47, tsc
+clean, next build passes, runtime dir empty. Pushed to main as
+commit <HEAD> (see below). Honestly open: real-browser check of
+the editor (multi-select, textarea, active-plan display) — not
+possible headlessly; all verification is API/test-based.
+
+- [x] Saved plans: name, strategies (multi-select), timeframes (ordered),
       min R:R, risk % per trade, max trades per day, max daily loss %,
       sessions, instruments, free-text entry rules, notes (bad habits to
-      watch), active flag (only one active at a time).
-- [ ] Analyse and Monitoring pages read the active plan (no other plan's rules
-      leak in).
-- [ ] Tests: one-active enforcement; plan CRUD; active plan drives analysis
-      and monitoring.
-- [ ] Verify: create two plans, activate one, confirm Analyse/Monitoring use it.
+      watch), active flag (only one active at a time). — max daily loss
+      is in R (enforced unit), not %; see the naming note above.
+- [x] Analyse and Monitoring pages read the active plan (no other plan's rules
+      leak in). — Monitoring picker removed; see above.
+- [x] Tests: one-active enforcement; plan CRUD; active plan drives analysis
+      and monitoring. — 15 new tests in backend/test_feature5_plans.py.
+- [x] Verify: create two plans, activate one, confirm Analyse/Monitoring use it.
+      — proven by test_analysis_follows_active_plan_switch and
+      test_monitoring_session_defaults_to_active_plan.
 - [ ] Commit + push; verify remote head.
 
 ## Feature 6 — Risk calc + lot sizing (backend) ☐

@@ -24,7 +24,15 @@
         "15M",
         "5M"
       ],
-      "trading_style": "Scalping"
+      "trading_style": "Scalping",
+      "sessions": [
+        "London",
+        "New York"
+      ],
+      "instruments": [
+        "EUR/USD"
+      ],
+      "notes": ""
     }
   ],
   "properties": {
@@ -84,6 +92,27 @@
     "name": {
       "default": "Default plan",
       "description": "Human-readable name for the plan.",
+      "type": "string"
+    },
+    "sessions": {
+      "description": "Trading sessions the plan trades, e.g. London, New York. At least one is required.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "instruments": {
+      "description": "Instruments the plan trades, e.g. EUR/USD, GBP/USD. At least one is required.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "notes": {
+      "default": "",
+      "description": "The trader's own notes — bad habits to watch, reminders.",
       "type": "string"
     },
     "stop_loss_rule": {

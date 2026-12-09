@@ -77,7 +77,14 @@ export default function MonitoringTab() {
   // Start-session form.
   const [strategies, setStrategies] = useState<TradingPlan[]>([]);
   const [tradePlans, setTradePlans] = useState<TradePlan[]>([]);
-  const [strategyId, setStrategyId] = useState("");
+  // The active plan, shown read-only in the form. New sessions
+  // ALWAYS use the active plan (Feature 5): the backend resolves
+  // it at creation time from `strategy_id: null`, so switching the
+  // active plan on the Strategy tab takes effect for the next
+  // session without reloading this page. There used to be a plan
+  // picker here — it let a non-active plan's rules drive a
+  // session, which the brief forbids.
+  const [activePlan, setActivePlan] = useState<TradingPlan | null>(null);
   const [tradePlanId, setTradePlanId] = useState("");
   const [instrument, setInstrument] = useState("EUR/USD");
   const [timeframe, setTimeframe] = useState("15M");
@@ -453,7 +460,7 @@ export default function MonitoringTab() {
     getActiveStrategy()
       .then((plan) => {
         if (plan) {
-          setStrategyId(plan.id);
+          setActivePlan(plan);
           setEntryConditions(plan.entry_conditions);
         }
       })
@@ -485,7 +492,10 @@ export default function MonitoringTab() {
         .map(Number)
         .filter((n) => Number.isFinite(n));
       const session = await createMonitoringSession({
-        strategy_id: strategyId || null,
+        // null: the backend resolves the CURRENT active plan at
+        // creation time. Never send a stored plan id here — a
+        // session must never run on a non-active plan's rules.
+        strategy_id: null,
         trade_plan_id: tradePlanId || null,
         instrument: instrument.trim() || null,
         timeframe: timeframe.trim() || null,
@@ -615,25 +625,16 @@ export default function MonitoringTab() {
           }}
         >
           <h3 style={{ marginTop: 0 }}>Start a monitoring session</h3>
-          <label style={labelStyle}>
-            Trading plan
-            <select
-              style={inputStyle}
-              value={strategyId}
-              onChange={(e) => {
-                setStrategyId(e.target.value);
-                const plan = strategies.find((p) => p.id === e.target.value);
-                if (plan) setEntryConditions(plan.entry_conditions);
-              }}
-            >
-              <option value="">Active plan</option>
-              {strategies.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.strategy})
-                </option>
-              ))}
-            </select>
-          </label>
+          <p style={{ fontSize: 14, margin: "0 0 12px" }}>
+            Trading plan:{" "}
+            <strong>
+              {activePlan
+                ? `${activePlan.name} (${activePlan.strategy})`
+                : "active plan"}
+            </strong>{" "}
+            — new sessions always use the active plan. Change it on
+            the Strategy tab.
+          </p>
           <label style={labelStyle}>
             Trade plan to manage (optional)
             <select

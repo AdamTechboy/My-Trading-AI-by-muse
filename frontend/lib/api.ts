@@ -19,12 +19,25 @@ export interface TradingPlan {
   market: string;
   timeframes: string[];
   strategy: string;
+  // Rulebook strategies the plan selects (Feature 4). Empty means
+  // "derive from the legacy `strategy` text".
+  strategies: string[];
+  // The trader's own entry rules — these override generic rules.
+  entry_rules: string;
   entry_conditions: string[];
   excluded_conditions: string[];
   stop_loss_rule: string;
   minimum_rr: number;
   max_account_risk_percent: number;
   max_trades_per_day: number;
+  // Maximum net loss for the day, in R — the enforced unit
+  // (Feature 3 hard guard). There is deliberately no % field: a %
+  // would need a reference balance the plan does not own.
+  max_daily_loss_r: number;
+  sessions: string[];
+  instruments: string[];
+  // The trader's own notes — bad habits to watch, reminders.
+  notes: string;
   active: boolean;
 }
 
@@ -34,12 +47,18 @@ export interface TradingPlanInput {
   market: string;
   timeframes: string[];
   strategy: string;
+  strategies: string[];
+  entry_rules: string;
   entry_conditions: string[];
   excluded_conditions: string[];
   stop_loss_rule: string;
   minimum_rr: number;
   max_account_risk_percent: number;
   max_trades_per_day: number;
+  max_daily_loss_r: number;
+  sessions: string[];
+  instruments: string[];
+  notes: string;
 }
 
 export interface RiskCalculation {

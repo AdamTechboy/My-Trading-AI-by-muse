@@ -563,7 +563,36 @@ class TradingPlanCreate(BaseModel):
     # guards take no new entries — ENTER downgrades to WAIT, or to
     # STOP TRADING while a trade is open. 2.0R is the default; the
     # trader changes it on the plan, never per call.
+    #
+    # Feature 5 naming note: the brief calls this "max daily loss %",
+    # but R is the enforced unit and stays canonical — the guard sums
+    # realised journal outcomes in R, and a % would need a reference
+    # balance the plan does not own (balance is per session / per
+    # request). No separate % field is stored: at 1% risk per trade,
+    # 2R is 2% of the balance; the editor says so. Do not add a %
+    # field without also changing the Feature 3 guard to enforce it.
     max_daily_loss_r: float = Field(default=2.0, gt=0)
+    # Trading sessions the plan trades (Feature 5). Free-form names
+    # the trader recognises — "London", "New York", "Asian". The
+    # rulebook's killzones are London and New York, so those are the
+    # defaults. A plan that trades no session is meaningless, so at
+    # least one is required.
+    sessions: list[str] = Field(default=["London", "New York"], min_length=1)
+    # Instruments the plan trades, e.g. ["EUR/USD", "GBP/USD"].
+    instruments: list[str] = Field(default=["EUR/USD"], min_length=1)
+    # The trader's own notes — bad habits to watch, reminders.
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("sessions", "instruments", mode="after")
+    @classmethod
+    def _validate_list_items(cls, value: list[str]) -> list[str]:
+        """Session / instrument entries must be non-blank, short text."""
+        cleaned = [item.strip() for item in value]
+        if any(not item for item in cleaned):
+            raise ValueError("entries must not be blank")
+        if any(len(item) > 50 for item in cleaned):
+            raise ValueError("entries must be 50 characters or fewer")
+        return cleaned
 
 
 class TradingPlan(TradingPlanCreate):
@@ -710,4 +739,7 @@ DEFAULT_PLAN = TradingPlan(
     max_account_risk_percent=1.0,
     max_trades_per_day=3,
     max_daily_loss_r=2.0,
+    sessions=["London", "New York"],
+    instruments=["EUR/USD"],
+    notes="",
 )

@@ -21,6 +21,18 @@ const STOP_LOSS_RULES = [
   "atr_multiple",
 ];
 
+// Rulebook strategies (Feature 4) — keys and labels mirror
+// backend/rulebook.py RULEBOOK_NAMES, in the same order.
+const RULEBOOK_STRATEGIES = [
+  { key: "ict", label: "ICT (Inner Circle Trader)" },
+  { key: "smc", label: "SMC (Smart Money Concepts)" },
+  { key: "price_action", label: "Price action" },
+  { key: "supply_demand", label: "Supply and demand" },
+  { key: "fibonacci", label: "Fibonacci" },
+  { key: "wyckoff", label: "Wyckoff" },
+  { key: "trend_following", label: "Trend following" },
+];
+
 // The brief's example plan — the form defaults.
 const DEFAULT_FORM: TradingPlanInput = {
   name: "Default plan",
@@ -28,12 +40,18 @@ const DEFAULT_FORM: TradingPlanInput = {
   market: "Forex",
   timeframes: ["15M", "5M"],
   strategy: "Market structure + liquidity + order blocks",
+  strategies: ["ict", "smc"],
+  entry_rules: "",
   entry_conditions: ["liquidity_sweep", "market_structure_shift"],
   excluded_conditions: [],
   stop_loss_rule: "beyond_invalidation_point",
   minimum_rr: 2.0,
   max_account_risk_percent: 1.0,
   max_trades_per_day: 3,
+  max_daily_loss_r: 2.0,
+  sessions: ["London", "New York"],
+  instruments: ["EUR/USD"],
+  notes: "",
 };
 
 const inputStyle: React.CSSProperties = {
@@ -123,15 +141,33 @@ export default function StrategyTab() {
       market: plan.market,
       timeframes: plan.timeframes,
       strategy: plan.strategy,
+      // Plans saved before Feature 4/5 lack these fields; the
+      // backend fills defaults on read, but guard anyway so an
+      // edit never wipes them back to empty.
+      strategies: plan.strategies ?? [],
+      entry_rules: plan.entry_rules ?? "",
       entry_conditions: plan.entry_conditions,
       excluded_conditions: plan.excluded_conditions,
       stop_loss_rule: plan.stop_loss_rule,
       minimum_rr: plan.minimum_rr,
       max_account_risk_percent: plan.max_account_risk_percent,
       max_trades_per_day: plan.max_trades_per_day,
+      max_daily_loss_r: plan.max_daily_loss_r ?? 2.0,
+      sessions: plan.sessions ?? ["London", "New York"],
+      instruments: plan.instruments ?? ["EUR/USD"],
+      notes: plan.notes ?? "",
     });
     setNotice(null);
     window.scrollTo({ top: 0 });
+  }
+
+  function toggleStrategy(key: string) {
+    setForm((prev) => ({
+      ...prev,
+      strategies: prev.strategies.includes(key)
+        ? prev.strategies.filter((k) => k !== key)
+        : [...prev.strategies, key],
+    }));
   }
 
   async function handleActivate(id: string, name: string) {
@@ -252,6 +288,42 @@ export default function StrategyTab() {
             required
           />
         </label>
+        <fieldset
+          style={{
+            border: "1px solid #ccc",
+            borderRadius: 6,
+            padding: 12,
+            marginBottom: 12,
+          }}
+        >
+          <legend style={{ fontSize: 14 }}>
+            Rulebook strategies — only these are injected into the AI
+            prompt (empty means derive from the strategy text above)
+          </legend>
+          {RULEBOOK_STRATEGIES.map((s) => (
+            <label
+              key={s.key}
+              style={{ display: "block", fontSize: 14, marginBottom: 4 }}
+            >
+              <input
+                type="checkbox"
+                checked={form.strategies.includes(s.key)}
+                onChange={() => toggleStrategy(s.key)}
+              />{" "}
+              {s.label}
+            </label>
+          ))}
+        </fieldset>
+        <label style={labelStyle}>
+          Your own entry rules — in your own words. These OVERRIDE the
+          generic rulebook rules wherever they disagree.
+          <textarea
+            style={{ ...inputStyle, minHeight: 64, resize: "vertical" }}
+            value={form.entry_rules}
+            onChange={(e) => set("entry_rules", e.target.value)}
+            placeholder="e.g. Only trade after a liquidity sweep and a market structure shift. Never trade into high-impact news."
+          />
+        </label>
         <label style={labelStyle}>
           Entry conditions — all must be true (comma-separated)
           <input
@@ -320,6 +392,49 @@ export default function StrategyTab() {
             required
           />
         </label>
+        <label style={labelStyle}>
+          Maximum daily loss (R) — when today&apos;s closed trades net
+          to this loss, no new entries are taken. In R, not %: the
+          guard sums realised outcomes in R, and a % would need a
+          reference balance the plan doesn&apos;t own. At 1% risk per
+          trade, 2R is about 2% of the balance.
+          <input
+            style={inputStyle}
+            type="number"
+            step="0.5"
+            min="0.5"
+            value={form.max_daily_loss_r}
+            onChange={(e) => set("max_daily_loss_r", Number(e.target.value))}
+            required
+          />
+        </label>
+        <label style={labelStyle}>
+          Trading sessions (comma-separated)
+          <input
+            style={inputStyle}
+            value={form.sessions.join(", ")}
+            onChange={(e) => set("sessions", splitList(e.target.value))}
+            required
+          />
+        </label>
+        <label style={labelStyle}>
+          Instruments (comma-separated)
+          <input
+            style={inputStyle}
+            value={form.instruments.join(", ")}
+            onChange={(e) => set("instruments", splitList(e.target.value))}
+            required
+          />
+        </label>
+        <label style={labelStyle}>
+          Notes — bad habits to watch, reminders to yourself
+          <textarea
+            style={{ ...inputStyle, minHeight: 64, resize: "vertical" }}
+            value={form.notes}
+            onChange={(e) => set("notes", e.target.value)}
+            placeholder="e.g. Do not chase. Do not revenge-trade after a loss."
+          />
+        </label>
         <button type="submit" style={buttonStyle} disabled={saving}>
           {saving ? "Saving…" : editingId ? "Save changes" : "Save plan"}
         </button>
@@ -369,6 +484,19 @@ export default function StrategyTab() {
               {plan.trading_style} · {plan.market} · {plan.timeframes.join(" → ")}
               <br />
               Strategy: {plan.strategy}
+              {(plan.strategies ?? []).length > 0 && (
+                <>
+                  {" "}
+                  (
+                  {(plan.strategies ?? [])
+                    .map(
+                      (k) =>
+                        RULEBOOK_STRATEGIES.find((s) => s.key === k)?.label ?? k
+                    )
+                    .join(", ")}
+                  )
+                </>
+              )}
               <br />
               Entry: {plan.entry_conditions.join(", ")}
               {plan.excluded_conditions.length > 0 &&
@@ -376,7 +504,23 @@ export default function StrategyTab() {
               <br />
               Stop loss: {plan.stop_loss_rule.replaceAll("_", " ")} · Min RR 1:
               {plan.minimum_rr} · Max risk {plan.max_account_risk_percent}% ·
-              Max {plan.max_trades_per_day} trades/day
+              Max {plan.max_trades_per_day} trades/day · Max daily loss{" "}
+              {plan.max_daily_loss_r ?? 2.0}R
+              <br />
+              Sessions: {(plan.sessions ?? []).join(", ")} · Instruments:{" "}
+              {(plan.instruments ?? []).join(", ")}
+              {plan.entry_rules && (
+                <>
+                  <br />
+                  Your rules: {plan.entry_rules}
+                </>
+              )}
+              {plan.notes && (
+                <>
+                  <br />
+                  Notes: {plan.notes}
+                </>
+              )}
             </p>
             <button
               style={buttonStyle}
@@ -397,7 +541,11 @@ export default function StrategyTab() {
       <p style={{ fontSize: 13, color: "#555" }}>
         Plans are stored by the backend (JSON file in local dev, Supabase
         when the database is connected). The API rejects invalid plans —
-        minimum RR below 1:1, risk above 100%, or empty entry conditions.
+        minimum RR below 1:1, risk above 100%, daily loss at or below
+        zero, empty entry conditions, sessions or instruments, or an
+        unknown rulebook strategy. The daily loss limit is in R, the
+        unit the guard enforces — there is no % field, because a %
+        would need a reference balance the plan doesn&apos;t own.
       </p>
     </div>
   );
