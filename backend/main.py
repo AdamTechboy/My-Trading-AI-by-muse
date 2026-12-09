@@ -454,6 +454,11 @@ def risk_calculate(req: RiskRequest, store: StrategyStore = Depends(get_store)) 
         max_risk_percent=max_risk_percent,
         pip_size=req.pip_size,
         pip_value_per_lot=req.pip_value_per_lot,
+        symbol=req.symbol,
+        price=req.price,
+        quote_rate=req.quote_rate,
+        tick_value=req.tick_value,
+        tick_size=req.tick_size,
     )
     return {
         "approved": result.approved,
@@ -466,6 +471,11 @@ def risk_calculate(req: RiskRequest, store: StrategyStore = Depends(get_store)) 
         "risk_reward_ratio": result.risk_reward_ratio,
         "risk_amount": result.risk_amount,
         "position_size_lots": result.position_size_lots,
+        "symbol": req.symbol,
+        "pip_size": result.pip_size,
+        "pip_value_per_lot": result.pip_value_per_lot,
+        "rate_needed": result.rate_needed,
+        "rate_needed_reason": result.rate_needed_reason,
         "vetoes": result.vetoes,
         "strategy_enforced": enforced,
     }

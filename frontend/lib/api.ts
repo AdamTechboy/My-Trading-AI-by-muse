@@ -72,6 +72,11 @@ export interface RiskCalculation {
   risk_reward_ratio: number;
   risk_amount: number;
   position_size_lots: number;
+  symbol: string | null;
+  pip_size: number;
+  pip_value_per_lot: number | null;
+  rate_needed: boolean;
+  rate_needed_reason: string | null;
   vetoes: string[];
   strategy_enforced: {
     id: string;
@@ -90,8 +95,17 @@ export interface RiskInput {
   risk_percent: number;
   min_rr?: number;
   max_risk_percent?: number;
-  pip_size: number;
-  pip_value_per_lot: number;
+  // Instrument-aware sizing: send a symbol and the backend derives
+  // pip size and pip value. pip_size / pip_value_per_lot remain as
+  // manual overrides; price is needed for USDxxx pairs, quote_rate
+  // for crosses, tick_value + tick_size (MT5) for indices.
+  symbol?: string;
+  price?: number;
+  quote_rate?: number;
+  tick_value?: number;
+  tick_size?: number;
+  pip_size?: number;
+  pip_value_per_lot?: number;
   strategy_id?: string | null;
 }
 

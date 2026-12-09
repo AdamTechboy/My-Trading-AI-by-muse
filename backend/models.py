@@ -616,8 +616,39 @@ class RiskRequest(BaseModel):
     risk_percent: float = Field(gt=0, le=100)
     min_rr: float = Field(default=2.0, gt=0)
     max_risk_percent: float | None = None
-    pip_size: float = Field(default=0.0001, gt=0)
-    pip_value_per_lot: float = Field(default=10.0, gt=0)
+    # Manual overrides. When omitted, pip size and pip value are
+    # derived from ``symbol`` by the risk engine (JPY 0.01, XAU/USD
+    # 0.1, indices 1; USDxxx pairs divide by ``price``; crosses need
+    # ``quote_rate`` or the MT5 tick value, otherwise the response
+    # carries rate_needed instead of a guessed lot size). With
+    # neither a symbol nor overrides, the historical defaults
+    # 0.0001 / $10.00 apply.
+    pip_size: float | None = Field(default=None, gt=0)
+    pip_value_per_lot: float | None = Field(default=None, gt=0)
+    symbol: str | None = None
+    price: float | None = Field(
+        default=None,
+        gt=0,
+        description="Current price of ``symbol`` — needed to size USDxxx pairs.",
+    )
+    quote_rate: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Price of one unit of the quote currency in account "
+            "currency — needed to size crosses (e.g. GBP/USD for EUR/GBP)."
+        ),
+    )
+    tick_value: float | None = Field(
+        default=None,
+        gt=0,
+        description="MT5 SYMBOL_TRADE_TICK_VALUE for one lot — needed for indices.",
+    )
+    tick_size: float | None = Field(
+        default=None,
+        gt=0,
+        description="MT5 SYMBOL_TRADE_TICK_SIZE — used with tick_value.",
+    )
     strategy_id: str | None = Field(
         default=None,
         description=(

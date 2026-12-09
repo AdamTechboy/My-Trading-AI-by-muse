@@ -578,7 +578,7 @@ far is mock-based.
       as 06b81dac6ad72870f85d1a9131731d76920b6974, verified as remote head
       afterwards (parent 2cca932). Sync record updated (14 entries).
 
-## Feature 5 — Trade Plans page ✅ done 9 Dec 2026 ~22:05 WAT
+## Feature 5 — Trade Plans page ✅ done 9 Dec 2026 ~21:35 WAT
 
 Saved plans now carry every brief field. Reconciled against what
 existed: name, strategies (multi-select, Feature 4), timeframes
@@ -629,7 +629,9 @@ ENTER_BUY → WAIT, new monitoring sessions default to the active
 plan and follow a switch, explicit strategy_id still respected,
 no-active-plan session creation is a 404), npm test 47/47, tsc
 clean, next build passes, runtime dir empty. Pushed to main as
-commit <HEAD> (see below). Honestly open: real-browser check of
+commit 4da8d52fa434aea0816deccc791582247a1b2ccd ("Add full saved-plan
+editor: sessions, instruments, notes, one-active enforcement"),
+parent 06b81da, verified as the remote head afterwards. Honestly open: real-browser check of
 the editor (multi-select, textarea, active-plan display) — not
 possible headlessly; all verification is API/test-based.
 
@@ -645,21 +647,65 @@ possible headlessly; all verification is API/test-based.
 - [x] Verify: create two plans, activate one, confirm Analyse/Monitoring use it.
       — proven by test_analysis_follows_active_plan_switch and
       test_monitoring_session_defaults_to_active_plan.
-- [ ] Commit + push; verify remote head.
+- [x] Commit + push; verify remote head. — pushed 9 Dec 2026 ~21:35 WAT
+      as 4da8d52fa434aea0816deccc791582247a1b2ccd, verified as remote head
+      afterwards (parent 06b81da). Sync record updated (15 entries).
 
-## Feature 6 — Risk calc + lot sizing (backend) ☐
+## Feature 6 — Risk calc + lot sizing (backend) ✅ done 9 Dec 2026 ~22:00 WAT
 
-- [ ] Inputs: balance, risk %, symbol, entry, stop. Outputs: risk amount, stop
+Audited first: the risk engine already had `calculate_trade` with
+vetoes, the entry==SL crash fix, and R:R cases — but it took manual
+pip size / pip value inputs only. There was NO instrument awareness:
+`position_size_lots` used round-to-nearest (could size ABOVE the
+intended risk), no JPY/XAUUSD/index pip sizes, no USDxxx
+divide-by-price, no cross "rate needed". ADDED to
+`backend/risk_engine.py`: `normalize_symbol`,
+`pip_size_for_symbol` (most pairs 0.0001, JPY 0.01, XAU 0.1, indices
+1), `pip_value_per_lot_for` (quote-USD: pip x contract; USDxxx:
+pip x 100,000 / price; crosses: pip x 100,000 x quote_rate; MT5
+tick value path: tick_value x pip / tick_size; XAU contract 100 oz;
+indices return None without a tick value), `rate_needed_reason_for`,
+and `position_size_lots` now floors DOWN to 0.01 lots with a 1e-9
+epsilon (0.29 lots computed as 28.999999999999996 stays 0.29, never
+0.28; 0.50 stays 0.50, never 0.49). `calculate_trade` takes optional
+`symbol`/`price`/`quote_rate`/`tick_value`/`tick_size`; explicit
+pip size/value still override (manual path preserved); when the pip
+value cannot be derived honestly the result carries
+`rate_needed=True` + reason and 0.0 lots — levels, R:R and risk
+amount are still computed, and rate_needed is NOT a veto.
+`RiskRequest` gains the same optional fields (old manual fields now
+optional overrides); `/risk/calculate` returns `symbol`, `pip_size`,
+`pip_value_per_lot`, `rate_needed`, `rate_needed_reason`. The Risk
+Calc tab now sends a symbol (+ price for USDxxx, quote rate for
+crosses, MT5 tick value/size for indices) and shows the pip size /
+pip value used plus a plain "Rate needed" panel; it still does no
+risk maths itself. Veto-wins and the deterministic engine untouched.
+
+Evidence: pytest 375 passed (344 + 31 new in
+`backend/test_lot_sizing.py`: pip sizes incl. JPY/XAUUSD/indices/
+suffixes, pip-value derivation incl. USDxxx division and crosses,
+floor + epsilon edge, worked example via symbol, rate-needed cases,
+endpoint tests incl. manual-override and no-symbol defaults),
+npm test 47/47, tsc clean, next build passes, runtime dir empty.
+Worked example verified through the LIVE API (uvicorn + login):
+EUR/USD 1.08500/1.08300/1.08900 → 20 pips risk, 40 reward, RR 1:2,
+$100 risk, 0.50 lots; EUR/GBP without a rate → rate_needed with
+reason, 0.0 lots, no guess; USD/JPY at 150.00 → pip 0.01, pip value
+$6.6667, 0.75 lots.
+
+- [x] Inputs: balance, risk %, symbol, entry, stop. Outputs: risk amount, stop
       distance in pips, pip value per lot, lot size rounded DOWN to 0.01 (small
       epsilon so 0.5 never becomes 0.49).
-- [ ] Pip sizes: most pairs 0.0001, JPY pairs 0.01, XAUUSD 0.1 with 100 oz
+- [x] Pip sizes: most pairs 0.0001, JPY pairs 0.01, XAUUSD 0.1 with 100 oz
       contract, indices 1. USDxxx pairs divide by price; crosses require a
       quote-to-account rate or the MT5 tick value, otherwise return
       "rate needed" instead of guessing.
-- [ ] Tests: R:R cases; lot sizing incl. the 0.49/0.50 epsilon edge; JPY;
+- [x] Tests: R:R cases; lot sizing incl. the 0.49/0.50 epsilon edge; JPY;
       XAUUSD; indices; cross without a rate → "rate needed"; USDxxx division.
-- [ ] Verify: worked example reproduces exactly (20 pips risk, 40 reward,
-      RR 1:2, $100 risk, 0.50 lots on $10,000 at 1%).
+      — 31 new tests in backend/test_lot_sizing.py.
+- [x] Verify: worked example reproduces exactly (20 pips risk, 40 reward,
+      RR 1:2, $100 risk, 0.50 lots on $10,000 at 1%). — verified through
+      the live API, see evidence above.
 - [ ] Commit + push; verify remote head.
 
 ## Feature 7 — MT5 bridge (Broker page) ☐

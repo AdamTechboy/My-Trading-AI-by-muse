@@ -35,6 +35,7 @@ export default function RiskCalcTab() {
   const [calculating, setCalculating] = useState(false);
 
   const [direction, setDirection] = useState<"BUY" | "SELL">("BUY");
+  const [symbol, setSymbol] = useState("EUR/USD");
   const [entry, setEntry] = useState("1.08500");
   const [stopLoss, setStopLoss] = useState("1.08300");
   const [takeProfit, setTakeProfit] = useState("1.08900");
@@ -42,8 +43,10 @@ export default function RiskCalcTab() {
   const [riskPercent, setRiskPercent] = useState("1");
   const [minRr, setMinRr] = useState("2");
   const [maxRiskPercent, setMaxRiskPercent] = useState("");
-  const [pipSize, setPipSize] = useState("0.0001");
-  const [pipValue, setPipValue] = useState("10");
+  const [price, setPrice] = useState("");
+  const [quoteRate, setQuoteRate] = useState("");
+  const [tickValue, setTickValue] = useState("");
+  const [tickSize, setTickSize] = useState("");
 
   useEffect(() => {
     getActiveStrategy()
@@ -62,6 +65,7 @@ export default function RiskCalcTab() {
     try {
       const calc = await calculateRisk({
         direction,
+        symbol: symbol.trim() === "" ? undefined : symbol.trim(),
         entry: Number(entry),
         stop_loss: Number(stopLoss),
         take_profit: Number(takeProfit),
@@ -72,8 +76,10 @@ export default function RiskCalcTab() {
           activePlan || maxRiskPercent === ""
             ? undefined
             : Number(maxRiskPercent),
-        pip_size: Number(pipSize),
-        pip_value_per_lot: Number(pipValue),
+        price: price === "" ? undefined : Number(price),
+        quote_rate: quoteRate === "" ? undefined : Number(quoteRate),
+        tick_value: tickValue === "" ? undefined : Number(tickValue),
+        tick_size: tickSize === "" ? undefined : Number(tickSize),
         strategy_id: activePlan ? activePlan.id : null,
       });
       setResult(calc);
@@ -237,27 +243,62 @@ export default function RiskCalcTab() {
           </>
         )}
         <label style={labelStyle}>
-          Pip size (0.0001 for most forex pairs, 0.01 for JPY pairs)
+          Symbol (pip size and pip value are derived from this)
           <input
             style={inputStyle}
-            type="number"
-            step="any"
-            min="0"
-            value={pipSize}
-            onChange={(e) => setPipSize(e.target.value)}
+            type="text"
+            value={symbol}
+            onChange={(e) => setSymbol(e.target.value)}
+            placeholder="EUR/USD"
             required
           />
         </label>
         <label style={labelStyle}>
-          Pip value per lot in account currency (default $10 for EUR/USD-style pairs)
+          Current price of the symbol (needed for USD/JPY-style pairs)
           <input
             style={inputStyle}
             type="number"
             step="any"
             min="0"
-            value={pipValue}
-            onChange={(e) => setPipValue(e.target.value)}
-            required
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            placeholder="e.g. 150.00 for USD/JPY"
+          />
+        </label>
+        <label style={labelStyle}>
+          Quote-to-USD rate (needed for crosses, e.g. GBP/USD for EUR/GBP)
+          <input
+            style={inputStyle}
+            type="number"
+            step="any"
+            min="0"
+            value={quoteRate}
+            onChange={(e) => setQuoteRate(e.target.value)}
+            placeholder="e.g. 1.27 for EUR/GBP"
+          />
+        </label>
+        <label style={labelStyle}>
+          MT5 tick value per lot (needed for indices such as US30)
+          <input
+            style={inputStyle}
+            type="number"
+            step="any"
+            min="0"
+            value={tickValue}
+            onChange={(e) => setTickValue(e.target.value)}
+            placeholder="SYMBOL_TRADE_TICK_VALUE"
+          />
+        </label>
+        <label style={labelStyle}>
+          MT5 tick size (used with the tick value)
+          <input
+            style={inputStyle}
+            type="number"
+            step="any"
+            min="0"
+            value={tickSize}
+            onChange={(e) => setTickSize(e.target.value)}
+            placeholder="SYMBOL_TRADE_TICK_SIZE"
           />
         </label>
         <button type="submit" style={buttonStyle} disabled={calculating}>
@@ -290,8 +331,37 @@ export default function RiskCalcTab() {
             </li>
             <li>Risk-to-reward: 1:{result.risk_reward_ratio}</li>
             <li>Risk amount: ${result.risk_amount}</li>
-            <li>Position size: {result.position_size_lots} lots</li>
+            <li>Pip size used: {result.pip_size}</li>
+            <li>
+              Pip value per lot:{" "}
+              {result.pip_value_per_lot === null
+                ? "not determined"
+                : `$${result.pip_value_per_lot}`}
+            </li>
+            <li>
+              Position size:{" "}
+              {result.rate_needed
+                ? "cannot be calculated yet — see below"
+                : `${result.position_size_lots} lots (rounded down)`}
+            </li>
           </ul>
+          {result.rate_needed && (
+            <div
+              style={{
+                background: "#fef7e0",
+                border: "1px solid #f9ab00",
+                padding: 12,
+                borderRadius: 6,
+                marginTop: 12,
+              }}
+            >
+              <strong>Rate needed — no lot size was guessed.</strong>
+              <p style={{ margin: "8px 0 0" }}>
+                {result.rate_needed_reason} Fill in the missing value
+                above and calculate again.
+              </p>
+            </div>
+          )}
           {result.vetoes.length > 0 && (
             <div>
               <strong>Why it was vetoed:</strong>
