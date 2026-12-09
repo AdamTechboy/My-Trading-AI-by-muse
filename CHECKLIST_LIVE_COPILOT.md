@@ -1015,7 +1015,7 @@ is live.
       notes); remote head verified as `fc2c7d3` after the push, parent
       6625354. Sync record updated (20 entries).
 
-## Feature 11 — Trade management after entry ✅ DONE 9 Dec 2026 ~23:15 WAT, commit `<head>`
+## Feature 11 — Trade management after entry ✅ DONE 9 Dec 2026 ~23:15 WAT, commit `0a1b0cd8`
 
 Reused the existing flows; added only what was genuinely missing.
 Two new endpoints were needed: nothing existing could record a
