@@ -12,6 +12,7 @@ import {
   type TradePlan,
   type TradingPlan,
 } from "../lib/api";
+import { analysisCandles } from "../lib/analysis-candles";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -118,8 +119,25 @@ export default function AnalyseTab({
     setPlanError(null);
     setCreatedPlan(null);
     try {
+      // Feature 8 follow-up: when the MT5 bridge is configured and
+      // reachable, its candles for the plan's first instrument and
+      // highest timeframe ride along as candles_json, so the backend
+      // measures structure from exact data. When the bridge is
+      // offline or unset, this returns null and the call is
+      // screenshots-only, exactly as before — the fetch never
+      // throws. The screenshot itself is what the model reads for
+      // instrument and timeframe; the candles are labelled with
+      // the plan's instrument and timeframe, and the result says
+      // which they were.
+      const candlesJson = activePlan
+        ? await analysisCandles.fetchCandlesJson(
+            activePlan.instruments[0] ?? "EUR/USD",
+            activePlan.timeframes[0] ?? "15M"
+          )
+        : null;
       const analysis = await analyseScreenshot(file, {
         strategy_id: activePlan ? activePlan.id : null,
+        candles_json: candlesJson,
         account_balance: Number(balance),
         risk_percent: Number(riskPercent),
       });
@@ -359,6 +377,19 @@ export default function AnalyseTab({
             </p>
           )}
           {result.confidence_note && <p>{result.confidence_note}</p>}
+          {result.structure ? (
+            <p>
+              Measured structure: MT5 candles · {result.structure.symbol}{" "}
+              {result.structure.timeframe} ·{" "}
+              {result.structure.candle_count} bars · bias{" "}
+              {result.structure.bias}.
+            </p>
+          ) : (
+            <p style={{ fontSize: 13, color: "#555" }}>
+              Structure: screenshot only — no MT5 candles attached. Set
+              a bridge URL on the Broker tab to attach them.
+            </p>
+          )}
           {result.strategy_enforced && (
             <p>
               Checked against plan{" "}

@@ -331,6 +331,15 @@ export interface AnalysisResult {
   risk: AnalysisRisk | null;
   vetoes: string[];
   reasons: string[];
+  // Feature 8 follow-up: measured structure from MT5 candles, when
+  // the call carried candles_json. Null when the call was
+  // screenshots-only. Absent on old responses.
+  structure?: {
+    symbol: string;
+    timeframe: string;
+    candle_count: number;
+    bias: string;
+  } | null;
   strategy_enforced: {
     id: string;
     name: string;
@@ -378,6 +387,12 @@ export interface AnalyseOptions {
   // given, the backend sends the session's previous 5 instructions
   // and any open trade with the call, so the AI stays consistent.
   monitoring_session_id?: string | null;
+  // Feature 8 follow-up: MT5 bridge candles for the live timeframe,
+  // as a JSON string {"symbol","timeframe","candles":[...]}. The
+  // backend measures structure from them and returns it as
+  // `structure`. Null/absent means screenshots only — the backend
+  // then returns `structure: null` and the prompt is unchanged.
+  candles_json?: string | null;
   account_balance?: number;
   risk_percent?: number;
   pip_size?: number;
@@ -393,6 +408,7 @@ export async function analyseScreenshot(
   if (opts.strategy_id) form.append("strategy_id", opts.strategy_id);
   if (opts.monitoring_session_id)
     form.append("monitoring_session_id", opts.monitoring_session_id);
+  if (opts.candles_json) form.append("candles_json", opts.candles_json);
   if (opts.account_balance !== undefined)
     form.append("account_balance", String(opts.account_balance));
   if (opts.risk_percent !== undefined)
@@ -445,6 +461,7 @@ export async function analyseMultiTimeframe(
   if (opts.strategy_id) form.append("strategy_id", opts.strategy_id);
   if (opts.monitoring_session_id)
     form.append("monitoring_session_id", opts.monitoring_session_id);
+  if (opts.candles_json) form.append("candles_json", opts.candles_json);
   if (opts.account_balance !== undefined)
     form.append("account_balance", String(opts.account_balance));
   if (opts.risk_percent !== undefined)

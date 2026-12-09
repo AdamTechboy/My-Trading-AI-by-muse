@@ -21,6 +21,7 @@ import {
   stopMonitoringSession,
   tookTrade,
   type AnalysisRecord,
+  type AnalysisResult,
   type AnalysisTimeframeBias,
   type JournalEntry,
   type MonitoringSession,
@@ -34,6 +35,7 @@ import {
   snapshotAgeSeconds,
   type TimeframeSnapshot,
 } from "../lib/multi-timeframe";
+import { analysisCandles } from "../lib/analysis-candles";
 import {
   canvasToJpegFile,
   displayAiStatus,
@@ -178,6 +180,12 @@ export default function MonitoringTab() {
   // when the AI says STOP TRADING, so the trader sees WHY (daily
   // limit reached, with the numbers) instead of a bare label.
   const [liveReasons, setLiveReasons] = useState<string[] | null>(null);
+  // Feature 8 follow-up: the measured structure the latest analysis
+  // call carried (MT5 candles), or null when the call was
+  // screenshots-only.
+  const [liveStructure, setLiveStructure] = useState<
+    NonNullable<AnalysisResult["structure"]> | null
+  >(null);
 
   // Trade management after entry (Feature 11).
   //
@@ -471,6 +479,17 @@ export default function MonitoringTab() {
       if (!file) {
         throw new Error("Could not capture a frame from the shared screen.");
       }
+      // Feature 8 follow-up: when the MT5 bridge is configured and
+      // reachable, its candles for the live timeframe ride along as
+      // candles_json, so the backend measures structure from exact
+      // data. When the bridge is offline or unset, this returns
+      // null and the call is screenshots-only, exactly as before —
+      // the fetch never throws and never blocks the loop beyond the
+      // bridge's own timeout.
+      const candlesJson = await analysisCandles.fetchCandlesJson(
+        session.instrument,
+        liveTimeframeRef.current || session.timeframe
+      );
       // Feature 2: when snapshots exist, the live frame plus all
       // snapshots go in ONE multi-timeframe call (top-down, highest
       // first). Otherwise the single-image call, exactly as before.
@@ -490,11 +509,16 @@ export default function MonitoringTab() {
                 ageSeconds: frame.ageSeconds,
               })),
               liveTimeframeRef.current || session.timeframe,
-              { strategy_id: session.strategy_id, monitoring_session_id: session.id }
+              {
+                strategy_id: session.strategy_id,
+                monitoring_session_id: session.id,
+                candles_json: candlesJson,
+              }
             )
           : await analyseScreenshot(file, {
               strategy_id: session.strategy_id,
               monitoring_session_id: session.id,
+              candles_json: candlesJson,
             });
       const updated = await monitoringTick(session.id, {
         screenshot_analysis_id: result.id,
@@ -535,6 +559,7 @@ export default function MonitoringTab() {
         voiceChatRef.current?.speak(newSpoken);
       }
       setLiveBias(result.timeframe_bias ?? null);
+      setLiveStructure(result.structure ?? null);
       setLiveRr(
         result.risk
           ? result.risk.risk_reward_ratio
@@ -1601,6 +1626,14 @@ export default function MonitoringTab() {
                     {liveBias
                       .map((b) => `${b.timeframe} ${b.bias}`)
                       .join(" · ")}
+                  </p>
+                )}
+                {liveStatus && (
+                  <p style={{ fontSize: 13, margin: "4px 0" }}>
+                    Structure:{" "}
+                    {liveStructure
+                      ? `MT5 candles · ${liveStructure.symbol} ${liveStructure.timeframe} · ${liveStructure.candle_count} bars · bias ${liveStructure.bias}`
+                      : "screenshots only — set a bridge URL on the Broker tab to attach MT5 candles"}
                   </p>
                 )}
                 {handsFree && (

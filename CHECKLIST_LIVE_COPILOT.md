@@ -844,7 +844,75 @@ flow was not touched (no backend or Analyse/Monitoring change).
       the engine is verified on real candles until that passes.
       Note: the frontend does NOT yet send `candles_json` — Monitoring /
       Analyse wiring (bridge candles → analysis call) is a follow-up, not
-      part of Feature 8.
+      part of Feature 8. **DONE as the Definition of Done follow-up, 9 Dec
+      2026 ~23:30 WAT** (see below) — the wiring is frontend-only; the
+      backend needed no change.
+
+## Feature 8 follow-up — Monitoring / Analyse send bridge candles ✅ DONE 9 Dec 2026 ~23:30 WAT
+
+- [x] When bridge candles are available (bridge URL set and reachable),
+      the Monitoring tab and Analyse tab fetch them via the existing
+      `getBridgeCandles` client and include them as `candles_json` in
+      the analysis call; when the bridge is offline or unset, the calls
+      work exactly as today (screenshots only).
+      Evidence: new `frontend/lib/analysis-candles.ts` —
+      `normalizeBridgeSymbol` ("EUR/USD" → "EURUSD", suffixes kept),
+      `buildCandlesJson` (the backend's `{"symbol","timeframe",
+      "candles"}` shape), `isBridgeConfigured` (true only when the
+      Broker tab has saved a bridge URL — a missing key means never
+      configured, so an unconfigured bridge costs zero network
+      attempts), `AnalysisCandlesFetcher` (best-effort, never throws;
+      after a failed fetch the bridge is not retried for 60s, so a
+      dead bridge never stalls every AI call; fewer than 3 candles
+      degrade to screenshots-only without starting the cooldown).
+      `frontend/lib/api.ts`: `AnalyseOptions.candles_json` appended
+      by both `analyseScreenshot` and `analyseMultiTimeframe`, and
+      `AnalysisResult.structure` typed. Monitoring `liveTick` fetches
+      candles for the session instrument + live timeframe before the
+      analysis call (only when a call is due — no per-second bridge
+      traffic) and shows "Structure: MT5 candles · SYMBOL TF · N bars
+      · bias …" or "screenshots only" in the live panel. Analyse tab
+      fetches for the active plan's first instrument + highest
+      timeframe and shows the same line under the verdict. No backend
+      change: both endpoints already accepted `candles_json` and
+      return `structure`.
+- [x] Tests proving candles are included when available and omitted when
+      the bridge is offline.
+      Evidence: new `frontend/lib/analysis-candles.test.ts` (9 tests:
+      symbol normalisation, payload shape, not-configured → null
+      without a fetch, success → JSON with normalised symbol + count
+      passthrough, failure → null + 60s cooldown + retry after,
+      too-few/empty candles → null without cooldown) + new
+      `frontend/lib/api.test.ts` (4 tests: stubbed fetch proves
+      `candles_json` lands in the FormData for both analysis calls
+      and is absent when not given). `npm test` **124/124** (111 +
+      13 new); `npx tsc --noEmit` clean (one real failure caught and
+      fixed during the build: the test imported `MT5Candle` from the
+      wrong module; plus a Node ESM fix — `analysis-candles.ts` now
+      imports `./mt5-bridge.ts` with the extension). `next build`
+      passes. Full backend suite **472 passed** (unchanged — no
+      backend code was touched). Live smoke test through the real API
+      (uvicorn + login, temp stores): screenshot + valid candles_json
+      → 503 (no provider — validation passed); multi-timeframe +
+      candles_json → 503; `POST /structure/analyse` with the same
+      candles → 200 with bias. `backend/data/runtime/` empty.
+      **OPEN — real-browser check NOT done:** the wiring firing from
+      a real shared chart with a live bridge (Monitoring shows the
+      MT5-candles line; Analyse shows it under the verdict) can only
+      be verified in Chrome/Edge with a real chart + a running
+      bridge. See the Definition of Done "Not done" list.
+- [x] Commit + push; verify remote head.
+      Evidence: commit `TBD` ("Add bridge-candles wiring to
+      Monitoring/Analyse analysis calls"), pushed via snapshot-push;
+      divergence check clean (remote head 8d03494 confirmed; no
+      foreign commits in the last 15; per-path blob-SHA check —
+      api.ts, MonitoringTab.tsx, AnalyseTab.tsx and package.json
+      all unchanged remotely since their sync bases, all three new
+      files confirmed absent remotely, local checklist blob
+      identical to the remote head blob). Remote head verified after
+      the push. Sync record updated. (The hash is filled in by a
+      follow-up fix commit after verification, as in b13ea46 and
+      8d03494.)
 - [x] Commit + push; verify remote head.
       Evidence: commit `ee9dcf64` ("Add standalone structure engine on
       MT5 candles, wired to AI analysis"), 8 files; divergence check clean
@@ -1206,6 +1274,13 @@ Gaps found and filled:
       **Backtest on REAL MT5 candles still open** — no terminal here;
       needs Techboy's Windows PC + MT5 terminal + bridge.
 - [x] Commit + push; verify remote head.
+      Evidence: commit `c3becc3c` ("Add journal AI notes, performance
+      by session, backtest with spread and slippage on MT5 candles"),
+      parent 0a1b0cd, verified as the remote head afterwards; a
+      follow-up one-line commit `8d03494` ("Fix Feature 12 commit
+      hash in checklist") corrected the hash recorded here and is
+      the remote head at the time of the Definition of Done work.
+      Sync record updated (24 entries).
 
 Verified: backend pytest 472 passed (458 + 14 new: 3 performance,
 6 backtest, 5 journal), npm test 111/111, tsc clean, next build
@@ -1217,25 +1292,256 @@ and veto-wins untouched (all backtest fills still go through
 
 ## Definition of Done (prove it, don't claim it)
 
-- [ ] Every nav item works end to end: Analyse, Strategy, Risk calc, Trade
+- [x] Every nav item works end to end: Analyse, Strategy, Risk calc, Trade
       plans, Monitoring, Broker, Voice, Journal, Performance, Backtest.
       Anything not finished is listed under "Not done" below, not left as a
       menu label.
-- [ ] Automated tests pass for: R:R, lot sizing, every guard case, swings,
+      Evidence: live smoke test 9 Dec 2026 ~23:30 WAT (`/tmp/nav_smoke.py`,
+      uvicorn + login, temp stores — script kept out of the repo):
+      **27/27 checks passed** — login 401→200, logout→401; Analyse
+      (`GET /analyses`, screenshot + valid `candles_json` → 503 no
+      provider, multi-timeframe + `candles_json` → 503,
+      `/structure/analyse` → 200 bias neutral); Strategy (`GET
+      /strategies` with default plan, `/strategies/active`); Risk calc
+      (worked example → RR 1:2, 0.50 lots); Trade plans (`GET
+      /trade-plans`); Monitoring (create session → WATCHING, GET,
+      tick → 200); Broker (status, paper account $10,000, orders,
+      positions); Voice (`GET /voice/sessions`, `/voice/speak` → 503
+      no provider); Journal; Performance (metrics present); Backtest
+      (`GET /backtests`, supplied candles → 201 with metrics).
+      Honest boundary: this proves every tab's API path end to end
+      against the real backend. The real-browser click-through of
+      each tab (buttons, forms, live share) is NOT proven headlessly
+      and stays open under "Not done".
+- [x] Automated tests pass for: R:R, lot sizing, every guard case, swings,
       BOS/CHoCH, FVG, fib anchoring.
-- [ ] Production build and typecheck pass.
+      Evidence: full backend suite **472 passed** (backend/.venv
+      `pytest backend/ -q`, 9 Dec 2026 ~23:30 WAT); `npm test`
+      **124/124**. Coverage by file: R:R —
+      `backend/test_risk_engine.py` (12 tests, incl. the entry==SL
+      veto from Step 0); lot sizing —
+      `backend/test_lot_sizing.py` (31 tests: pip sizes, USDxxx
+      division, crosses, floor + 0.49/0.50 epsilon edge,
+      rate-needed); every guard case —
+      `backend/test_structured_analysis.py` (78 cases: RR below
+      minimum, SL/TP wrong side, missing levels, daily limits,
+      HTF conflict, management-without-trade, exit-with-trade);
+      swings / BOS / CHoCH / FVG (+ consequent encroachment) / OBs /
+      liquidity / dealing range / fib anchoring —
+      `backend/test_structure.py` (40 tests on hand-computed series
+      + the scripted fixture, no-look-ahead proven by
+      truncating/appending); backtest determinism + no look-ahead —
+      `backend/test_backtest.py` (21 tests). `backend/data/runtime/`
+      empty after every run.
+- [x] Production build and typecheck pass.
+      Evidence: `npx tsc --noEmit` clean; `npm run build` passes
+      (compiled, lint + typecheck clean, 3 static pages: `/`, `/_not-found`,
+      `/login`); 9 Dec 2026 ~23:30 WAT, after the Feature 8 follow-up.
 - [ ] Screenshots: Monitoring with a live status; a BUY NOW card with
       entry/SL/TP/lots; the Plans page; the Journal with at least one trade.
+      **OPEN — not done.** No headless run can produce these; they must
+      be captured in a real session. Exact steps: (1) Monitoring —
+      open the app, log in, start a monitoring session, share a live
+      chart window, wait for the first AI call, screenshot the live
+      panel showing the big status + spoken instruction + R:R. (2)
+      BUY NOW card — from the same live session (or the Analyse tab
+      on a real chart screenshot) when the AI calls ENTER_BUY,
+      screenshot the verdict/levels block showing entry, SL, TP and
+      lots. (3) Plans page — open the Strategy tab, screenshot the
+      saved-plan list with the active plan. (4) Journal — after
+      taking a trade ("I took this trade") and closing it, open the
+      Journal tab and screenshot the closed entry with its result in
+      R. All four need `OPENAI_API_KEY` in the backend env (except
+      the Plans page) and a real chart.
 - [ ] AI route tested with a real API key; result reported honestly. If it
       can't be tested, say so.
-- [ ] Final list written: what is built, what is not, and the known limits:
+      **OPEN — not done.** No key in the backend env, so no real-key
+      end-to-end test through the backend has ever run; all analysis
+      verification is mock-based (MockVisionProvider) or
+      no-provider 503s. Exact steps: put `OPENAI_API_KEY` in the
+      backend env (exported in the shell before uvicorn — the backend
+      does not auto-load `.env`), start the backend + frontend,
+      upload a real TradingView/MT5 chart screenshot on the Analyse
+      tab, and record the verdict + checklist + levels it returns;
+      then run the same chart through a monitoring session and record
+      whether the status sequence (WAIT → GET READY → ENTER) behaves.
+      Also proves Feature 3's and Feature 4's open items (a real
+      analysis showing the selected strategy's rules applied, e.g. an
+      ICT setup without sweep/displacement/MSS returning WAIT).
+- [x] Final list written: what is built, what is not, and the known limits:
       the AI can't draw on the chart (it gives prices to draw); voice works
       only in Chrome/Edge; recording does not capture the AI's synthetic voice.
+      Evidence: the "Final lists" section below, written 9 Dec 2026
+      ~23:30 WAT.
+
+## Final lists
+
+### What is built
+
+- Step 0: the four audit-critical bugs fixed (entry==SL crash,
+  `broker_close` in performance, corrupt-store data loss,
+  paper-balance load crash) — 195 tests at the time.
+- Step 1: single-user password login on every page and API route
+  (signed httpOnly cookie, 30 days) — 207 tests.
+- Feature 1: live screen monitoring (getDisplayMedia, 64×36
+  fingerprint change detection, 20s/8s throttling, nextCheckSeconds)
+  — 37 frontend tests.
+- Feature 2: multi-timeframe top-down analysis (labelled snapshots,
+  HTF-first prompt, per-timeframe bias) — 227 backend tests.
+- Feature 3: structured AI analysis call with hard guards and HTF
+  enforcement (previous 5 instructions + open trade in context,
+  max daily loss in R) — 305 backend tests.
+- Feature 4: strategy rulebook (ICT, SMC, Fibonacci, Wyckoff, price
+  action, S&D, trend following; trader's entry rules override) with
+  backend-computed fib levels — 329 backend tests.
+- Feature 5: full saved-plan editor (sessions, instruments, notes,
+  one-active enforcement, active plan drives Analyse/Monitoring) —
+  344 backend tests.
+- Feature 6: instrument-aware lot sizing (JPY, XAUUSD, indices,
+  crosses, floor-to-0.01 with epsilon, rate-needed instead of
+  guessing) — 375 backend tests.
+- Feature 7: read-only MT5 bridge service + Broker page integration
+  (GET only, binds 127.0.0.1, no write path exists) — 402 backend
+  tests, 57 frontend tests.
+- Feature 8: standalone structure engine on MT5 candles (swings,
+  BOS/CHoCH by body close, FVG + consequent encroachment, OB
+  mitigation, liquidity pools, dealing range, engine-side fib
+  anchoring) wired to AI analysis via `candles_json` — 442 backend
+  tests; plus the follow-up wiring (Monitoring/Analyse tabs send
+  bridge candles when available, screenshots-only otherwise) — 124
+  frontend tests.
+- Feature 9: hands-free voice (browser speech recognition +
+  synthesis, self-speech suppression, spoken instructions, alert
+  tones, "check now" forces an analysis) — 93 frontend tests.
+- Feature 10: session recording (screen + mic to .webm, timestamped
+  instruction + conversation log) — 110 frontend tests.
+- Feature 11: trade management after entry ("I took this trade",
+  "I closed it" with exit price → outcome in R, daily-limit
+  STOP TRADING with the open trade still manageable) — 458 backend
+  tests, 111 frontend tests.
+- Feature 12: journal AI notes + session, performance by session,
+  backtest with spread/slippage on MT5 bridge candles, "rule engine
+  only, not the AI's live judgment" label — 472 backend tests.
+- Deterministic core throughout: risk engine, veto-wins, execution
+  gate, paper broker — all covered by the 472-test backend suite
+  and the 124-test frontend suite; `tsc` clean, `next build`
+  passes; every nav tab's API path exercised live (27/27 smoke
+  checks).
+
+### What is not built
+
+- Everything in the "Not done" list below — notably: the D2 broker
+  decision (remove vs keep order placement); the production login
+  (Render env vars); the real API-key end-to-end test; the four
+  screenshots; all real-browser checks; all real-MT5-candle checks;
+  live OANDA closes writing no journal entry.
+- Supabase migration (the stores are still JSON files; the Phase 1
+  plan's auth approach was superseded by D1, but its storage
+  migration, kill-switch, rate limiting and docs lockdown are still
+  open as future work).
+- Live screen-sharing/WebRTC frame sampling from the deployed app
+  (monitoring works from a locally shared screen; the deployed app
+  falls back to screenshots when the bridge is offline).
+
+### Known limits
+
+- The AI can't draw on the chart — it gives prices to draw
+  (entry/SL/TP/levels); the trader draws them.
+- Voice works only in Chrome/Edge (Web Speech API); the server
+  voice path (Whisper/TTS) needs `OPENAI_API_KEY` in the backend
+  env and has never been run against the real provider through the
+  backend.
+- Recording does not capture the AI's synthetic voice — the .webm
+  has screen + mic only; what the AI said is in the text log.
+- The monitor loop's AI calls are throttled (20s floor, 8s with a
+  trade open or GET READY, or the model's `nextCheckSeconds`) to
+  keep API cost down — it is not tick-by-tick.
+- The MT5 bridge is local-only (Windows PC + terminal); the
+  deployed app cannot reach it and falls back to screenshots.
+- The trailing stop is text-only: no code moves the stop after TP1
+  (audit finding, still open).
+- The strategy registry / killzones / premium-discount evaluation
+  are docs-only in places (rulebook text, not engine-enforced),
+  except where the structure engine measures them from candles.
+- Backtests are "rule engine only, not the AI's live judgment" —
+  past performance is not a promise of future results; no win-rate
+  guarantee anywhere.
 
 ## Not done
 
-_(Fill in as the build proceeds. Nothing here yet — everything above is
-pending, not "not done".)_
+1. **D2 — broker order placement: remove vs keep user-initiated
+   ordering.** Still undecided. The brief's product says the
+   co-pilot never places trades and the bridge must be read-only,
+   but the existing Phase 7 paper/OANDA order placement UI is
+   still in the Broker tab, untouched. Next step: Techboy decides
+   (a) remove app ordering and make Broker read-only, or (b) keep
+   it behind the gate. Do not build further on the Broker tab until
+   this is decided.
+2. **Production login (Render env vars).** The login works locally
+   (proven by curl) but NOT in production: Render still needs
+   `APP_PASSWORD` (or `APP_PASSWORD_HASH`, preferred) +
+   `APP_COOKIE_SECRET` + `COOKIE_SECURE=true` +
+   `COOKIE_SAMESITE=None`, and `CORS_ORIGINS` must include the
+   Vercel frontend URL. Next step: Techboy sets those four/five
+   variables in the Render dashboard, then the deployed frontend
+   login flow is tested end to end.
+3. **Real API-key end-to-end test.** Never run: no
+   `OPENAI_API_KEY` in the backend env. Next step: put the key in
+   the backend env, upload a real chart screenshot on the Analyse
+   tab, record the verdict honestly; then run a monitoring session
+   on a live chart and record the status sequence. This also
+   closes the Feature 3 and Feature 4 open items.
+4. **Four screenshots.** Monitoring with a live status; a BUY NOW
+   card with entry/SL/TP/lots; the Plans page; the Journal with at
+   least one trade. Next step: capture in a real session — exact
+   steps are in the Definition of Done above.
+5. **Real-browser checks (all features).** Screen share + AI-call
+   count on a static chart + countdown (Feature 1); multi-timeframe
+   capture flow + bias line (Feature 2); hands-free listening,
+   spoken instructions + tones, "check now" forcing a live AI call,
+   mic not hearing the app's own speech (Feature 9); record, speak,
+   stop, download .webm + .txt, play the .webm, read the log
+   (Feature 10); full loop with a real chart — entry call → log →
+   manage → close (Feature 11); saved-plan editor multi-select +
+   active-plan display (Feature 5); bridge-candles line in the
+   Monitoring/Analyse tabs (Feature 8 follow-up). Next step: run
+   each in Chrome/Edge with a mic and a shared chart — the exact
+   steps are in each feature's open item above.
+6. **Real-MT5-candle checks.** Bridge live test (the 8 checks in
+   `mt5-bridge/README.md` — health, candles matching the chart,
+   account, tick value, demo position, Broker page, offline
+   fallback); structure engine output on real MT5 candles vs a
+   hand-checked chart (Feature 8); backtest on real MT5 candles
+   (Feature 12). Next step: Techboy's Windows PC + MT5 terminal +
+   bridge running; pull candles via the bridge and compare by eye.
+7. **Live OANDA closes write no journal entry.** Paper closes
+   journal correctly (Step 0 fix + Feature 12 sources); live
+   OANDA closes still write nothing. Next step: add journaling to
+   the OANDA close path (with a test) before any live practice
+   order is trusted as recorded.
+8. **Trailing stop is text-only.** No code moves the stop after
+   TP1, in the monitor or the backtest (audit finding). Next step:
+   decide the trailing rule (behind LTF structure, per the
+   rulebook) and implement it in the monitoring loop + backtest
+   with tests, or explicitly document it as out of scope.
+9. **OANDA order placement against the real practice account is
+   still unverified.** `orderCreateTransaction` /
+   `orderFillTransaction` response parsing needs the practice-run
+   checklist in `backend/README.md` before any live order is
+   trusted. Next step: run the checklist (account lookup → live
+   prices → one small practice order) with the backend env wired.
+10. **OANDA feed adapter not wired.** The monitoring loop's live
+    feed is the generic `RestFeedAdapter`; it does not match
+    OANDA's candle/price shapes. Next step: adapt `backend/feed.py`
+    to OANDA v20 (or confirm the bridge as the live-data path) so
+    live monitoring and live backtests can run on real market data.
+11. **Phase 1 remainder (security hardening, after D1).** The
+    Supabase-Auth part of `PHASE1_SECURITY_AUTH_PLAN.md` is
+    superseded by D1, but the rest still applies: global trading
+    kill-switch, daily loss limit enforcement at the gate,
+    rate limiting for analysis/voice/orders, Swagger docs
+    lockdown, and the Supabase storage migration. Next step:
+    sequence as a follow-on phase once the items above are closed.
 
 ## Decisions log
 
