@@ -1,1 +1,125 @@
-{"$schema":"http://json-schema.org/draft-07/schema#","description":"A saved trading plan. The assistant evaluates every setup against this plan only. No generic signals.","examples":[{"entry_conditions":["liquidity_sweep","market_structure_shift"],"market":"Forex","max_account_risk_percent":1.0,"max_trades_per_day":3,"minimum_rr":2.0,"name":"Default plan","stop_loss_rule":"beyond_invalidation_point","strategy":"Market structure + liquidity + order blocks","timeframes":["15M","5M"],"trading_style":"Scalping"}],"properties":{"entry_conditions":{"description":"All conditions that must be true for CONFIRMATION. Partially true means WAITING.","items":{"type":"string"},"minItems":1,"type":"array"},"excluded_conditions":{"description":"Optional. Conditions that veto a setup, e.g. high-impact news windows.","items":{"type":"string"},"type":"array"},"market":{"description":"Which market the plan applies to.","enum":["Forex","Crypto","Stocks","Indices","Commodities","Multiple"],"type":"string"},"max_account_risk_percent":{"description":"Maximum account balance risked on one trade, in percent.","exclusiveMinimum":0,"maximum":100,"type":"number"},"max_trades_per_day":{"description":"Maximum new trades per day. Once reached, the monitoring loop takes no new setups.","minimum":1,"type":"integer"},"minimum_rr":{"description":"Minimum risk-to-reward ratio, e.g. 2.0 means 1:2. Setups below this are vetoed.","exclusiveMinimum":0,"type":"number"},"name":{"default":"Default plan","description":"Human-readable name for the plan.","type":"string"},"stop_loss_rule":{"description":"How the stop loss is derived. The deterministic risk engine validates the resulting level.","enum":["beyond_invalidation_point","beyond_structure","fixed_pips","atr_multiple"],"type":"string"},"strategy":{"description":"Strategy from the registry (ICT, SMC, or a custom registry entry).","type":"string"},"timeframes":{"description":"Timeframes in analysis order, higher first. Example: [\"1H\", \"15M\", \"5M\"].","items":{"type":"string"},"minItems":1,"type":"array"},"trading_style":{"description":"How long trades are typically held.","enum":["Scalping","Day trading","Swing trading","Position trading"],"type":"string"}},"required":["trading_style","market","timeframes","strategy","entry_conditions","stop_loss_rule","minimum_rr","max_account_risk_percent","max_trades_per_day"],"title":"TradingPlan","type":"object"}
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "A saved trading plan. The assistant evaluates every setup against this plan only. No generic signals.",
+  "examples": [
+    {
+      "entry_conditions": [
+        "liquidity_sweep",
+        "market_structure_shift"
+      ],
+      "market": "Forex",
+      "max_account_risk_percent": 1.0,
+      "max_daily_loss_r": 2.0,
+      "max_trades_per_day": 3,
+      "minimum_rr": 2.0,
+      "name": "Default plan",
+      "stop_loss_rule": "beyond_invalidation_point",
+      "strategy": "Market structure + liquidity + order blocks",
+      "timeframes": [
+        "15M",
+        "5M"
+      ],
+      "trading_style": "Scalping"
+    }
+  ],
+  "properties": {
+    "entry_conditions": {
+      "description": "All conditions that must be true for CONFIRMATION. Partially true means WAITING.",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "excluded_conditions": {
+      "description": "Optional. Conditions that veto a setup, e.g. high-impact news windows.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "market": {
+      "description": "Which market the plan applies to.",
+      "enum": [
+        "Forex",
+        "Crypto",
+        "Stocks",
+        "Indices",
+        "Commodities",
+        "Multiple"
+      ],
+      "type": "string"
+    },
+    "max_account_risk_percent": {
+      "description": "Maximum account balance risked on one trade, in percent.",
+      "exclusiveMinimum": 0,
+      "maximum": 100,
+      "type": "number"
+    },
+    "max_daily_loss_r": {
+      "description": "Maximum net loss for the day, in R. When today's closed trades net to this loss or worse, the hard guards take no new entries (ENTER downgrades to WAIT, or to STOP TRADING while a trade is open).",
+      "exclusiveMinimum": 0,
+      "type": "number"
+    },
+    "max_trades_per_day": {
+      "description": "Maximum new trades per day. Once reached, the monitoring loop takes no new setups.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "minimum_rr": {
+      "description": "Minimum risk-to-reward ratio, e.g. 2.0 means 1:2. Setups below this are vetoed.",
+      "exclusiveMinimum": 0,
+      "type": "number"
+    },
+    "name": {
+      "default": "Default plan",
+      "description": "Human-readable name for the plan.",
+      "type": "string"
+    },
+    "stop_loss_rule": {
+      "description": "How the stop loss is derived. The deterministic risk engine validates the resulting level.",
+      "enum": [
+        "beyond_invalidation_point",
+        "beyond_structure",
+        "fixed_pips",
+        "atr_multiple"
+      ],
+      "type": "string"
+    },
+    "strategy": {
+      "description": "Strategy from the registry (ICT, SMC, or a custom registry entry).",
+      "type": "string"
+    },
+    "timeframes": {
+      "description": "Timeframes in analysis order, higher first. Example: [\"1H\", \"15M\", \"5M\"].",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "trading_style": {
+      "description": "How long trades are typically held.",
+      "enum": [
+        "Scalping",
+        "Day trading",
+        "Swing trading",
+        "Position trading"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "trading_style",
+    "market",
+    "timeframes",
+    "strategy",
+    "entry_conditions",
+    "stop_loss_rule",
+    "minimum_rr",
+    "max_account_risk_percent",
+    "max_trades_per_day"
+  ],
+  "title": "TradingPlan",
+  "type": "object"
+}

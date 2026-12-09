@@ -1,18 +1,26 @@
-"""Chart analysis (Phase 2): prompt, parsing, and rule evaluation.
+"""Chart analysis (Phase 2, structured call in Feature 3): prompt,
+parsing, and rule evaluation.
 
 The flow is:
 
-1. :func:`build_vision_prompt` turns the trader's **active plan** into
-   a prompt, so the model checks the trader's rules — not generic
+1. The prompt builders turn the trader's **active plan** into a
+   prompt, so the model checks the trader's rules — not generic
    signals — using the ICT/SMC concepts in ``docs/STRATEGIES.md``.
-2. The vision provider returns a JSON object, parsed strictly by
-   :func:`parse_vision_reading`. Malformed output is a
+   The model answers with ONE forced tool call
+   (:data:`STRUCTURED_ANALYSIS_TOOL`): a co-pilot status, per-timeframe
+   bias, checklist, levels, a trade proposal, one spoken instruction,
+   confidence and ``next_check_seconds``.
+2. The tool-call arguments are parsed strictly by
+   :func:`parse_structured_analysis`. Malformed output is a
    :class:`VisionParseError`, never a guessed verdict.
-3. :func:`evaluate_reading` checks the model's checklist against the
-   plan's entry conditions. Anything incomplete is NO TRADE.
-4. The caller then passes proposed levels to the deterministic risk
-   engine (``risk_engine.calculate_trade``) with the plan's minimum RR
-   and maximum risk enforced. The engine's veto always wins.
+3. :func:`finalise_structured` converts the structured answer to the
+   legacy reading, runs the per-rule checklist
+   (:func:`evaluate_reading`) and the deterministic risk engine —
+   then applies the hard guards (:func:`apply_hard_guards`): an
+   ENTER call is downgraded to WAIT when the engine vetoes it, the
+   higher timeframe fights it, levels are missing, or a daily limit
+   is reached (STOP TRADING while a trade is open). The engine's
+   veto always wins.
 
 No risk number is computed here. The model proposes levels; only the
 engine validates them.
@@ -22,9 +30,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from vision import VisionParseError
 
 from models import TradingPlan
@@ -32,7 +41,7 @@ from risk_engine import calculate_trade
 
 
 # ----------------------------------------------------------------------
-# The model's structured output
+# The model's structured output (Feature 3)
 # ----------------------------------------------------------------------
 
 
@@ -87,8 +96,438 @@ class VisionReading(BaseModel):
 
 
 # ----------------------------------------------------------------------
+# The co-pilot's structured tool-call output (Feature 3)
+#
+# The model MUST answer with one call to the ``trading_analysis``
+# tool below — never plain text. Every field is validated strictly
+# (``extra="forbid"``): an unknown field, a bad enum value, a
+# confidence outside 0–100 or a missing required key is a
+# VisionParseError, which the endpoint turns into HTTP 502. A
+# malformed answer is never a guessed verdict.
+# ----------------------------------------------------------------------
+
+#: The statuses the co-pilot may report. ENTER_* are the only ones
+#: that can become a trade; everything else is waiting or managing.
+ANALYSIS_STATUSES = (
+    "NO_SETUP",
+    "WAIT",
+    "GET_READY",
+    "ENTER_BUY",
+    "ENTER_SELL",
+    "HOLD",
+    "MOVE_SL",
+    "TAKE_PARTIAL",
+    "EXIT",
+    "STOP_TRADING",
+)
+
+#: Statuses that propose a new entry.
+ENTRY_STATUSES = ("ENTER_BUY", "ENTER_SELL")
+
+#: Statuses that manage an open trade (never a new entry).
+MANAGEMENT_STATUSES = ("HOLD", "MOVE_SL", "TAKE_PARTIAL", "EXIT")
+
+
+class LevelToDraw(BaseModel):
+    """One level the trader should draw on the chart.
+
+    ``kind`` names what the level is — e.g. support, resistance,
+    order_block, fair_value_gap, demand, supply, entry, stop_loss,
+    take_profit, invalidation. The AI gives prices to draw; it
+    cannot draw on the chart itself.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    price: float
+    kind: str
+
+
+class FibAnchor(BaseModel):
+    """The swing a Fibonacci retracement is drawn on.
+
+    ``from`` / ``to`` are the swing's two ends (JSON keys ``"from"``
+    and ``"to"`` — the Python attributes are ``from_`` / ``to_``
+    because ``from`` is a keyword). Either end may be null when the
+    model could only read one. ``note`` says which swing it is and
+    why it anchors the fib.
+    """
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    from_: float | None = Field(default=None, alias="from")
+    to_: float | None = Field(default=None, alias="to")
+    note: str = ""
+
+
+class TradeProposal(BaseModel):
+    """The trade the model proposes, if it proposes one at all.
+
+    ``None`` (the whole object) means no trade is proposed. A
+    proposal with missing levels is not a trade — the hard guards
+    downgrade it to WAIT rather than guessing the missing level.
+    ``take_profits`` is the full target list (TP1 first); the
+    deterministic engine validates TP1.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry: float | None = None
+    stop_loss: float | None = None
+    take_profits: list[float] = Field(default_factory=list)
+    invalidation: float | None = None
+
+
+class StructuredAnalysis(BaseModel):
+    """One forced tool-call answer from the co-pilot.
+
+    ``status`` is the instruction; ``direction`` must agree with it
+    (ENTER_BUY is BUY, ENTER_SELL is SELL, NO_SETUP / WAIT /
+    GET_READY are NONE — enforced by the validator below).
+    Management statuses carry the open trade's direction, or NONE.
+    ``next_check_seconds`` is the model's own re-check interval;
+    the backend clamps it to 5–900 (see
+    :func:`clamp_next_check_seconds`) — it is never trusted raw.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[
+        "NO_SETUP",
+        "WAIT",
+        "GET_READY",
+        "ENTER_BUY",
+        "ENTER_SELL",
+        "HOLD",
+        "MOVE_SL",
+        "TAKE_PARTIAL",
+        "EXIT",
+        "STOP_TRADING",
+    ]
+    symbol: str
+    direction: Literal["BUY", "SELL", "NONE"]
+    # The timeframe the model read (single image) or the live frame
+    # (multi-timeframe — the endpoint overrides it with the live
+    # timeframe). Non-empty: a reading that cannot say which chart
+    # it read is not a reading.
+    timeframe: str = Field(min_length=1)
+    timeframe_bias: list[VisionTimeframeBias] = Field(default_factory=list)
+    narrative: str = ""
+    waiting_for: list[str] = Field(default_factory=list)
+    checklist: list[VisionChecklistItem] = Field(default_factory=list)
+    levels_to_draw: list[LevelToDraw] = Field(default_factory=list)
+    fib_anchors: list[FibAnchor] = Field(default_factory=list)
+    trade: TradeProposal | None = None
+    management: str = ""
+    # ONE short spoken instruction sentence — the trader hears this.
+    spoken_instruction: str = Field(min_length=1)
+    confidence: int = Field(ge=0, le=100)
+    next_check_seconds: int | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _status_direction_consistent(self) -> "StructuredAnalysis":
+        """The status and the direction must agree.
+
+        An ENTER call with the wrong direction (or none) is a
+        malformed answer, not a trade — it fails parsing (502)
+        instead of reaching the guards.
+        """
+        if self.status == "ENTER_BUY" and self.direction != "BUY":
+            raise ValueError(
+                "status ENTER_BUY requires direction BUY, "
+                f"got {self.direction!r}"
+            )
+        if self.status == "ENTER_SELL" and self.direction != "SELL":
+            raise ValueError(
+                "status ENTER_SELL requires direction SELL, "
+                f"got {self.direction!r}"
+            )
+        if self.status in ("NO_SETUP", "WAIT", "GET_READY") and (
+            self.direction != "NONE"
+        ):
+            raise ValueError(
+                f"status {self.status} requires direction NONE, "
+                f"got {self.direction!r}"
+            )
+        return self
+
+
+def _tool_object(
+    properties: dict, required: list[str]
+) -> dict:
+    """One strict JSON-schema object for the tool definition."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": properties,
+        "required": required,
+    }
+
+
+#: The forced function call the vision provider must make. The
+#: parameters mirror :class:`StructuredAnalysis` field for field —
+#: the test suite asserts they stay in sync. ``trade`` is required
+#: but nullable: the model must send ``"trade": null`` when it
+#: proposes no trade, so a missing trade is an explicit statement,
+#: not an omission.
+STRUCTURED_ANALYSIS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "trading_analysis",
+        "description": (
+            "Report the co-pilot's analysis of the chart(s) just "
+            "shown: status, per-timeframe bias, checklist, levels "
+            "to draw, Fibonacci anchors, a trade proposal if any, "
+            "one spoken instruction, confidence and when to check "
+            "again. Call this once and only once."
+        ),
+        "parameters": _tool_object(
+            {
+                "status": {
+                    "type": "string",
+                    "enum": list(ANALYSIS_STATUSES),
+                },
+                "symbol": {"type": "string"},
+                "direction": {
+                    "type": "string",
+                    "enum": ["BUY", "SELL", "NONE"],
+                },
+                "timeframe": {"type": "string"},
+                "timeframe_bias": {
+                    "type": "array",
+                    "items": _tool_object(
+                        {
+                            "timeframe": {"type": "string"},
+                            "bias": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        ["timeframe", "bias", "reason"],
+                    ),
+                },
+                "narrative": {"type": "string"},
+                "waiting_for": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "checklist": {
+                    "type": "array",
+                    "items": _tool_object(
+                        {
+                            "rule": {"type": "string"},
+                            "passed": {"type": "boolean"},
+                            "evidence": {"type": "string"},
+                        },
+                        ["rule", "passed"],
+                    ),
+                },
+                "levels_to_draw": {
+                    "type": "array",
+                    "items": _tool_object(
+                        {
+                            "label": {"type": "string"},
+                            "price": {"type": "number"},
+                            "kind": {"type": "string"},
+                        },
+                        ["label", "price", "kind"],
+                    ),
+                },
+                "fib_anchors": {
+                    "type": "array",
+                    "items": _tool_object(
+                        {
+                            "from": {"type": ["number", "null"]},
+                            "to": {"type": ["number", "null"]},
+                            "note": {"type": "string"},
+                        },
+                        ["from", "to"],
+                    ),
+                },
+                "trade": {
+                    **_tool_object(
+                        {
+                            "entry": {"type": ["number", "null"]},
+                            "stop_loss": {"type": ["number", "null"]},
+                            "take_profits": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                            },
+                            "invalidation": {"type": ["number", "null"]},
+                        },
+                        [],
+                    ),
+                    # Nullable: the model sends "trade": null when it
+                    # proposes no trade. (Set after the spread: the
+                    # helper's "type": "object" would win otherwise.)
+                    "type": ["object", "null"],
+                },
+                "management": {"type": "string"},
+                "spoken_instruction": {"type": "string"},
+                "confidence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                },
+                "next_check_seconds": {
+                    "type": ["integer", "null"],
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+            },
+            [
+                "status",
+                "symbol",
+                "direction",
+                "timeframe",
+                "timeframe_bias",
+                "narrative",
+                "waiting_for",
+                "checklist",
+                "levels_to_draw",
+                "fib_anchors",
+                "trade",
+                "management",
+                "spoken_instruction",
+                "confidence",
+                "next_check_seconds",
+                "warnings",
+            ],
+        ),
+    },
+}
+
+
+def clamp_next_check_seconds(value: int | None) -> int | None:
+    """Clamp the model's re-check interval to the allowed 5–900s.
+
+    Below 5 becomes 5, above 900 becomes 900. ``None`` stays
+    ``None`` (the model gave no interval — the monitor falls back
+    to its 20s/8s floors). Mirrors
+    ``frontend/lib/screen-monitor.ts`` ``clampNextCheckSeconds``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return None
+    return min(900, max(5, seconds))
+
+
+def format_history_context(
+    previous_instructions: list[dict],
+    open_trade: dict | None,
+) -> str:
+    """Render the previous-instructions + open-trade block for a prompt.
+
+    ``previous_instructions`` are the last 5 instruction entries,
+    oldest first, each with ``instruction``, ``state`` and ``rule``.
+    Returns "" when there is no history and no open trade — the
+    caller omits the section entirely then.
+    """
+    if not previous_instructions and not open_trade:
+        return ""
+    lines = [
+        "PREVIOUS INSTRUCTIONS (most recent last — stay consistent "
+        "with them; do not flip-flop to a different status without "
+        "a clear reason visible on the chart):"
+    ]
+    for entry in previous_instructions:
+        lines.append(
+            f"- [{entry.get('state', '')}] "
+            f"{entry.get('instruction', '')} "
+            f"(rule: {entry.get('rule', '')})"
+        )
+    if open_trade:
+        lines.append(
+            "OPEN TRADE: "
+            f"{open_trade.get('direction', '?')} "
+            f"entry {open_trade.get('entry', '?')}, "
+            f"stop loss {open_trade.get('stop_loss', '?')}, "
+            f"take profit {open_trade.get('take_profit', '?')}"
+            + (
+                f", invalidation "
+                f"{open_trade.get('invalidation', '?')}"
+                if open_trade.get("invalidation") is not None
+                else ""
+            )
+            + ". Manage it — HOLD, MOVE_SL, TAKE_PARTIAL or EXIT. "
+            "Never propose a second entry while it is open."
+        )
+    else:
+        lines.append("OPEN TRADE: none — no trade is currently open.")
+    return "\n".join(lines)
+
+
+def day_totals(
+    entries: list[dict],
+    strategy_name: str,
+    *,
+    today: date | None = None,
+) -> tuple[int, float]:
+    """(closed trades today, net R today) for one strategy.
+
+    From journal entries: only ``status == "closed"`` entries whose
+    ``closed_at`` (falling back to ``created_at``) falls on today's
+    UTC date, matching ``strategy_name`` exactly. Net R is the sum
+    of ``outcome_r`` — a losing day nets negative. This is what the
+    hard guards compare against the plan's daily limits.
+    """
+    day = today or datetime.now(timezone.utc).date()
+    trades = 0
+    net_r = 0.0
+    for entry in entries:
+        if entry.get("strategy_name") != strategy_name:
+            continue
+        if entry.get("status") != "closed":
+            continue
+        stamp = entry.get("closed_at") or entry.get("created_at") or ""
+        try:
+            when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if when.date() != day:
+            continue
+        trades += 1
+        outcome = entry.get("outcome_r")
+        if isinstance(outcome, (int, float)) and not isinstance(
+            outcome, bool
+        ):
+            net_r += float(outcome)
+    return trades, round(net_r, 2)
+
+
+# ----------------------------------------------------------------------
 # Prompt
 # ----------------------------------------------------------------------
+
+_STRUCTURED_RULES = """ANSWER WITH ONE TOOL CALL
+- Call the `trading_analysis` tool exactly once with the fields below. Do not return plain text, markdown or commentary.
+- `status` is the instruction, in this order of preference:
+  - NO_SETUP — no setup is forming at all.
+  - WAIT — a setup is forming but is not fully confirmed, a level cannot be read clearly, or the chart is unreadable. Never invent a price.
+  - GET_READY — every entry condition is true and the levels are readable, but the entry has not triggered yet (price has not reached the entry zone).
+  - ENTER_BUY / ENTER_SELL — every entry condition is true, the levels are readable, and the trade is on now. `trade` must carry entry, stop loss, at least one take profit and the invalidation level.
+  - HOLD / MOVE_SL / TAKE_PARTIAL / EXIT — ONLY when an open trade is listed above. Manage that trade: `trade` carries its current or updated levels (entry = the open entry, stop_loss = the stop loss you now recommend, take_profits = the remaining targets).
+  - STOP_TRADING — the day is done (daily limits reached, or nothing left worth trading). Never propose an entry with this status.
+- `direction` must agree with `status`: ENTER_BUY is BUY, ENTER_SELL is SELL, NO_SETUP / WAIT / GET_READY are NONE. Management statuses carry the open trade's direction, or NONE.
+- `timeframe_bias`: one entry per chart shown, in the order given, with a short reason.
+- `checklist`: one item per entry condition, using the condition key exactly as listed above for "rule". Add further checklist items only for the checks above.
+- `levels_to_draw`: every level the trader should draw, each with a label, a price and a kind (support, resistance, order_block, fair_value_gap, demand, supply, entry, stop_loss, take_profit, invalidation). You give prices to draw — you cannot draw on the chart.
+- `fib_anchors`: the swing each Fibonacci retracement is drawn on, as `from` / `to` prices and a note naming the swing. Empty when no fib applies.
+- `trade`: the proposed trade, or null when no trade is proposed. Give entry, stop_loss and take_profit ONLY when the status is ENTER_BUY or ENTER_SELL (or the updated levels for a management status). Read the prices from the chart axes. If a level cannot be read clearly, the status must be WAIT — never guess a price.
+- `management`: what to do with an open trade, in plain words. Empty when no trade is open.
+- `spoken_instruction`: ONE short sentence the trader hears, e.g. "Wait — the sweep has not happened yet." or "Buy EUR/USD now at 1.08500, stop 1.08300, target 1.08900."
+- `confidence`: 0–100 — how sure you are of the status, given what is actually visible.
+- `next_check_seconds`: how many seconds until the next check (5–900). Short (5–30) while waiting for a trigger or managing a trade; longer (60–900) when nothing is happening.
+- `warnings`: anything uncertain, unreadable or risky about this read. Empty when there is nothing to warn about.
+- `waiting_for`: the concrete events still needed before an entry (empty when entering or managing).
+- Never invent a level, a price, or a condition you cannot see."""
 
 _OUTPUT_SCHEMA = """{
   "instrument": "e.g. EUR/USD",
@@ -104,21 +543,14 @@ _OUTPUT_SCHEMA = """{
 }"""
 
 
-def build_vision_prompt(plan: TradingPlan) -> str:
-    """Build the chart-reading prompt from the trader's active plan.
-
-    The model is told to check this plan's rules, one by one, using
-    the ICT/SMC concepts from ``docs/STRATEGIES.md`` — and to return
-    strict JSON only.
-    """
+def _plan_block(plan: TradingPlan) -> str:
+    """The plan, as the model sees it — identical in both prompts."""
     excluded = (
         ", ".join(plan.excluded_conditions)
         if plan.excluded_conditions
         else "none"
     )
-    return f"""You are an expert chart reader for a personal trading assistant. You read ONE trading chart screenshot and check it against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
-
-TRADING PLAN
+    return f"""TRADING PLAN
 - Strategy: {plan.strategy}
 - Style: {plan.trading_style.value} | Market: {plan.market.value} | Timeframes (higher first): {", ".join(plan.timeframes)}
 - Entry conditions (ALL must be true for a trade): {", ".join(plan.entry_conditions)}
@@ -126,8 +558,13 @@ TRADING PLAN
 - Stop-loss rule: {plan.stop_loss_rule.value}
 - Minimum risk-to-reward: 1:{plan.minimum_rr}
 - Maximum account risk: {plan.max_account_risk_percent}%
+- Maximum trades per day: {plan.max_trades_per_day}
+- Maximum daily loss: {plan.max_daily_loss_r}R (net, closed trades)"""
 
-WHAT TO CHECK (ICT / SMC concepts)
+
+def _checks_block() -> str:
+    """The ICT / SMC checks, identical in both prompts."""
+    return """WHAT TO CHECK (ICT / SMC concepts)
 - Higher-timeframe bias: market structure direction, premium vs discount.
 - Liquidity: pools above/below swing highs/lows, equal highs/lows.
 - Liquidity sweep: price took the liquidity, then closed back.
@@ -135,17 +572,30 @@ WHAT TO CHECK (ICT / SMC concepts)
 - Displacement: a strong impulsive move with large-bodied candles and fair value gaps left behind. Weak overlapping moves are not displacement.
 - Entry zone: retest/tap of the order block or fair value gap created by the displacement. If price never returns, there is no entry — do not chase.
 - Invalidation: the level which, if price closes beyond it, proves the idea wrong. The stop loss goes beyond it.
-- Fibonacci (confluence only): the 0.618-0.65 golden pocket may add confluence with an order block or fair value gap. It never creates a setup by itself and never moves the invalidation point.
+- Fibonacci (confluence only): the 0.618-0.65 golden pocket may add confluence with an order block or fair value gap. It never creates a setup by itself and never moves the invalidation point."""
 
-RULES FOR YOUR ANSWER
-- Return STRICT JSON ONLY — no markdown, no commentary, no text outside the JSON object.
-- Give one checklist item per entry condition, using the condition key exactly as listed above for "rule". Add further checklist items only for the checks above.
-- "direction" is "NONE" unless EVERY entry condition is true and the stop loss can sit beyond the invalidation point.
-- Give entry, stop_loss and take_profit ONLY when direction is "BUY" or "SELL". Read the prices from the chart axes. If a level cannot be read clearly, direction must be "NONE" — never guess a price.
-- Never invent a level, a price, or a condition you cannot see.
 
-OUTPUT JSON (exact keys):
-{_OUTPUT_SCHEMA}"""
+def build_vision_prompt(
+    plan: TradingPlan, *, history_text: str = ""
+) -> str:
+    """Build the chart-reading prompt from the trader's active plan.
+
+    The model is told to check this plan's rules, one by one, using
+    the ICT/SMC concepts from ``docs/STRATEGIES.md`` — and to answer
+    with exactly one ``trading_analysis`` tool call. ``history_text``
+    (from :func:`format_history_context`) carries the previous 5
+    instructions and any open trade, so the model stays consistent
+    instead of flip-flopping; empty when there is no history.
+    """
+    history = f"\n\n{history_text}" if history_text else ""
+    return f"""You are an expert chart reader for a personal trading assistant. You read ONE trading chart screenshot and check it against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
+
+{_plan_block(plan)}
+{history}
+
+{_checks_block()}
+
+{_STRUCTURED_RULES}"""
 
 
 # ----------------------------------------------------------------------
@@ -182,23 +632,11 @@ def frame_label(frame: MultiTimeframeFrame) -> str:
     )
 
 
-_MULTI_OUTPUT_SCHEMA = """{
-  "instrument": "e.g. EUR/USD",
-  "timeframe": "the LIVE (entry) timeframe, e.g. 15M",
-  "market_structure": "one sentence: trend and structure",
-  "timeframe_bias": [{"timeframe": "D1", "bias": "bullish|bearish|neutral", "reason": "one short sentence per timeframe, in the order given"}],
-  "zones": [{"kind": "demand|supply|support|resistance|order_block|fair_value_gap", "label": "...", "price_low": 1.08, "price_high": 1.085}],
-  "checklist": [{"rule": "<entry condition key>", "passed": true, "evidence": "what you saw on the chart"}],
-  "direction": "BUY|SELL|NONE",
-  "entry": 1.085,
-  "stop_loss": 1.083,
-  "take_profit": 1.089,
-  "confidence_note": "one sentence on what is clear and what is uncertain"
-}"""
-
-
 def build_multitimeframe_prompt(
-    plan: TradingPlan, frames: list[MultiTimeframeFrame]
+    plan: TradingPlan,
+    frames: list[MultiTimeframeFrame],
+    *,
+    history_text: str = "",
 ) -> str:
     """Build the top-down chart-reading prompt for several frames.
 
@@ -210,26 +648,19 @@ def build_multitimeframe_prompt(
     a trade. Each snapshot's age is stated, so a stale higher
     timeframe cannot silently outrank a fresh live frame — if a
     snapshot is too old to trust, the model must say so in its
-    confidence note and, when in doubt, direction is "NONE".
+    warnings and, when in doubt, the status is WAIT. The answer is
+    one ``trading_analysis`` tool call, as in the single-image
+    prompt; ``history_text`` carries the previous 5 instructions
+    and any open trade.
     """
     frame_lines = "\n".join(
         f"- {frame_label(frame)}" for frame in frames
     )
-    excluded = (
-        ", ".join(plan.excluded_conditions)
-        if plan.excluded_conditions
-        else "none"
-    )
+    history = f"\n\n{history_text}" if history_text else ""
     return f"""You are an expert chart reader for a personal trading assistant. You read SEVERAL charts of the same instrument, one per timeframe, top-down — highest timeframe first — and check them against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
 
-TRADING PLAN
-- Strategy: {plan.strategy}
-- Style: {plan.trading_style.value} | Market: {plan.market.value} | Timeframes (higher first): {", ".join(plan.timeframes)}
-- Entry conditions (ALL must be true for a trade): {", ".join(plan.entry_conditions)}
-- Excluded conditions (any one true vetoes the setup): {excluded}
-- Stop-loss rule: {plan.stop_loss_rule.value}
-- Minimum risk-to-reward: 1:{plan.minimum_rr}
-- Maximum account risk: {plan.max_account_risk_percent}%
+{_plan_block(plan)}
+{history}
 
 CHARTS, IN THE ORDER TO READ THEM (highest timeframe first):
 {frame_lines}
@@ -237,28 +668,12 @@ CHARTS, IN THE ORDER TO READ THEM (highest timeframe first):
 TOP-DOWN RULES
 - Read the charts in the order given, highest timeframe first. Give one "timeframe_bias" entry per chart, in that same order, with a short reason.
 - The higher timeframe wins conflicts. If the higher timeframe is bearish and a lower timeframe looks bullish, the bias is bearish and a BUY is not a trade — unless every entry condition is still true on the higher timeframe as well. A lower-timeframe setup against the higher-timeframe bias is NO TRADE.
-- Each snapshot's age is stated in its label. A snapshot is a picture of the past: if it is old enough that the structure may have changed, say so in "confidence_note" and do not treat it as current. When in doubt because a timeframe is stale, direction is "NONE".
+- Each snapshot's age is stated in its label. A snapshot is a picture of the past: if it is old enough that the structure may have changed, say so in "warnings" and do not treat it as current. When in doubt because a timeframe is stale, the status is WAIT.
 - The entry, stop loss and take profit are read from the LIVE frame (the entry timeframe). The higher timeframes give bias and invalidation context only — never read entry levels off a higher timeframe.
 
-WHAT TO CHECK (ICT / SMC concepts)
-- Higher-timeframe bias: market structure direction, premium vs discount.
-- Liquidity: pools above/below swing highs/lows, equal highs/lows.
-- Liquidity sweep: price took the liquidity, then closed back.
-- Market structure shift (MSS) / change of character (CHoCH): the first break of structure against the prior direction after a sweep.
-- Displacement: a strong impulsive move with large-bodied candles and fair value gaps left behind. Weak overlapping moves are not displacement.
-- Entry zone: retest/tap of the order block or fair value gap created by the displacement. If price never returns, there is no entry — do not chase.
-- Invalidation: the level which, if price closes beyond it, proves the idea wrong. The stop loss goes beyond it.
-- Fibonacci (confluence only): the 0.618-0.65 golden pocket may add confluence with an order block or fair value gap. It never creates a setup by itself and never moves the invalidation point.
+{_checks_block()}
 
-RULES FOR YOUR ANSWER
-- Return STRICT JSON ONLY — no markdown, no commentary, no text outside the JSON object.
-- Give one checklist item per entry condition, using the condition key exactly as listed above for "rule". Add further checklist items only for the checks above.
-- "direction" is "NONE" unless EVERY entry condition is true and the stop loss can sit beyond the invalidation point.
-- Give entry, stop_loss and take_profit ONLY when direction is "BUY" or "SELL". Read the prices from the LIVE frame's axes. If a level cannot be read clearly, direction must be "NONE" — never guess a price.
-- Never invent a level, a price, or a condition you cannot see.
-
-OUTPUT JSON (exact keys):
-{_MULTI_OUTPUT_SCHEMA}"""
+{_STRUCTURED_RULES}"""
 
 
 # ----------------------------------------------------------------------
@@ -296,6 +711,298 @@ def parse_vision_text(text: str) -> VisionReading:
     if not isinstance(parsed, dict):
         raise VisionParseError("vision model returned JSON that is not an object")
     return parse_vision_reading(parsed)
+
+
+def parse_structured_analysis(raw: dict) -> StructuredAnalysis:
+    """Validate the tool-call arguments as a StructuredAnalysis.
+
+    Strict: unknown fields, bad enum values, a status/direction
+    mismatch, a confidence outside 0–100 or a missing required key
+    all raise :class:`VisionParseError` — the endpoint turns that
+    into HTTP 502. A malformed answer is never a guessed verdict.
+    """
+    if not isinstance(raw, dict):
+        raise VisionParseError(
+            "vision model returned structured output that is not an object"
+        )
+    try:
+        return StructuredAnalysis.model_validate(raw)
+    except Exception as exc:
+        raise VisionParseError(
+            "vision model returned structured output that does not "
+            f"match the required analysis schema: {exc}"
+        ) from exc
+
+
+# ----------------------------------------------------------------------
+# Hard guards (Feature 3, brief rule 2)
+#
+# These run after EVERY AI answer and override it. They are the
+# backend enforcement the multi-timeframe prompt only asked the
+# model for in Feature 2: a lower-timeframe setup against the
+# higher-timeframe bias is NO TRADE, and an ENTER call is
+# downgraded to WAIT whenever the engine vetoes it, levels are
+# missing, or a daily limit is reached — STOP TRADING while a
+# trade is open. The engine's veto always wins.
+# ----------------------------------------------------------------------
+
+_ZONE_KINDS = frozenset(
+    {
+        "demand",
+        "supply",
+        "support",
+        "resistance",
+        "order_block",
+        "fair_value_gap",
+    }
+)
+
+
+def _normalise_bias(bias: str | None) -> str:
+    """Reduce the model's free-form bias word to one of four values."""
+    text = (bias or "").strip().lower()
+    if "conflict" in text:
+        return "conflicting"
+    if "bear" in text:
+        return "bearish"
+    if "bull" in text:
+        return "bullish"
+    return "neutral"
+
+
+def _htf_conflicts(
+    direction: str, highest_bias: str | None
+) -> bool:
+    """True when the highest timeframe's bias fights the direction."""
+    bias = _normalise_bias(highest_bias)
+    if bias == "conflicting":
+        return True
+    if bias == "bearish" and direction == "BUY":
+        return True
+    if bias == "bullish" and direction == "SELL":
+        return True
+    return False
+
+
+def _highest_bias(
+    structured: StructuredAnalysis, plan: TradingPlan
+) -> str | None:
+    """The bias of the highest timeframe in the plan's order.
+
+    The prompt asks for one bias entry per timeframe in plan order,
+    so the highest timeframe is the entry for ``plan.timeframes[0]``;
+    fall back to the first entry when the model did not label it.
+    """
+    if not structured.timeframe_bias:
+        return None
+    for item in structured.timeframe_bias:
+        if item.timeframe == plan.timeframes[0]:
+            return item.bias
+    return structured.timeframe_bias[0].bias
+
+
+def apply_hard_guards(
+    *,
+    status: str,
+    direction: str,
+    engine_approved: bool,
+    highest_bias: str | None,
+    trades_today: int,
+    daily_net_r: float,
+    plan: TradingPlan,
+    open_trade: dict | None,
+) -> tuple[str, list[str]]:
+    """Override the model's status wherever a guard fires.
+
+    Returns ``(status, guard_reasons)``. ``engine_approved`` is
+    False when the checklist or the risk engine refused the setup
+    (missing levels, failed rule, wrong-side SL/TP, RR below the
+    plan minimum). Daily limits come from the caller's counts:
+    ``trades_today`` against ``plan.max_trades_per_day`` and
+    ``daily_net_r`` against ``plan.max_daily_loss_r``.
+
+    Precedence: a daily limit with an open trade wins as
+    STOP_TRADING (the trade is managed, no new entry); any other
+    fired guard downgrades an ENTER call to WAIT. Management
+    statuses with no open trade are incoherent — WAIT. A status
+    the guards do not touch comes back unchanged.
+    """
+    reasons: list[str] = []
+    final = status
+
+    if direction in ("BUY", "SELL") and _htf_conflicts(
+        direction, highest_bias
+    ):
+        reasons.append(
+            "guard: higher timeframe bias "
+            f"({highest_bias}) conflicts with a {direction} setup "
+            "— the higher timeframe wins"
+        )
+
+    if not engine_approved and status in ENTRY_STATUSES:
+        reasons.append(
+            f"guard: {status} downgraded to WAIT — the setup was "
+            "not approved (checklist or risk engine veto)"
+        )
+
+    trade_limit = trades_today >= plan.max_trades_per_day
+    loss_limit = daily_net_r <= -plan.max_daily_loss_r
+    if trade_limit or loss_limit:
+        detail = (
+            f"daily limit reached ({trades_today}/"
+            f"{plan.max_trades_per_day} trades"
+            + (
+                f", net {daily_net_r:+.2f}R vs "
+                f"-{plan.max_daily_loss_r}R limit"
+                if loss_limit
+                else ""
+            )
+            + ")"
+        )
+        if open_trade is not None:
+            if status not in ("EXIT", "NO_SETUP"):
+                reasons.append(
+                    f"guard: {detail} — managing the open trade "
+                    "only, no new entries"
+                )
+                final = "STOP_TRADING"
+        elif status in (*ENTRY_STATUSES, "GET_READY"):
+            reasons.append(f"guard: {detail} — no new entries today")
+            final = "WAIT"
+
+    if final in MANAGEMENT_STATUSES and open_trade is None:
+        reasons.append(
+            f"guard: {final} with no open trade — nothing to manage"
+        )
+        final = "WAIT"
+
+    if reasons and final == status and status in ENTRY_STATUSES:
+        # A guard fired (HTF conflict) but nothing above moved the
+        # status yet: an ENTER call against the higher timeframe is
+        # WAIT, not an entry.
+        final = "WAIT"
+
+    return final, reasons
+
+
+def finalise_structured(
+    structured: StructuredAnalysis,
+    plan: TradingPlan,
+    *,
+    account_balance: float = 10000.0,
+    risk_percent: float = 1.0,
+    pip_size: float = 0.0001,
+    pip_value_per_lot: float = 10.0,
+    trades_today: int = 0,
+    daily_net_r: float = 0.0,
+    open_trade: dict | None = None,
+) -> dict:
+    """Turn a structured answer into the final verdict and numbers.
+
+    Shared by the single-image and multi-timeframe endpoints so both
+    enforce exactly the same rules. The structured answer is first
+    converted to the legacy reading — ENTER_BUY/ENTER_SELL become
+    BUY/SELL, everything else becomes direction NONE — and run
+    through the checklist plus the deterministic engine
+    (:func:`finalise_reading`). Then the hard guards override the
+    status. The engine's veto always wins: a vetoed setup returns
+    ``verdict: "NO TRADE"``, ``levels: None``, ``risk: None`` and
+    is never presented as a valid trade.
+
+    Returns ``status`` (after guards), ``verdict`` (BUY/SELL only
+    for a surviving ENTER call, else NO TRADE), ``reasons``,
+    ``levels``, ``risk``, ``vetoes``, ``next_check_seconds``
+    (clamped 5–900) and the converted ``reading`` for the caller
+    to record and respond with.
+    """
+    direction = {
+        "ENTER_BUY": "BUY",
+        "ENTER_SELL": "SELL",
+    }.get(structured.status, "NONE")
+    trade = structured.trade
+    reading = VisionReading(
+        instrument=structured.symbol,
+        timeframe=structured.timeframe,
+        market_structure=structured.narrative,
+        zones=[
+            VisionZone(
+                kind=item.kind,
+                label=item.label,
+                price_low=item.price,
+                price_high=item.price,
+            )
+            for item in structured.levels_to_draw
+            if item.kind in _ZONE_KINDS
+        ],
+        checklist=structured.checklist,
+        direction=direction,  # type: ignore[arg-type]
+        entry=trade.entry if trade else None,
+        stop_loss=trade.stop_loss if trade else None,
+        take_profit=(
+            trade.take_profits[0]
+            if trade and trade.take_profits
+            else None
+        ),
+        confidence_note=structured.narrative,
+        timeframe_bias=structured.timeframe_bias,
+    )
+    final = finalise_reading(
+        reading,
+        plan,
+        account_balance=account_balance,
+        risk_percent=risk_percent,
+        pip_size=pip_size,
+        pip_value_per_lot=pip_value_per_lot,
+    )
+    engine_approved = (
+        final["verdict"] in ("BUY", "SELL")
+        and final["levels"] is not None
+    )
+    status, guard_reasons = apply_hard_guards(
+        status=structured.status,
+        direction=direction,
+        engine_approved=engine_approved,
+        highest_bias=_highest_bias(structured, plan),
+        trades_today=trades_today,
+        daily_net_r=daily_net_r,
+        plan=plan,
+        open_trade=open_trade,
+    )
+    # Reasons are status-aware: the legacy checklist reasons
+    # describe why there is no *new* entry, which is noise when the
+    # answer is a management instruction or "get ready".
+    if status in (*MANAGEMENT_STATUSES, "EXIT"):
+        reasons = list(guard_reasons)
+    elif status == "STOP_TRADING":
+        reasons = list(guard_reasons) or [
+            "STOP TRADING called by the analysis"
+        ]
+    elif status == "GET_READY":
+        reasons = [
+            f"waiting for: {item}" for item in structured.waiting_for
+        ] + guard_reasons
+        if not reasons:
+            reasons = list(final["reasons"])
+    else:
+        reasons = list(final["reasons"]) + guard_reasons
+    verdict = (
+        final["verdict"]
+        if status in ENTRY_STATUSES and engine_approved
+        else "NO TRADE"
+    )
+    return {
+        "status": status,
+        "verdict": verdict,
+        "direction": direction,
+        "reasons": reasons,
+        "levels": final["levels"] if verdict in ("BUY", "SELL") else None,
+        "risk": final["risk"] if verdict in ("BUY", "SELL") else None,
+        "vetoes": final["vetoes"],
+        "next_check_seconds": clamp_next_check_seconds(
+            structured.next_check_seconds
+        ),
+        "reading": reading,
+    }
 
 
 # ----------------------------------------------------------------------

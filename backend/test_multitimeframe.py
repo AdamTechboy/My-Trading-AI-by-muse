@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 import main
 from analysis import (
     MultiTimeframeFrame,
-    VisionReading,
+    StructuredAnalysis,
     build_multitimeframe_prompt,
     frame_label,
 )
@@ -38,10 +38,12 @@ PNG_1X1 = base64.b64decode(
 # The verified worked example from the brief (RR 1:2):
 #   EUR/USD BUY, entry 1.08500, SL 1.08300, TP 1.08900
 #   => 20 pips risk, 40 pips reward, $100 risk, 0.50 lots on $10,000 @ 1%
+# Feature 3: the mock now returns the structured tool-call answer.
 MULTI_BUY_READING = {
-    "instrument": "EUR/USD",
+    "status": "ENTER_BUY",
+    "symbol": "EUR/USD",
+    "direction": "BUY",
     "timeframe": "15M",
-    "market_structure": "Bullish top-down: D1 and H4 bullish, 15M swept the lows then shifted.",
     "timeframe_bias": [
         {
             "timeframe": "D1",
@@ -59,14 +61,11 @@ MULTI_BUY_READING = {
             "reason": "Sweep of the lows, then market structure shift.",
         },
     ],
-    "zones": [
-        {
-            "kind": "demand",
-            "label": "Order block at the sweep low",
-            "price_low": 1.0828,
-            "price_high": 1.0832,
-        }
-    ],
+    "narrative": (
+        "Bullish top-down: D1 and H4 bullish, 15M swept the lows "
+        "then shifted."
+    ),
+    "waiting_for": [],
     "checklist": [
         {
             "rule": "liquidity_sweep",
@@ -79,17 +78,41 @@ MULTI_BUY_READING = {
             "evidence": "Displacement up broke the last lower high at 1.0845.",
         },
     ],
-    "direction": "BUY",
-    "entry": 1.08500,
-    "stop_loss": 1.08300,
-    "take_profit": 1.08900,
-    "confidence_note": "All three timeframes agree; the live 15M levels are readable.",
+    "levels_to_draw": [
+        {
+            "label": "Order block at the sweep low",
+            "price": 1.0830,
+            "kind": "order_block",
+        },
+        {"label": "Entry", "price": 1.085, "kind": "entry"},
+        {"label": "Stop loss", "price": 1.083, "kind": "stop_loss"},
+        {"label": "Take profit", "price": 1.089, "kind": "take_profit"},
+    ],
+    "fib_anchors": [],
+    "trade": {
+        "entry": 1.08500,
+        "stop_loss": 1.08300,
+        "take_profits": [1.08900],
+        "invalidation": 1.08280,
+    },
+    "management": "Partial at TP1, then move the stop loss to breakeven.",
+    "spoken_instruction": (
+        "Buy EUR/USD now at 1.08500, stop 1.08300, target 1.08900."
+    ),
+    "confidence": 82,
+    "next_check_seconds": 60,
+    "warnings": [],
 }
 
 # The model obeying the HTF-wins prompt: the daily chart is bearish,
-# so even though the 15M looks like a buy, the answer is NONE.
+# so even though the 15M looks like a buy, the answer is WAIT.
+# Feature 3: the backend guard now enforces this too, so the same
+# fixture also covers an ENTER_BUY the model sent anyway (see the
+# guard tests in test_structured_analysis.py).
 CONFLICTING_READING = {
     **MULTI_BUY_READING,
+    "status": "WAIT",
+    "direction": "NONE",
     "timeframe_bias": [
         {
             "timeframe": "D1",
@@ -107,13 +130,16 @@ CONFLICTING_READING = {
             "reason": "Small sweep of the lows, but against the daily bias.",
         },
     ],
-    "direction": "NONE",
-    "entry": None,
-    "stop_loss": None,
-    "take_profit": None,
-    "confidence_note": (
+    "narrative": (
         "The 15M sweep is against the daily bias, so there is no trade."
     ),
+    "waiting_for": ["daily bias to turn, or a sweep of the daily highs"],
+    "trade": None,
+    "spoken_instruction": (
+        "Wait — the 15-minute sweep is against the daily bias."
+    ),
+    "confidence": 61,
+    "next_check_seconds": 120,
 }
 
 # A plan with three timeframes, for the multi-frame tests.
@@ -249,14 +275,14 @@ def test_multitimeframe_prompt_is_htf_first_and_htf_wins():
 
 
 def test_reading_parses_timeframe_bias_and_defaults_empty():
-    reading = VisionReading.model_validate(MULTI_BUY_READING)
+    reading = StructuredAnalysis.model_validate(MULTI_BUY_READING)
     assert len(reading.timeframe_bias) == 3
     assert reading.timeframe_bias[0].timeframe == "D1"
     assert reading.timeframe_bias[0].bias == "bullish"
     assert reading.timeframe_bias[2].reason.startswith("Sweep")
     # A single-image reading has no bias field: it defaults to empty.
     single = {k: v for k, v in MULTI_BUY_READING.items() if k != "timeframe_bias"}
-    assert VisionReading.model_validate(single).timeframe_bias == []
+    assert StructuredAnalysis.model_validate(single).timeframe_bias == []
 
 
 # ----------------------------------------------------------------------
@@ -269,6 +295,7 @@ def test_multi_timeframe_buy_approved(client):
     resp = post_multi(client, strategy_id=plan_id)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["status"] == "ENTER_BUY"
     assert body["verdict"] == "BUY"
     assert body["direction"] == "BUY"
     assert body["instrument"] == "EUR/USD"
@@ -337,6 +364,7 @@ def test_htf_conflict_returns_no_trade_with_bias(client):
     resp = post_multi(client, strategy_id=plan_id)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["status"] == "WAIT"
     assert body["verdict"] == "NO TRADE"
     assert body["direction"] == "NONE"
     assert body["levels"] is None
@@ -349,12 +377,11 @@ def test_htf_conflict_returns_no_trade_with_bias(client):
     assert body["timeframe_bias"][2]["bias"] == "bullish"
 
 
-def test_bias_is_reported_not_enforced_yet(client):
-    # Boundary, stated honestly: in Feature 2 the per-timeframe bias
-    # is reported, not enforced by the backend. If the model returns
-    # BUY with a bearish daily bias, the verdict still follows the
-    # checklist + engine. Backend enforcement of HTF conflicts is
-    # Feature 3's guard work.
+def test_htf_conflict_is_now_enforced_by_the_guard(client):
+    # Feature 3 flips the Feature 2 boundary: the per-timeframe
+    # bias is now ENFORCED by the backend guard, not just reported.
+    # The model returns ENTER_BUY with a bearish daily bias — the
+    # guard downgrades it to WAIT and the verdict is NO TRADE.
     conflicting_buy = {
         **MULTI_BUY_READING,
         "timeframe_bias": [
@@ -376,14 +403,23 @@ def test_bias_is_reported_not_enforced_yet(client):
     resp = post_multi(client, strategy_id=plan_id)
     assert resp.status_code == 200
     body = resp.json()
-    assert body["verdict"] == "BUY"
+    assert body["status"] == "WAIT"
+    assert body["verdict"] == "NO TRADE"
+    assert body["levels"] is None
     assert body["timeframe_bias"][0]["bias"] == "bearish"
+    assert any(
+        "higher timeframe" in reason for reason in body["reasons"]
+    )
 
 
 def test_engine_veto_still_wins_on_multi_timeframe(client):
     low_rr = {
         **MULTI_BUY_READING,
-        "take_profit": 1.08600,  # 20 risk, 10 reward — RR 1:0.5
+        "trade": {
+            **MULTI_BUY_READING["trade"],
+            # 20 risk, 10 reward — RR 1:0.5
+            "take_profits": [1.08600],
+        },
     }
     set_provider(low_rr)
     plan_id = make_wide_plan(client)

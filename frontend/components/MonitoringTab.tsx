@@ -141,6 +141,10 @@ export default function MonitoringTab() {
   const [liveCountdownS, setLiveCountdownS] = useState<number | null>(null);
   const [liveConfidence, setLiveConfidence] = useState<string | null>(null);
   const [liveRr, setLiveRr] = useState<number | null>(null);
+  // Feature 3: the structured answer's status + spoken instruction
+  // from the latest analysis call.
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [liveSpoken, setLiveSpoken] = useState<string | null>(null);
 
   // Multi-timeframe top-down analysis (Feature 2).
   //
@@ -291,10 +295,11 @@ export default function MonitoringTab() {
                 ageSeconds: frame.ageSeconds,
               })),
               liveTimeframeRef.current || session.timeframe,
-              { strategy_id: session.strategy_id }
+              { strategy_id: session.strategy_id, monitoring_session_id: session.id }
             )
           : await analyseScreenshot(file, {
               strategy_id: session.strategy_id,
+              monitoring_session_id: session.id,
             });
       const updated = await monitoringTick(session.id, {
         screenshot_analysis_id: result.id,
@@ -305,6 +310,8 @@ export default function MonitoringTab() {
       );
       setLiveAiCalls(monitor.aiCalls);
       setLiveConfidence(result.confidence_note || null);
+      setLiveStatus(result.status ?? null);
+      setLiveSpoken(result.spoken_instruction ?? null);
       setLiveBias(result.timeframe_bias ?? null);
       setLiveRr(
         result.risk
@@ -313,10 +320,10 @@ export default function MonitoringTab() {
             ? updated.risk.risk_reward_ratio
             : null
       );
-      // The current analysis response has no nextCheckSeconds
-      // (Feature 3 adds it); until then the throttle uses the
-      // 20s/8s floor only.
-      monitor.noteNextCheck(null);
+      // Feature 3: the model asked to be re-checked after
+      // nextCheckSeconds (clamped 5–900); the monitor's rule (b)
+      // now fires on it instead of the floor alone.
+      monitor.noteNextCheck(result.next_check_seconds ?? null);
       setLiveError(null);
     } catch (err) {
       // A failed AI call never stops the loop: the next eligible
@@ -1014,12 +1021,13 @@ export default function MonitoringTab() {
             {liveActive && (
               <div style={{ marginTop: 12 }}>
                 <div style={{ fontSize: 28, fontWeight: 700 }}>
-                  {displayStatusForState(selected.state)}
+                  {liveStatus ?? displayStatusForState(selected.state)}
                 </div>
                 <p style={{ fontSize: 14, margin: "6px 0" }}>
-                  {latest
-                    ? latest.instruction
-                    : "Watching your shared chart…"}
+                  {liveSpoken ??
+                    (latest
+                      ? latest.instruction
+                      : "Watching your shared chart…")}
                 </p>
                 <p style={{ fontSize: 13, color: "#555", margin: "4px 0" }}>
                   Confidence: {liveConfidence ?? "—"}

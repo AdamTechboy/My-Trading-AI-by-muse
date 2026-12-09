@@ -66,9 +66,20 @@ class VisionImage:
 
 
 class VisionProvider(Protocol):
-    """Chart images + one prompt in, one parsed JSON object out."""
+    """Chart images + one prompt in, one parsed JSON object out.
 
-    def analyse(self, image_bytes: bytes, mime_type: str, prompt: str) -> dict:
+    ``tools`` is an optional list of OpenAI-compatible function
+    definitions (Feature 3): when given, the provider forces one
+    tool call and returns its arguments as the JSON object.
+    """
+
+    def analyse(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+        tools: list[dict] | None = None,
+    ) -> dict:
         """Send one chart to the model and return its parsed JSON output.
 
         Raises:
@@ -78,7 +89,10 @@ class VisionProvider(Protocol):
         ...
 
     def analyse_multi(
-        self, images: list[VisionImage], prompt: str
+        self,
+        images: list[VisionImage],
+        prompt: str,
+        tools: list[dict] | None = None,
     ) -> dict:
         """Send several labelled charts in one call and return parsed JSON.
 
@@ -92,9 +106,11 @@ class VisionProvider(Protocol):
 class OpenAICompatibleVisionProvider:
     """A vision provider over any OpenAI-compatible chat-completions API.
 
-    Sends the image as a base64 data URL and forces a JSON response
-    (``response_format: json_object``). The returned object is parsed
-    strictly — anything that is not valid JSON is a
+    Sends the image as a base64 data URL. Without ``tools`` it
+    forces a JSON response (``response_format: json_object``); with
+    ``tools`` it forces one function call instead (the two are
+    incompatible on OpenAI-compatible APIs). The returned object is
+    parsed strictly — anything that is not valid JSON is a
     :class:`VisionParseError`, never a guessed verdict.
     """
 
@@ -110,14 +126,23 @@ class OpenAICompatibleVisionProvider:
         self.model = model
         self.timeout_seconds = timeout_seconds
 
-    def analyse(self, image_bytes: bytes, mime_type: str, prompt: str) -> dict:
+    def analyse(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+        tools: list[dict] | None = None,
+    ) -> dict:
         """One chart, no label — the single-image call (Phase 2)."""
         return self.analyse_multi(
-            [VisionImage(image_bytes, mime_type)], prompt
+            [VisionImage(image_bytes, mime_type)], prompt, tools=tools
         )
 
     def analyse_multi(
-        self, images: list[VisionImage], prompt: str
+        self,
+        images: list[VisionImage],
+        prompt: str,
+        tools: list[dict] | None = None,
     ) -> dict:
         """Several labelled charts in one call.
 
@@ -126,6 +151,16 @@ class OpenAICompatibleVisionProvider:
         a base64 data URL. The order is the caller's order — for a
         multi-timeframe call that is highest timeframe first, so the
         model reads top-down.
+
+        When ``tools`` is given, the call is forced to one function
+        call (``tool_choice`` names the first tool) and the returned
+        object is that call's arguments. ``response_format:
+        json_object`` is omitted then — the two are incompatible on
+        OpenAI-compatible APIs. A provider that ignores the tool
+        instruction and answers with plain JSON content is still
+        accepted (the content is parsed strictly); a reply with
+        neither a tool call nor readable content is a
+        :class:`VisionParseError`.
         """
         if not images:
             raise VisionProviderError(
@@ -142,12 +177,19 @@ class OpenAICompatibleVisionProvider:
             content.append(
                 {"type": "image_url", "image_url": {"url": data_url}}
             )
-        payload = {
+        payload: dict = {
             "model": self.model,
             "messages": [{"role": "user", "content": content}],
-            "response_format": {"type": "json_object"},
             "temperature": 0,
         }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = {
+                "type": "function",
+                "function": {"name": tools[0]["function"]["name"]},
+            }
+        else:
+            payload["response_format"] = {"type": "json_object"}
         try:
             with httpx.Client(timeout=self.timeout_seconds) as client:
                 resp = client.post(
@@ -168,12 +210,24 @@ class OpenAICompatibleVisionProvider:
                 f"{resp.text[:500]}"
             )
         try:
-            content_text = resp.json()["choices"][0]["message"]["content"]
+            message = resp.json()["choices"][0]["message"]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise VisionParseError(
                 "vision provider returned a response without readable content"
             ) from exc
-        return _parse_model_json(content_text)
+        tool_calls = message.get("tool_calls") or []
+        if tool_calls:
+            arguments = (
+                tool_calls[0].get("function", {}).get("arguments", "")
+            )
+            return _parse_model_json(arguments)
+        content_text = message.get("content")
+        if isinstance(content_text, str) and content_text.strip():
+            return _parse_model_json(content_text)
+        raise VisionParseError(
+            "vision provider returned a response without a tool call "
+            "or readable content"
+        )
 
     @classmethod
     def from_env(cls) -> "OpenAICompatibleVisionProvider":

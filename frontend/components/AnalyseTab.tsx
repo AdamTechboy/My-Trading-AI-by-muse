@@ -345,6 +345,7 @@ export default function AnalyseTab({
           <h3 style={{ marginTop: 0 }}>
             Verdict: {result.verdict}
             {result.verdict !== "NO TRADE" && ` ${result.direction}`}
+            {result.status ? ` — ${result.status}` : ""}
           </h3>
           <p>
             <strong>
@@ -352,6 +353,11 @@ export default function AnalyseTab({
             </strong>{" "}
             — {result.market_structure}
           </p>
+          {result.spoken_instruction && (
+            <p>
+              <strong>Say:</strong> “{result.spoken_instruction}”
+            </p>
+          )}
           {result.confidence_note && <p>{result.confidence_note}</p>}
           {result.strategy_enforced && (
             <p>

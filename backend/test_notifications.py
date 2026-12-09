@@ -126,7 +126,9 @@ def test_notification_on_analysis_no_trade(env):
     items = list_notifications(client)
     assert len(items) == 1
     assert items[0]["type"] == "analysis"
-    assert "NO TRADE" in items[0]["title"]
+    # Feature 3: the title carries the co-pilot status (WAIT here),
+    # not the old "NO TRADE" label; the spoken instruction leads.
+    assert items[0]["title"].startswith("WAIT — ")
     assert "market_structure_shift" in items[0]["body"]
 
 

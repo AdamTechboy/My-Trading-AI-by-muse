@@ -18,9 +18,9 @@
 // the bottom. Those need a browser and are not covered by the node
 // tests; the pure functions above them are.
 //
-// NOTE (Feature 3): the current analysis response has no
-// nextCheckSeconds field, so the monitor runs on the 20s/8s floor
-// only until Feature 3 wires the AI's own value in via noteNextCheck.
+// NOTE (Feature 3 — wired): the analysis response now carries
+// nextCheckSeconds (clamped 5–900) and the monitor notes it after
+// every AI call via noteNextCheck, so rule (b) fires on it.
 
 export const FINGERPRINT_WIDTH = 64;
 export const FINGERPRINT_HEIGHT = 36;
@@ -294,7 +294,7 @@ export class ScreenMonitor {
     return "call";
   }
 
-  /** Record the AI's own re-check interval (null until Feature 3). */
+  /** Record the AI's own re-check interval (null = no interval). */
   noteNextCheck(seconds: number | null | undefined): void {
     this.nextCheckSeconds = clampNextCheckSeconds(seconds);
   }

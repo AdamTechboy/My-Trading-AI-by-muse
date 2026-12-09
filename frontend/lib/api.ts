@@ -267,6 +267,10 @@ export interface AnalysisResult {
   id: string;
   created_at: string;
   filename: string;
+  // Feature 3: the co-pilot status after the hard guards
+  // (NO_SETUP | WAIT | GET_READY | ENTER_BUY | ENTER_SELL | HOLD |
+  // MOVE_SL | TAKE_PARTIAL | EXIT | STOP_TRADING).
+  status?: string;
   verdict: "BUY" | "SELL" | "NO TRADE";
   direction: "BUY" | "SELL" | "NONE";
   instrument: string;
@@ -275,10 +279,21 @@ export interface AnalysisResult {
   // per-timeframe bias, in plan order. Absent on old responses.
   frames?: AnalysisFrame[];
   market_structure: string;
+  narrative?: string;
   timeframe_bias?: AnalysisTimeframeBias[];
   zones: VisionZone[];
   checklist: VisionChecklistItem[];
   confidence_note: string;
+  // Feature 3: the structured answer, after the guards.
+  spoken_instruction?: string;
+  next_check_seconds?: number | null;
+  waiting_for?: string[];
+  levels_to_draw?: AnalysisLevelToDraw[];
+  fib_anchors?: AnalysisFibAnchor[];
+  trade?: AnalysisTrade | null;
+  management?: string;
+  confidence?: number;
+  warnings?: string[];
   levels: AnalysisLevels | null;
   risk: AnalysisRisk | null;
   vetoes: string[];
@@ -289,6 +304,25 @@ export interface AnalysisResult {
     minimum_rr: number;
     max_account_risk_percent: number;
   };
+}
+
+export interface AnalysisLevelToDraw {
+  label: string;
+  price: number;
+  kind: string;
+}
+
+export interface AnalysisFibAnchor {
+  from: number | null;
+  to: number | null;
+  note: string;
+}
+
+export interface AnalysisTrade {
+  entry: number | null;
+  stop_loss: number | null;
+  take_profits: number[];
+  invalidation: number | null;
 }
 
 export interface AnalysisRecord {
@@ -307,6 +341,10 @@ export interface AnalysisRecord {
 
 export interface AnalyseOptions {
   strategy_id?: string | null;
+  // Feature 3: the monitoring session this call belongs to. When
+  // given, the backend sends the session's previous 5 instructions
+  // and any open trade with the call, so the AI stays consistent.
+  monitoring_session_id?: string | null;
   account_balance?: number;
   risk_percent?: number;
   pip_size?: number;
@@ -320,6 +358,8 @@ export async function analyseScreenshot(
   const form = new FormData();
   form.append("file", file);
   if (opts.strategy_id) form.append("strategy_id", opts.strategy_id);
+  if (opts.monitoring_session_id)
+    form.append("monitoring_session_id", opts.monitoring_session_id);
   if (opts.account_balance !== undefined)
     form.append("account_balance", String(opts.account_balance));
   if (opts.risk_percent !== undefined)
@@ -370,6 +410,8 @@ export async function analyseMultiTimeframe(
   }
   form.append("live_timeframe", liveTimeframe);
   if (opts.strategy_id) form.append("strategy_id", opts.strategy_id);
+  if (opts.monitoring_session_id)
+    form.append("monitoring_session_id", opts.monitoring_session_id);
   if (opts.account_balance !== undefined)
     form.append("account_balance", String(opts.account_balance));
   if (opts.risk_percent !== undefined)

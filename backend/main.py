@@ -48,12 +48,15 @@ import monitoring
 import notifications
 import voice_commands
 from analysis import (
+    STRUCTURED_ANALYSIS_TOOL,
     MultiTimeframeFrame,
     build_multitimeframe_prompt,
     build_vision_prompt,
-    finalise_reading,
+    day_totals,
+    finalise_structured,
+    format_history_context,
     frame_label,
-    parse_vision_reading,
+    parse_structured_analysis,
 )
 from auth import (
     LoginRequest,
@@ -534,6 +537,100 @@ def activate_strategy(plan_id: str, store: StrategyStore = Depends(get_store)) -
     return {"activated": True, "plan": _out(plan, store)}
 
 
+def _load_analysis_context(
+    *,
+    plan,
+    monitoring_session_id: str | None,
+    monitoring_store: MonitoringSessionStore,
+    analysis_store: AnalysisStore,
+    trade_plan_store: TradePlanStore,
+    journal_store: JournalStore,
+) -> dict:
+    """Previous instructions, open trade and daily totals for one call.
+
+    Feature 3: the model gets the previous 5 instructions plus any
+    open trade so it stays consistent instead of flip-flopping.
+    The data comes only from records that already exist:
+
+    * With a monitoring session: the last 5 entries of the
+      session's append-only instruction log (oldest first), the
+      session's open trade (IN_TRADE / MANAGING), and the session's
+      ``trades_today`` — the session is the source of truth for the
+      day's count in the live flow.
+    * Without one (the one-shot Analyse tab): the last 5 analyses
+      for this plan, an active trade plan for this strategy as the
+      open trade, and the day's totals from closed journal entries.
+
+    Returns ``history_text`` ("" when there is nothing), the
+    ``open_trade`` dict or None, ``trades_today`` and
+    ``daily_net_r`` for the hard guards. Raises 404 for an unknown
+    monitoring session id.
+    """
+    previous: list[dict] = []
+    open_trade: dict | None = None
+    trades_today = 0
+    if monitoring_session_id is not None:
+        session = monitoring_store.get(monitoring_session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=404, detail="monitoring session not found"
+            )
+        for entry in (session.get("instruction_log") or [])[-5:]:
+            previous.append(
+                {
+                    "instruction": entry.get("instruction", ""),
+                    "state": entry.get("state", ""),
+                    "rule": entry.get("rule", ""),
+                }
+            )
+        trades_today = int(session.get("trades_today") or 0)
+        if session.get("state") in ("IN_TRADE", "MANAGING"):
+            trade = session.get("trade")
+            if isinstance(trade, dict):
+                open_trade = dict(trade)
+    else:
+        for record in analysis_store.list(limit=50):
+            if record.get("strategy_id") != plan.id:
+                continue
+            previous.append(
+                {
+                    "instruction": record.get("spoken_instruction")
+                    or record.get("verdict", ""),
+                    "state": record.get("status")
+                    or record.get("verdict", ""),
+                    "rule": "previous analysis",
+                }
+            )
+            if len(previous) >= 5:
+                break
+        previous.reverse()
+        for trade_plan in trade_plan_store.list(limit=50):
+            if (
+                trade_plan.get("strategy_id") == plan.id
+                and trade_plan.get("status") == "active"
+            ):
+                open_trade = {
+                    "direction": trade_plan.get("direction"),
+                    "entry": trade_plan.get("entry"),
+                    "stop_loss": trade_plan.get("stop_loss"),
+                    "take_profit": trade_plan.get("take_profit"),
+                    "invalidation": trade_plan.get("invalidation"),
+                }
+                break
+    trades_today_journal, daily_net_r = day_totals(
+        journal_store.list(limit=200), plan.name
+    )
+    if monitoring_session_id is None:
+        trades_today = trades_today_journal
+    return {
+        "history_text": format_history_context(previous, open_trade),
+        "history_count": len(previous),
+        "open_trade": open_trade,
+        "trades_today": trades_today,
+        "daily_net_r": daily_net_r,
+    }
+
+
 # ------------------------------------------------------------ analysis
 # Phase 2: chart screenshot analysis. Vision reads the chart against
 # the active plan; the deterministic risk engine validates every
@@ -547,6 +644,7 @@ ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg"}
 async def analyse_screenshot(
     file: UploadFile = File(...),
     strategy_id: str | None = Form(default=None),
+    monitoring_session_id: str | None = Form(default=None),
     account_balance: float = Form(default=10000.0, gt=0),
     risk_percent: float = Form(default=1.0, gt=0, le=100),
     pip_size: float = Form(default=0.0001, gt=0),
@@ -554,17 +652,20 @@ async def analyse_screenshot(
     store: StrategyStore = Depends(get_store),
     analysis_store: AnalysisStore = Depends(get_analysis_store),
     notification_store: NotificationStore = Depends(get_notification_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
 ) -> dict:
     """Analyse one chart screenshot against a trading plan.
 
     Flow: validate the upload → resolve the plan (named, or the
-    active one) → vision read → per-rule checklist → if the direction
-    is NONE or any required rule failed, NO TRADE with itemised
-    reasons → otherwise the proposed levels go to the deterministic
-    risk engine with the plan's minimum RR and maximum risk enforced.
-    A vetoed setup is returned with ``levels: null`` — a veto is never
-    presented as a valid trade.
+    active one) → load the previous 5 instructions + open trade +
+    daily totals → one forced ``trading_analysis`` tool call →
+    strict parse (502 on malformed output) → shared
+    ``finalise_structured`` step (checklist, engine, hard guards).
+    A vetoed or downgraded setup is returned with ``levels: null``
+    and status WAIT — a veto is never presented as a valid trade.
     """
     if file.content_type not in ALLOWED_IMAGE_TYPES:
         raise HTTPException(
@@ -603,10 +704,22 @@ async def analyse_screenshot(
                 status_code=404, detail="no active trading plan"
             )
 
-    prompt = build_vision_prompt(plan)
+    context = _load_analysis_context(
+        plan=plan,
+        monitoring_session_id=monitoring_session_id,
+        monitoring_store=monitoring_store,
+        analysis_store=analysis_store,
+        trade_plan_store=trade_plan_store,
+        journal_store=journal_store,
+    )
+    prompt = build_vision_prompt(plan, history_text=context["history_text"])
     try:
         raw = await run_in_threadpool(
-            provider.analyse, image_bytes, file.content_type, prompt
+            provider.analyse,
+            image_bytes,
+            file.content_type,
+            prompt,
+            [STRUCTURED_ANALYSIS_TOOL],
         )
     except VisionParseError as exc:
         raise HTTPException(
@@ -621,27 +734,34 @@ async def analyse_screenshot(
             status_code=502, detail=f"The vision provider failed: {exc}"
         ) from exc
     try:
-        reading = parse_vision_reading(raw)
+        structured = parse_structured_analysis(raw)
     except VisionParseError as exc:
         raise HTTPException(
             status_code=502,
             detail=(
-                "The vision model returned JSON that does not match the "
-                f"required reading schema. No verdict was produced. ({exc})"
+                "The vision model returned structured output that does "
+                "not match the required analysis schema. No verdict "
+                f"was produced. ({exc})"
             ),
         ) from exc
 
-    # Shared verdict + engine step: the checklist decides the
-    # direction, the deterministic engine validates the levels,
-    # and the engine's veto always wins.
-    final = finalise_reading(
-        reading,
+    # Shared verdict + engine + guards step: the checklist decides
+    # the direction, the deterministic engine validates the levels,
+    # and the hard guards override the model's status. The engine's
+    # veto always wins.
+    final = finalise_structured(
+        structured,
         plan,
         account_balance=account_balance,
         risk_percent=risk_percent,
         pip_size=pip_size,
         pip_value_per_lot=pip_value_per_lot,
+        trades_today=context["trades_today"],
+        daily_net_r=context["daily_net_r"],
+        open_trade=context["open_trade"],
     )
+    reading = final["reading"]
+    status = final["status"]
     verdict = final["verdict"]
     reasons = final["reasons"]
     levels = final["levels"]
@@ -657,6 +777,7 @@ async def analyse_screenshot(
             "strategy_name": plan.name,
             "instrument": reading.instrument,
             "timeframe": reading.timeframe,
+            "status": status,
             "verdict": verdict,
             "direction": reading.direction,
             "checklist": [item.model_dump() for item in reading.checklist],
@@ -669,6 +790,27 @@ async def analyse_screenshot(
             "risk": risk_numbers,
             "vetoes": vetoes,
             "reasons": reasons,
+            "spoken_instruction": structured.spoken_instruction,
+            "next_check_seconds": final["next_check_seconds"],
+            "waiting_for": structured.waiting_for,
+            "levels_to_draw": [
+                item.model_dump() for item in structured.levels_to_draw
+            ],
+            "fib_anchors": [
+                item.model_dump(by_alias=True)
+                for item in structured.fib_anchors
+            ],
+            "trade": (
+                structured.trade.model_dump()
+                if structured.trade is not None
+                else None
+            ),
+            "management": structured.management,
+            "confidence": structured.confidence,
+            "warnings": structured.warnings,
+            "narrative": structured.narrative,
+            "history_count": context["history_count"],
+            "open_trade": context["open_trade"] is not None,
         }
     )
     # Phase 5: every analysis verdict is a notification (in-app by
@@ -694,13 +836,10 @@ async def analyse_screenshot(
         _emit_notification(
             notification_store,
             type=NotificationType.ANALYSIS,
-            title=(
-                f"NO TRADE — {reading.instrument} "
-                f"{reading.timeframe}"
-            ),
+            title=f"{status} — {reading.instrument} {reading.timeframe}",
             body=(
-                "No trade: "
-                + ("; ".join(reasons) if reasons else "no tradable setup")
+                structured.spoken_instruction
+                + (" — " + "; ".join(reasons) if reasons else "")
             ),
             analysis_id=record["id"],
         )
@@ -708,17 +847,37 @@ async def analyse_screenshot(
         "id": record["id"],
         "created_at": record["created_at"],
         "filename": file.filename or "chart",
+        "status": status,
         "verdict": verdict,
         "direction": reading.direction,
         "instrument": reading.instrument,
         "timeframe": reading.timeframe,
         "market_structure": reading.market_structure,
+        "narrative": structured.narrative,
         "timeframe_bias": [
             item.model_dump() for item in reading.timeframe_bias
         ],
         "zones": [zone.model_dump() for zone in reading.zones],
         "checklist": [item.model_dump() for item in reading.checklist],
         "confidence_note": reading.confidence_note,
+        "spoken_instruction": structured.spoken_instruction,
+        "next_check_seconds": final["next_check_seconds"],
+        "waiting_for": structured.waiting_for,
+        "levels_to_draw": [
+            item.model_dump() for item in structured.levels_to_draw
+        ],
+        "fib_anchors": [
+            item.model_dump(by_alias=True)
+            for item in structured.fib_anchors
+        ],
+        "trade": (
+            structured.trade.model_dump()
+            if structured.trade is not None
+            else None
+        ),
+        "management": structured.management,
+        "confidence": structured.confidence,
+        "warnings": structured.warnings,
         "levels": levels,
         "risk": risk_numbers,
         "vetoes": vetoes,
@@ -739,6 +898,7 @@ async def analyse_multi_timeframe(
     age_seconds: list[float] = Form(...),
     live_timeframe: str = Form(...),
     strategy_id: str | None = Form(default=None),
+    monitoring_session_id: str | None = Form(default=None),
     account_balance: float = Form(default=10000.0, gt=0),
     risk_percent: float = Form(default=1.0, gt=0, le=100),
     pip_size: float = Form(default=0.0001, gt=0),
@@ -746,6 +906,9 @@ async def analyse_multi_timeframe(
     store: StrategyStore = Depends(get_store),
     analysis_store: AnalysisStore = Depends(get_analysis_store),
     notification_store: NotificationStore = Depends(get_notification_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
 ) -> dict:
     """Analyse several charts of one instrument, top-down, in one call.
@@ -755,10 +918,12 @@ async def analyse_multi_timeframe(
     Each file is labelled with its timeframe and its age in seconds;
     the backend sorts the frames into the plan's timeframe order
     (highest first) and tells the model to read them in that order,
-    with the higher timeframe winning conflicts. The verdict and
-    levels go through the same shared ``finalise_reading`` step as
-    the single-image endpoint — the checklist decides, the engine
-    validates, the engine's veto always wins. The response adds
+    with the higher timeframe winning conflicts. Feature 3: the
+    answer is one forced ``trading_analysis`` tool call, and the
+    verdict and levels go through the same shared
+    ``finalise_structured`` step as the single-image endpoint — the
+    checklist decides, the engine validates, the hard guards
+    override, the engine's veto always wins. The response adds
     ``frames`` (what was sent, with ages) and ``timeframe_bias``
     (the model's per-timeframe bias, in plan order).
     """
@@ -876,10 +1041,23 @@ async def analyse_multi_timeframe(
         for k, i in enumerate(order)
     ]
 
-    prompt = build_multitimeframe_prompt(plan, frames)
+    context = _load_analysis_context(
+        plan=plan,
+        monitoring_session_id=monitoring_session_id,
+        monitoring_store=monitoring_store,
+        analysis_store=analysis_store,
+        trade_plan_store=trade_plan_store,
+        journal_store=journal_store,
+    )
+    prompt = build_multitimeframe_prompt(
+        plan, frames, history_text=context["history_text"]
+    )
     try:
         raw = await run_in_threadpool(
-            provider.analyse_multi, vision_images, prompt
+            provider.analyse_multi,
+            vision_images,
+            prompt,
+            [STRUCTURED_ANALYSIS_TOOL],
         )
     except VisionParseError as exc:
         raise HTTPException(
@@ -894,24 +1072,34 @@ async def analyse_multi_timeframe(
             status_code=502, detail=f"The vision provider failed: {exc}"
         ) from exc
     try:
-        reading = parse_vision_reading(raw)
+        structured = parse_structured_analysis(raw)
     except VisionParseError as exc:
         raise HTTPException(
             status_code=502,
             detail=(
-                "The vision model returned JSON that does not match the "
-                "required reading schema. No verdict was produced. ({exc})"
+                "The vision model returned structured output that does "
+                "not match the required analysis schema. No verdict "
+                f"was produced. ({exc})"
             ),
         ) from exc
 
-    final = finalise_reading(
-        reading,
+    # The live frame is the entry timeframe, whatever the model
+    # reported: the tick endpoint matches the analysis timeframe to
+    # the session, so the response must name the live timeframe.
+    structured.timeframe = live_timeframe
+    final = finalise_structured(
+        structured,
         plan,
         account_balance=account_balance,
         risk_percent=risk_percent,
         pip_size=pip_size,
         pip_value_per_lot=pip_value_per_lot,
+        trades_today=context["trades_today"],
+        daily_net_r=context["daily_net_r"],
+        open_trade=context["open_trade"],
     )
+    reading = final["reading"]
+    status = final["status"]
     verdict = final["verdict"]
     reasons = final["reasons"]
     levels = final["levels"]
@@ -938,6 +1126,7 @@ async def analyse_multi_timeframe(
             "timeframe": live_timeframe,
             "frames": frame_records,
             "timeframe_bias": bias_records,
+            "status": status,
             "verdict": verdict,
             "direction": reading.direction,
             "checklist": [item.model_dump() for item in reading.checklist],
@@ -950,6 +1139,27 @@ async def analyse_multi_timeframe(
             "risk": risk_numbers,
             "vetoes": vetoes,
             "reasons": reasons,
+            "spoken_instruction": structured.spoken_instruction,
+            "next_check_seconds": final["next_check_seconds"],
+            "waiting_for": structured.waiting_for,
+            "levels_to_draw": [
+                item.model_dump() for item in structured.levels_to_draw
+            ],
+            "fib_anchors": [
+                item.model_dump(by_alias=True)
+                for item in structured.fib_anchors
+            ],
+            "trade": (
+                structured.trade.model_dump()
+                if structured.trade is not None
+                else None
+            ),
+            "management": structured.management,
+            "confidence": structured.confidence,
+            "warnings": structured.warnings,
+            "narrative": structured.narrative,
+            "history_count": context["history_count"],
+            "open_trade": context["open_trade"] is not None,
         }
     )
     # Same notification rule as the single-image endpoint.
@@ -974,10 +1184,10 @@ async def analyse_multi_timeframe(
         _emit_notification(
             notification_store,
             type=NotificationType.ANALYSIS,
-            title=f"NO TRADE — {reading.instrument} {live_timeframe}",
+            title=f"{status} — {reading.instrument} {live_timeframe}",
             body=(
-                "No trade: "
-                + ("; ".join(reasons) if reasons else "no tradable setup")
+                structured.spoken_instruction
+                + (" — " + "; ".join(reasons) if reasons else "")
             ),
             analysis_id=record["id"],
         )
@@ -985,16 +1195,36 @@ async def analyse_multi_timeframe(
         "id": record["id"],
         "created_at": record["created_at"],
         "filename": images[order[0]][2],
+        "status": status,
         "verdict": verdict,
         "direction": reading.direction,
         "instrument": reading.instrument,
         "timeframe": live_timeframe,
         "frames": frame_records,
         "market_structure": reading.market_structure,
+        "narrative": structured.narrative,
         "timeframe_bias": bias_records,
         "zones": [zone.model_dump() for zone in reading.zones],
         "checklist": [item.model_dump() for item in reading.checklist],
         "confidence_note": reading.confidence_note,
+        "spoken_instruction": structured.spoken_instruction,
+        "next_check_seconds": final["next_check_seconds"],
+        "waiting_for": structured.waiting_for,
+        "levels_to_draw": [
+            item.model_dump() for item in structured.levels_to_draw
+        ],
+        "fib_anchors": [
+            item.model_dump(by_alias=True)
+            for item in structured.fib_anchors
+        ],
+        "trade": (
+            structured.trade.model_dump()
+            if structured.trade is not None
+            else None
+        ),
+        "management": structured.management,
+        "confidence": structured.confidence,
+        "warnings": structured.warnings,
         "levels": levels,
         "risk": risk_numbers,
         "vetoes": vetoes,

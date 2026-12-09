@@ -32,16 +32,29 @@ class MockVisionProvider:
         self.last_mime_type: str | None = None
         self.last_image_size: int | None = None
         self.last_images: list[tuple[int, str, str]] = []
+        # The tool definitions the last call was forced to use
+        # (Feature 3), so tests can assert the structured call.
+        self.last_tools: list[dict] | None = None
 
-    def analyse(self, image_bytes: bytes, mime_type: str, prompt: str) -> dict:
+    def analyse(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+        tools: list[dict] | None = None,
+    ) -> dict:
         return self.analyse_multi(
-            [VisionImage(image_bytes, mime_type)], prompt
+            [VisionImage(image_bytes, mime_type)], prompt, tools=tools
         )
 
     def analyse_multi(
-        self, images: list[VisionImage], prompt: str
+        self,
+        images: list[VisionImage],
+        prompt: str,
+        tools: list[dict] | None = None,
     ) -> dict:
         self.last_prompt = prompt
+        self.last_tools = tools
         self.last_images = [
             (len(img.image_bytes), img.mime_type, img.label)
             for img in images

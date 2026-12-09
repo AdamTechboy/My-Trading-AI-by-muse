@@ -24,18 +24,16 @@ PNG_1X1 = base64.b64decode(
 # The verified worked example from the brief (RR 1:2):
 #   EUR/USD BUY, entry 1.08500, SL 1.08300, TP 1.08900
 #   => 20 pips risk, 40 pips reward, $100 risk, 0.50 lots on $10,000 @ 1%
+# Feature 3: the mock now returns the structured tool-call answer
+# (status, trade proposal, spoken instruction, next check).
 BUY_READING = {
-    "instrument": "EUR/USD",
+    "status": "ENTER_BUY",
+    "symbol": "EUR/USD",
+    "direction": "BUY",
     "timeframe": "15M",
-    "market_structure": "Bullish structure after a liquidity sweep of the lows.",
-    "zones": [
-        {
-            "kind": "demand",
-            "label": "Order block at the sweep low",
-            "price_low": 1.0828,
-            "price_high": 1.0832,
-        }
-    ],
+    "timeframe_bias": [],
+    "narrative": "Bullish structure after a liquidity sweep of the lows.",
+    "waiting_for": [],
     "checklist": [
         {
             "rule": "liquidity_sweep",
@@ -48,16 +46,43 @@ BUY_READING = {
             "evidence": "Displacement up broke the last lower high at 1.0845.",
         },
     ],
-    "direction": "BUY",
-    "entry": 1.08500,
-    "stop_loss": 1.08300,
-    "take_profit": 1.08900,
-    "confidence_note": "Sweep and shift are both clear on the 15M chart.",
+    "levels_to_draw": [
+        {
+            "label": "Order block at the sweep low",
+            "price": 1.0830,
+            "kind": "order_block",
+        },
+        {"label": "Entry", "price": 1.085, "kind": "entry"},
+        {"label": "Stop loss", "price": 1.083, "kind": "stop_loss"},
+        {"label": "Take profit", "price": 1.089, "kind": "take_profit"},
+    ],
+    "fib_anchors": [
+        {
+            "from": 1.0830,
+            "to": 1.0890,
+            "note": "Swing from the sweep low to the displacement high.",
+        }
+    ],
+    "trade": {
+        "entry": 1.08500,
+        "stop_loss": 1.08300,
+        "take_profits": [1.08900],
+        "invalidation": 1.08280,
+    },
+    "management": "Partial at TP1, then move the stop loss to breakeven.",
+    "spoken_instruction": (
+        "Buy EUR/USD now at 1.08500, stop 1.08300, target 1.08900."
+    ),
+    "confidence": 78,
+    "next_check_seconds": 60,
+    "warnings": [],
 }
 
 SELL_READING = {
     **BUY_READING,
-    "market_structure": "Bearish structure after a liquidity sweep of the highs.",
+    "status": "ENTER_SELL",
+    "direction": "SELL",
+    "narrative": "Bearish structure after a liquidity sweep of the highs.",
     "checklist": [
         {
             "rule": "liquidity_sweep",
@@ -70,14 +95,24 @@ SELL_READING = {
             "evidence": "Displacement down broke the last higher low at 1.0855.",
         },
     ],
-    "direction": "SELL",
-    "entry": 1.08500,
-    "stop_loss": 1.08700,
-    "take_profit": 1.08100,
+    "trade": {
+        "entry": 1.08500,
+        "stop_loss": 1.08700,
+        "take_profits": [1.08100],
+        "invalidation": 1.08720,
+    },
+    "spoken_instruction": (
+        "Sell EUR/USD now at 1.08500, stop 1.08700, target 1.08100."
+    ),
 }
 
 INCOMPLETE_READING = {
     **BUY_READING,
+    "status": "WAIT",
+    "direction": "NONE",
+    "waiting_for": [
+        "market structure shift — price has not broken the last lower high"
+    ],
     "checklist": [
         {
             "rule": "liquidity_sweep",
@@ -90,29 +125,32 @@ INCOMPLETE_READING = {
             "evidence": "No shift yet — price has not broken the last lower high.",
         },
     ],
-    "direction": "NONE",
-    "entry": None,
-    "stop_loss": None,
-    "take_profit": None,
-    "confidence_note": "Setup is still forming; waiting for the shift.",
+    "trade": None,
+    "spoken_instruction": (
+        "Wait — the sweep happened but the structure shift has not."
+    ),
+    "confidence": 55,
+    "next_check_seconds": 30,
 }
 
 LOW_RR_READING = {
     **BUY_READING,
-    "direction": "BUY",
-    "entry": 1.08500,
-    "stop_loss": 1.08300,
-    "take_profit": 1.08600,  # 20 risk, 10 reward — RR 1:0.5, below the 1:2 minimum
-    "confidence_note": "Levels are readable but the target is too close.",
+    "trade": {
+        "entry": 1.08500,
+        "stop_loss": 1.08300,
+        # 20 risk, 10 reward — RR 1:0.5, below the 1:2 minimum
+        "take_profits": [1.08600],
+        "invalidation": 1.08280,
+    },
+    "spoken_instruction": "Buy EUR/USD now at 1.08500, stop 1.08300, target 1.08600.",
 }
 
 NO_LEVELS_READING = {
     **BUY_READING,
-    "direction": "BUY",
-    "entry": None,
-    "stop_loss": None,
-    "take_profit": None,
-    "confidence_note": "Direction is clear but the levels cannot be read from this crop.",
+    "trade": None,
+    "spoken_instruction": (
+        "Wait — the direction is clear but the levels cannot be read."
+    ),
 }
 
 
@@ -166,10 +204,14 @@ def test_buy_setup_approved(client):
     resp = post_chart(client, content=PNG_1X1)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["status"] == "ENTER_BUY"
     assert body["verdict"] == "BUY"
     assert body["direction"] == "BUY"
     assert body["instrument"] == "EUR/USD"
     assert body["timeframe"] == "15M"
+    assert body["spoken_instruction"].startswith("Buy EUR/USD now")
+    assert body["next_check_seconds"] == 60
+    assert body["confidence"] == 78
     assert body["levels"] == {
         "entry": 1.085,
         "stop_loss": 1.083,
@@ -208,6 +250,7 @@ def test_sell_setup_approved(client):
     resp = post_chart(client, content=PNG_1X1)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["status"] == "ENTER_SELL"
     assert body["verdict"] == "SELL"
     assert body["levels"]["stop_loss"] == 1.087
     assert body["risk"]["risk_reward_ratio"] == 2.0
@@ -219,6 +262,7 @@ def test_incomplete_setup_is_no_trade(client):
     resp = post_chart(client, content=PNG_1X1)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["status"] == "WAIT"
     assert body["verdict"] == "NO TRADE"
     assert body["direction"] == "NONE"
     # A vetoed setup is never presented with levels.
@@ -235,6 +279,8 @@ def test_engine_veto_overrides_model(client):
     resp = post_chart(client, content=PNG_1X1)
     assert resp.status_code == 200
     body = resp.json()
+    # The engine veto downgrades the ENTER call to WAIT.
+    assert body["status"] == "WAIT"
     assert body["verdict"] == "NO TRADE"
     assert body["levels"] is None
     assert any("below the plan minimum" in v for v in body["vetoes"])
@@ -334,7 +380,7 @@ def test_analyses_are_listed(client):
 EQUAL_SL_READING = {
     **BUY_READING,
     # The model proposes entry == stop loss: no risk distance.
-    "stop_loss": 1.08500,
+    "trade": {**BUY_READING["trade"], "stop_loss": 1.08500},
 }
 
 

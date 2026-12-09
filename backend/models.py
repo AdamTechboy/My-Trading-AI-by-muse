@@ -533,6 +533,12 @@ class TradingPlanCreate(BaseModel):
     minimum_rr: float = Field(default=2.0, ge=1.0)
     max_account_risk_percent: float = Field(default=1.0, gt=0, le=100)
     max_trades_per_day: int = Field(default=3, ge=1)
+    # Maximum NET loss for the day, in R (Feature 3 hard guard).
+    # When today's closed trades net to this loss or worse, the
+    # guards take no new entries — ENTER downgrades to WAIT, or to
+    # STOP TRADING while a trade is open. 2.0R is the default; the
+    # trader changes it on the plan, never per call.
+    max_daily_loss_r: float = Field(default=2.0, gt=0)
 
 
 class TradingPlan(TradingPlanCreate):
@@ -676,4 +682,5 @@ DEFAULT_PLAN = TradingPlan(
     minimum_rr=2.0,
     max_account_risk_percent=1.0,
     max_trades_per_day=3,
+    max_daily_loss_r=2.0,
 )
