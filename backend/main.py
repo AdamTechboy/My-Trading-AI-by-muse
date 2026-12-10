@@ -123,7 +123,7 @@ from store import (
 # Production persistence is selected explicitly. Local tests/development
 # retain the JSON stores unless Supabase credentials are configured.
 _SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
-_SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+_SUPABASE_SERVICE_KEY = (os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
 if bool(_SUPABASE_URL) != bool(_SUPABASE_SERVICE_KEY):
     raise RuntimeError(
         "Configure both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or neither."
