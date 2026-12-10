@@ -1290,6 +1290,114 @@ and veto-wins untouched (all backtest fills still go through
 
 ---
 
+## Postgres persistence — replace JSON stores with Postgres (audit fix 1) 🔄 in progress 10 Dec 2026 (local only, NOT pushed)
+
+Audit-fix order #1 (the audit's biggest blocker was no auth +
+JSON files on ephemeral Render disk; Step 1 login closed the auth
+half, this step closes the persistence half). All 9 stores —
+strategies, analyses, trade plans, monitoring sessions, voice
+sessions, journal, backtests, notifications, paper broker —
+move from `backend/data/runtime/*.json` to Postgres via
+`DATABASE_URL`. No Supabase: the old Supabase plan
+(`supabase/schema.sql`, Supabase Auth + RLS) is superseded by D1
+(password login) and by this step — the schema file is deleted,
+and there is no Supabase client, service-role key or anon key
+anywhere. Connection is by database URL only.
+
+- [x] Repository layer behind the EXISTING store method names
+      (`backend/repositories.py`): `MemoryRepository` (in-memory
+      fake — dev default, and what tests use), `PostgresRepository`
+      (one JSONB table per collection + `app_meta` for the
+      `active_strategy_id` and paper `account` singletons; one
+      fresh connection per operation, `psycopg` imported lazily so
+      the fake works without a live DB), and the JSON-file helpers
+      the stores' explicit-path mode still uses. Every store keeps
+      its in-memory documents and public methods; only `_load` /
+      `_save` branch (repo vs explicit-path JSON). API shapes
+      unchanged — `main.py` needed no endpoint change.
+- [x] Versioned migrations (`backend/migrations/001_initial.sql`:
+      9 collection tables + `app_meta` + `schema_migrations`,
+      GIN indexes on the journal/monitoring/trade-plan payloads)
+      with a runner (`backend/db.py: run_migrations`, idempotent)
+      and a CLI (`python -m migrate`). Migrations run at startup
+      (app lifespan builds the default repository when
+      `DATABASE_URL` is set).
+- [x] Production rule (`backend/db.py`): production mode is
+      `ENVIRONMENT=production` or `RENDER` set (Render sets
+      `RENDER=true` automatically — no existing env convention
+      was in the codebase, so this is the new, documented one).
+      In production without `DATABASE_URL` the app refuses to
+      start (`RuntimeError` naming `DATABASE_URL`) — at the
+      lifespan, at the repository factory, and proven at the
+      uvicorn level (startup failed, no server listening). No
+      silent fallback to ephemeral JSON anywhere on the default
+      path. Dev/test with no URL use the in-memory fake.
+- [x] One-off import (`backend/scripts/import_json_runtime.py`):
+      reads every `backend/data/runtime/*.json` file (runtime
+      strategies file, else the seed), validates ALL files before
+      importing anything (a corrupt file fails loudly with no
+      partial import), keeps ids, skips rows already present
+      (safe to re-run), imports `active_id` + broker `account`
+      as meta. Never deletes JSON files.
+- [x] Supabase removal: `SUPABASE_URL` / `SUPABASE_SECRET_KEY` /
+      `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` — zero
+      references left in backend/frontend/docs (grep-verified).
+      Remaining mentions of the word "Supabase" are only
+      "there is no Supabase" / "this replaces the old Supabase
+      schema" notes, plus two untouched historical records:
+      `AUDIT_REPORT_2026-12-09.md` (read-only) and
+      `PHASE1_SECURITY_AUTH_PLAN.md` (the superseded Phase 1
+      plan). `supabase/schema.sql` deleted. Copy updated in
+      `frontend/components/StrategyTab.tsx`, `VoiceTab.tsx`,
+      `frontend/README.md`, `docs/ARCHITECTURE.md`,
+      `docs/VOICE.md`, root `README.md`, `backend/README.md`,
+      `backend/.env.example` (now documents `DATABASE_URL` +
+      `ENVIRONMENT`).
+- [x] `psycopg[binary]==3.2.4` added to
+      `backend/requirements.txt` (Python 3.12).
+- [x] Tests: new `backend/test_postgres_storage.py`, 41 tests —
+      fake round-trips per collection + meta, Postgres
+      round-trips per collection + meta, migrations apply +
+      idempotent, migrate CLI, production refusal (config,
+      factory, app lifespan, dev still starts), repo-backed
+      stores (strategies seed + activate, journal lookups,
+      broker account, notifications, analyses/trade-plans/
+      monitoring/voice/backtests), import into fake + Postgres,
+      corrupt-file failure, default construction in dev writes
+      no files. The Postgres tests run only with
+      `TEST_DATABASE_URL` set and skip otherwise (a skip, not
+      a silent pass).
+
+Evidence: local PostgreSQL 16 installed on this machine for the
+verification run only (test databases `trading_ai_test` /
+`trading_ai_e2e`, user `postgres` — local test credentials, not
+committed anywhere). Full backend suite **496 passed** (455 D2
+baseline + 41 new), run with `TEST_DATABASE_URL` set so the
+live-DB tests ran (0 skipped); without it the same suite is
+455 + 26 passed / 15 skipped. Live end-to-end against
+`trading_ai_e2e` (uvicorn + login): `/health` 200, login sets
+the cookie, `/strategies` returns the seeded default plan,
+`/risk/calculate` reproduces the worked example exactly (20
+pips risk, 40 reward, RR 1:2, $100, 0.50 lots), DB holds 1
+strategy row + 1 migration. Import CLI proven twice against
+`trading_ai_e2e` (first run imported 2 rows, second run skipped
+all 3, JSON files left in place). `npm test` 124/124,
+`tsc --noEmit` clean, `npm run build` passes (frontend
+untouched except two copy strings). `backend/data/runtime/`
+empty afterwards.
+
+- [ ] Commit + push; verify remote head. **OPEN — not done.**
+      Local tree only, by instruction (parent verifies and
+      pushes). Do NOT claim pushed.
+- [ ] Production `DATABASE_URL` set on Render + deployed login
+      test. **OPEN — not done.** Needs Techboy's Render
+      dashboard: add a Render Postgres instance, set
+      `DATABASE_URL` on the backend service, deploy, confirm the
+      app starts and the login works, then run the import script
+      once against the production database if any local JSON
+      runtime data needs moving (there is currently none —
+      `backend/data/runtime/` is empty).
+
 ## Definition of Done (prove it, don't claim it)
 
 - [x] Every nav item works end to end: Analyse, Strategy, Risk calc, Trade
@@ -1422,6 +1530,12 @@ and veto-wins untouched (all backtest fills still go through
 - Feature 12: journal AI notes + session, performance by session,
   backtest with spread/slippage on MT5 bridge candles, "rule engine
   only, not the AI's live judgment" label — 472 backend tests.
+- Postgres persistence (audit fix 1, local only 10 Dec 2026, NOT
+  pushed): all 9 stores on Postgres via `DATABASE_URL`
+  (repository layer, versioned migrations, production refuses to
+  start without `DATABASE_URL`, one-off JSON import script,
+  Supabase fully removed) — 496 backend tests with the live-DB
+  tests running, 124 frontend tests.
 - Deterministic core throughout: risk engine, veto-wins — all covered
   by the 455-test backend suite and the 124-test frontend suite; `tsc`
   clean, `next build` passes; every nav tab's API path exercised live
@@ -1434,10 +1548,10 @@ and veto-wins untouched (all backtest fills still go through
   screenshots; all real-browser checks; all real-MT5-candle checks.
   (D2 was decided (a) 10 Dec 2026 and the live-OANDA-close journal
   item was removed with it — neither is open any more.)
-- Supabase migration (the stores are still JSON files; the Phase 1
-  plan's auth approach was superseded by D1, but its storage
-  migration, kill-switch, rate limiting and docs lockdown are still
-  open as future work).
+- Phase 1 remainder still open (kill-switch, rate limiting, docs
+  lockdown). The storage migration is DONE (Postgres step, local
+  only 10 Dec 2026, not pushed); the Phase 1 plan's auth approach
+  was superseded by D1.
 - Live screen-sharing/WebRTC frame sampling from the deployed app
   (monitoring works from a locally shared screen; the deployed app
   falls back to screenshots when the bridge is offline).
@@ -1519,9 +1633,10 @@ and veto-wins untouched (all backtest fills still go through
     Supabase-Auth part of `PHASE1_SECURITY_AUTH_PLAN.md` is
     superseded by D1, but the rest still applies: global trading
     kill-switch, daily loss limit enforcement at the gate,
-    rate limiting for analysis/voice, Swagger docs
-    lockdown, and the Supabase storage migration. Next step:
-    sequence as a follow-on phase once the items above are closed.
+    rate limiting for analysis/voice, Swagger docs lockdown.
+    (The storage migration is DONE — Postgres step, local only
+    10 Dec 2026, not pushed.) Next step: sequence as a
+    follow-on phase once the items above are closed.
 
 ## Decisions log
 

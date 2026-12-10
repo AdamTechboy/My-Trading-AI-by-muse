@@ -532,7 +532,7 @@ export default function VoiceTab() {
             />{" "}
             Record audio (opt-in). Off by default: the transcript is
             always kept, audio files are stored only when this is on.
-            Production storage is your private Supabase bucket.
+            Audio files are local files; the transcript lives in Postgres.
           </label>
           <button style={buttonStyle} onClick={startSession} disabled={starting}>
             {starting ? "Starting…" : "Start voice session"}

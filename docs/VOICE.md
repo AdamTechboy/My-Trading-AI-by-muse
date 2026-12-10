@@ -64,9 +64,11 @@ refuses, names the rule, and offers the compliant alternative.
   when a trade was entered or managed.
 - **Opt-in only:** recording is off by default. The trader enables it
   per session or per account, and can stop it at any time.
-- **Storage:** recordings live in the user's own storage (Supabase
-  storage bucket, private, per-user). The schema reference is
-  `supabase/schema.sql` (`voice_sessions` table).
+- **Storage:** voice-session transcripts live in Postgres
+  (`voice_sessions` table, see `backend/migrations/`); recorded
+  audio files are local files under
+  `backend/data/runtime/voice/<session_id>/`. Production object
+  storage for audio is an open item.
 - **Retention and deletion:** the trader can delete a recording and its
   transcript at any time. Deletion removes the audio file, the
   transcript, and the journal link.

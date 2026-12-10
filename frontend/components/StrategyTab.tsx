@@ -539,8 +539,8 @@ export default function StrategyTab() {
         ))}
       </ul>
       <p style={{ fontSize: 13, color: "#555" }}>
-        Plans are stored by the backend (JSON file in local dev, Supabase
-        when the database is connected). The API rejects invalid plans —
+        Plans are stored by the backend (Postgres when DATABASE_URL
+        is set, in-memory in local dev). The API rejects invalid plans —
         minimum RR below 1:1, risk above 100%, daily loss at or below
         zero, empty entry conditions, sessions or instruments, or an
         unknown rulebook strategy. The daily loss limit is in R, the

@@ -1,33 +1,54 @@
-"""JSON-file store for saved trading plans (Phase 1, local dev).
+"""Stores for Trading AI — repository-backed (Postgres step).
 
-Two files, two roles:
+Two files, two roles, for saved trading plans only:
 
 * **Seed** — ``backend/data/strategies.json``. Committed to git. Ships
-  the brief's default plan so a fresh checkout always has a plan.
-* **Runtime** — ``backend/data/runtime/strategies.json``. Written by the
-  API on every mutation. The ``runtime/`` directory is gitignored, so
-  local edits never land in the repository by accident.
+  the brief's default plan so a fresh database always has a plan.
+* **Runtime** — Postgres, via ``DATABASE_URL``. See ``db.py`` and
+  ``backend/migrations/``.
 
-Read order: runtime file if it exists, otherwise the seed file,
-otherwise the built-in default plan from ``models.DEFAULT_PLAN``.
-Writes always go to the runtime file, atomically (temp file + rename).
+Every store keeps its in-memory documents and its public method
+names; only the persistence behind ``_load`` / ``_save`` changed.
+A store is constructed in one of three ways:
 
-This is the local-dev store only. When the database is connected, this
-module is replaced by the Supabase layer — the tables already exist in
-``supabase/schema.sql`` (``strategies``) and the API shapes stay the
-same. See ``backend/README.md`` for the migration path.
+* ``repo=<repository>`` — repository mode with that repository
+  (tests pass a :class:`repositories.MemoryRepository`, or a
+  Postgres one against a test database).
+* an explicit file path (``runtime_path=...``) — legacy JSON-file
+  mode, kept ONLY so the existing test suite (which constructs
+  stores against temp files) keeps passing. The old helpers live
+  in :mod:`repositories` now. This mode is not reachable from the
+  app's default path.
+* no arguments — repository mode with the process default
+  (:func:`db.default_repository`): Postgres when ``DATABASE_URL``
+  is set (migrations run first), the in-memory fake in dev, and a
+  loud refusal to start in production without ``DATABASE_URL``.
+  This is what ``main.py`` uses. No JSON file is ever read or
+  written on this path.
+
+Voice recordings are still local files under
+``backend/data/runtime/voice/<session_id>/`` (see
+``VoiceSessionStore``) — audio is not a JSON store, and
+production object storage for it is an open item, not part of
+this step.
 """
 
 from __future__ import annotations
 
-import json
 import os
-import tempfile
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
+from db import default_repository
 from models import DEFAULT_PLAN, DEFAULT_PLAN_ID, TradingPlan, TradingPlanCreate
+from repositories import (
+    CorruptStoreError,
+    Repository,
+    _atomic_write_json,
+    _fail_corrupt,
+    _read_json_document,
+    _read_store_list,
+)
 
 _BACKEND_DIR = Path(__file__).resolve().parent
 
@@ -49,82 +70,27 @@ def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-class CorruptStoreError(RuntimeError):
-    """A store file exists but cannot be read.
+def _resolve_repo(
+    repo: Repository | None, runtime_path: Path | str | None
+) -> Repository | None:
+    """Pick the persistence backend for one store.
 
-    The file was quarantined instead of silently discarded: its
-    bytes are preserved under ``<name>.corrupt-<timestamp>`` and
-    nothing was overwritten. The store refuses to start empty —
-    the operator must inspect (and, if possible, repair) the
-    quarantined file before the store can load again.
+    Returns a repository (repository mode) or ``None`` (legacy
+    JSON-file mode, kept only for explicit-path construction in
+    tests):
+
+    * ``repo`` given → that repository.
+    * ``runtime_path`` given → ``None``: the store reads/writes
+      that JSON file with the helpers in :mod:`repositories`.
+    * neither → :func:`db.default_repository` (Postgres when
+      ``DATABASE_URL`` is set, the in-memory fake in dev, a loud
+      refusal in production without ``DATABASE_URL``).
     """
-
-
-def _quarantine_corrupt_file(path: Path) -> Path:
-    """Rename a corrupt store file out of the way, preserving it.
-
-    The quarantine name carries a UTC timestamp (microseconds), so
-    a later corrupt file never overwrites an earlier one. Returns
-    the quarantine path.
-    """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    target = path.with_name(f"{path.name}.corrupt-{stamp}")
-    os.replace(path, target)
-    return target
-
-
-def _fail_corrupt(path: Path, reason: str) -> "NoReturn":
-    """Quarantine a corrupt store file and fail loudly.
-
-    Always raises :class:`CorruptStoreError`. If the quarantine
-    rename itself fails, the file is left in place and the error
-    says so — either way the file is never silently overwritten.
-    """
-    try:
-        quarantined = _quarantine_corrupt_file(path)
-        detail = f"quarantined as {quarantined}"
-    except OSError as exc:
-        detail = f"quarantine failed ({exc}); file left in place"
-    raise CorruptStoreError(
-        f"store file {path} is corrupt ({reason}); {detail} — "
-        "no data was overwritten"
-    )
-
-
-def _read_json_document(path: Path) -> dict | None:
-    """Read one store file as a JSON object, or None if absent.
-
-    A file that exists but is not valid JSON, or not a JSON object,
-    is quarantined and raises :class:`CorruptStoreError`. A missing
-    file is a fresh start and returns None. Any other read error
-    (e.g. permissions) propagates unchanged — it is already loud.
-    """
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
+    if repo is not None:
+        return repo
+    if runtime_path is not None:
         return None
-    except json.JSONDecodeError as exc:
-        _fail_corrupt(path, f"invalid JSON: {exc}")
-    if not isinstance(data, dict):
-        _fail_corrupt(path, "expected a JSON object")
-    return data
-
-
-def _read_store_list(path: Path, key: str) -> list | None:
-    """Read one store file's record list, or None if absent.
-
-    Returns the list stored under ``key``. A corrupt file (invalid
-    JSON, not an object, or the key missing/not a list) is
-    quarantined and raises :class:`CorruptStoreError`.
-    """
-    data = _read_json_document(path)
-    if data is None:
-        return None
-    records = data.get(key)
-    if not isinstance(records, list):
-        _fail_corrupt(path, f"expected a list under {key!r}")
-    return records
+    return default_repository()
 
 
 
@@ -141,47 +107,51 @@ DEFAULT_ANALYSIS_FILE = Path(
 
 
 class AnalysisStore:
-    """Append-only log of chart analyses (Phase 2, local dev).
+    """Append-only log of chart analyses (Phase 2).
 
     Each record is metadata only: filename, size, timestamp, the plan
     enforced, the verdict, the checklist and the engine numbers. The
     image bytes are never stored — the chart belongs to the trader and
     is processed in memory only.
 
-    One file: ``backend/data/runtime/analyses.json`` (gitignored). When
-    the database is connected, this is replaced by the ``analyses``
-    table in ``supabase/schema.sql`` behind the same method names.
+    Persistence is the ``analyses`` collection of the store's
+    repository (Postgres table ``analyses`` when ``DATABASE_URL``
+    is set, in-memory fake in dev). An explicit ``runtime_path``
+    keeps the legacy JSON file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_ANALYSIS_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_ANALYSIS_FILE
+        )
         self._entries: list[dict] = []
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            self._entries = self._repo.load_collection("analyses")
+            return
         records = _read_store_list(self.runtime_path, "analyses")
         if records is not None:
             self._entries = records
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"analyses": self._entries}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="analyses-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection("analyses", self._entries)
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"analyses": self._entries},
+            prefix="analyses-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def record(self, entry: dict) -> dict:
         """Persist one analysis record and return it with id + timestamp."""
@@ -221,25 +191,38 @@ DEFAULT_TRADE_PLAN_FILE = Path(
 
 
 class TradePlanStore:
-    """Stored executable trade plans (Phase 3, local dev).
+    """Stored executable trade plans (Phase 3).
 
-    One file: ``backend/data/runtime/trade_plans.json`` (gitignored).
     Each record is a TradePlan document: levels, engine numbers,
     management rules and lifecycle status. No image bytes are ever
     stored — a plan only references an analysis by id.
 
-    When the database is connected, this is replaced by a Supabase
-    table behind the same method names.
+    Persistence is the ``trade_plans`` collection of the store's
+    repository. An explicit ``runtime_path`` keeps the legacy JSON
+    file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_TRADE_PLAN_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_TRADE_PLAN_FILE
+        )
         self._plans: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("trade_plans"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._plans[raw["id"]] = raw
+            return
         records = _read_store_list(self.runtime_path, "trade_plans")
         if records is not None:
             for raw in records:
@@ -247,22 +230,16 @@ class TradePlanStore:
                     self._plans[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"trade_plans": list(self._plans.values())}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="trade-plans-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "trade_plans", list(self._plans.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"trade_plans": list(self._plans.values())},
+            prefix="trade-plans-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def create(self, plan: dict) -> dict:
         """Store a new trade plan document (already validated)."""
@@ -309,26 +286,39 @@ DEFAULT_MONITORING_FILE = Path(
 
 
 class MonitoringSessionStore:
-    """Stored monitoring sessions (Phase 4, local dev).
+    """Stored monitoring sessions (Phase 4).
 
-    One file: ``backend/data/runtime/monitoring_sessions.json``
-    (gitignored). Each record is a MonitoringSession document: state,
+    Each record is a MonitoringSession document: state,
     per-rule condition statuses, what is missing while WAITING, the
     engine-validated levels once confirmed, the open trade's
     management triggers, and the append-only instruction log.
 
-    When the database is connected, this is replaced by a Supabase
-    table behind the same method names.
+    Persistence is the ``monitoring_sessions`` collection of the
+    store's repository. An explicit ``runtime_path`` keeps the
+    legacy JSON file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_MONITORING_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_MONITORING_FILE
+        )
         self._sessions: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("monitoring_sessions"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._sessions[raw["id"]] = raw
+            return
         records = _read_store_list(self.runtime_path, "sessions")
         if records is not None:
             for raw in records:
@@ -336,22 +326,16 @@ class MonitoringSessionStore:
                     self._sessions[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"sessions": list(self._sessions.values())}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="monitoring-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "monitoring_sessions", list(self._sessions.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"sessions": list(self._sessions.values())},
+            prefix="monitoring-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def create(self, session: dict) -> dict:
         """Store a new monitoring session document."""
@@ -405,33 +389,45 @@ DEFAULT_VOICE_AUDIO_DIR = Path(
 
 
 class VoiceSessionStore:
-    """Stored voice sessions (Phase 5, local dev).
+    """Stored voice sessions (Phase 5).
 
-    One file: ``backend/data/runtime/voice_sessions.json``
-    (gitignored). Each record is a VoiceSession document: linked
+    Each record is a VoiceSession document: linked
     monitoring session, recording flag, mode, and the transcript
     (trader + assistant turns). The transcript is always kept — it
     is the record of what was said. Audio files live only when
     recording is enabled, under
     ``backend/data/runtime/voice/<session_id>/`` (gitignored);
-    production storage is the trader's private Supabase storage
-    bucket (see docs/VOICE.md and supabase/schema.sql).
+    that is local disk in every mode — production object storage
+    for audio is an open item, not part of the Postgres step.
 
-    When the database is connected, this is replaced by a Supabase
-    layer behind the same method names.
+    Persistence is the ``voice_sessions`` collection of the
+    store's repository. An explicit ``runtime_path`` keeps the
+    legacy JSON file (tests only).
     """
 
     def __init__(
         self,
-        runtime_path: Path | str = DEFAULT_VOICE_SESSION_FILE,
+        runtime_path: Path | str | None = None,
         audio_dir: Path | str = DEFAULT_VOICE_AUDIO_DIR,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_VOICE_SESSION_FILE
+        )
         self.audio_dir = Path(audio_dir)
         self._sessions: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("voice_sessions"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._sessions[raw["id"]] = raw
+            return
         records = _read_store_list(self.runtime_path, "sessions")
         if records is not None:
             for raw in records:
@@ -439,22 +435,16 @@ class VoiceSessionStore:
                     self._sessions[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"sessions": list(self._sessions.values())}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="voice-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "voice_sessions", list(self._sessions.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"sessions": list(self._sessions.values())},
+            prefix="voice-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def create(self, session: dict) -> dict:
         """Store a new voice session document (already validated)."""
@@ -527,24 +517,37 @@ DEFAULT_NOTIFICATION_FILE = Path(
 
 
 class NotificationStore:
-    """Stored notifications (Phase 5, local dev).
+    """Stored notifications (Phase 5).
 
-    One file: ``backend/data/runtime/notifications.json``
-    (gitignored). Each record is a Notification document: type,
+    Each record is a Notification document: type,
     title, body, linked ids, and the read flag. Newest first.
 
-    When the database is connected, this is replaced by a Supabase
-    table behind the same method names.
+    Persistence is the ``notifications`` collection of the
+    store's repository. An explicit ``runtime_path`` keeps the
+    legacy JSON file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_NOTIFICATION_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_NOTIFICATION_FILE
+        )
         self._notifications: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("notifications"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._notifications[raw["id"]] = raw
+            return
         records = _read_store_list(self.runtime_path, "notifications")
         if records is not None:
             for raw in records:
@@ -552,22 +555,16 @@ class NotificationStore:
                     self._notifications[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"notifications": list(self._notifications.values())}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="notifications-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "notifications", list(self._notifications.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"notifications": list(self._notifications.values())},
+            prefix="notifications-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def create(self, payload: dict) -> dict:
         """Store a new notification; adds id, created_at, read=False."""
@@ -633,7 +630,6 @@ DEFAULT_JOURNAL_FILE = Path(
 class JournalStore:
     """Stored journal entries (Phase 6: first-class store).
 
-    One file: ``backend/data/runtime/journal.json`` (gitignored).
     This is the ONE journal every writer lands in:
 
     * ``trade_plan_close`` — a trade plan closed with an outcome in R
@@ -655,7 +651,7 @@ class JournalStore:
       performance module refuses any ``backtest`` entry anyway.
 
     Entry shape (see the ``journal_entries`` table in
-    ``supabase/schema.sql``): id, created_at, instrument, timeframe,
+    ``backend/migrations/001_initial.sql``): id, created_at, instrument, timeframe,
     direction, entry, stop_loss, take_profit, strategy_name,
     outcome_r, status (``open`` | ``closed``), closed_at, source,
     and links (trade_plan_id, monitoring_session_id,
@@ -669,16 +665,33 @@ class JournalStore:
     (``performance.session_for_time``). Older entries predate
     both fields; performance derives the session from the entry's
     timestamp and treats missing notes as empty.
+
+    Persistence is the ``journal_entries`` collection of the
+    store's repository. An explicit ``runtime_path`` keeps the
+    legacy JSON file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_JOURNAL_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_JOURNAL_FILE
+        )
         self._entries: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("journal_entries"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._entries[raw["id"]] = raw
+            return
         records = _read_store_list(self.runtime_path, "entries")
         if records is not None:
             for raw in records:
@@ -686,22 +699,16 @@ class JournalStore:
                     self._entries[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"entries": list(self._entries.values())}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="journal-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "journal_entries", list(self._entries.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"entries": list(self._entries.values())},
+            prefix="journal-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def create(self, entry: dict) -> dict:
         """Store a new journal entry; adds id and created_at."""
@@ -852,9 +859,8 @@ DEFAULT_BACKTEST_FILE = Path(
 
 
 class BacktestStore:
-    """Stored backtest runs (Phase 6, local dev).
+    """Stored backtest runs (Phase 6).
 
-    One file: ``backend/data/runtime/backtests.json`` (gitignored).
     Each record is one ``run_backtest`` result (strategy, instrument,
     timeframe, candle source + origin, trade list with entry/exit
     bars and exit reasons, signals, metrics for that run only, and
@@ -864,18 +870,32 @@ class BacktestStore:
     counted in GET /performance. A backtest result is a description
     of the tested history, never a promise about live trading.
 
-    When the database is connected, this is replaced by a Supabase
-    table behind the same method names.
+    Persistence is the ``backtest_runs`` collection of the
+    store's repository. An explicit ``runtime_path`` keeps the
+    legacy JSON file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_BACKTEST_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_BACKTEST_FILE
+        )
         self._runs: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("backtest_runs"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._runs[raw["id"]] = raw
+            return
         records = _read_store_list(self.runtime_path, "runs")
         if records is not None:
             for raw in records:
@@ -883,22 +903,16 @@ class BacktestStore:
                     self._runs[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {"runs": list(self._runs.values())}
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="backtests-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "backtest_runs", list(self._runs.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"runs": list(self._runs.values())},
+            prefix="backtests-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def create(self, run: dict) -> dict:
         """Store a backtest run; adds id and created_at."""
@@ -941,8 +955,7 @@ DEFAULT_BROKER_FILE = Path(
 class BrokerStore:
     """Stored broker positions and the paper account (Phase 7).
 
-    One file: ``backend/data/runtime/broker.json`` (gitignored).
-    Document shape::
+    Document shape (JSON mode) / repository shape (repo mode)::
 
         {"account": {"balance": 10000.0, "currency": "USD"},
          "positions": [...]}
@@ -959,14 +972,24 @@ class BrokerStore:
     already stored before D2 (no new position can be created,
     because positions were created by filled orders).
 
-    When the database is connected, this is replaced by a Supabase
-    table behind the same method names.
+    Persistence: in repository mode the account is the
+    ``broker_account`` meta value and the positions are the
+    ``broker_positions`` collection. An explicit ``runtime_path``
+    keeps the legacy JSON file (tests only).
     """
 
     def __init__(
-        self, runtime_path: Path | str = DEFAULT_BROKER_FILE
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_BROKER_FILE
+        )
         try:
             starting_balance = float(
                 os.environ.get("PAPER_ACCOUNT_BALANCE", "10000") or 10000
@@ -987,6 +1010,28 @@ class BrokerStore:
         self._load()
 
     def _load(self) -> None:
+        if self._repo is not None:
+            stored_account = self._repo.get_meta("broker_account")
+            if isinstance(stored_account, dict):
+                try:
+                    self._account = {
+                        "balance": float(
+                            stored_account.get("balance", 10000.0)
+                        ),
+                        "currency": str(
+                            stored_account.get("currency", "USD")
+                        ),
+                    }
+                except (ValueError, TypeError) as exc:
+                    raise CorruptStoreError(
+                        "broker account in the database is corrupt "
+                        f"(balance is not a number: {exc}); no data "
+                        "was overwritten"
+                    ) from exc
+            for raw in self._repo.load_collection("broker_positions"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._positions[raw["id"]] = raw
+            return
         data = _read_json_document(self.runtime_path)
         if data is None:
             return
@@ -1010,25 +1055,20 @@ class BrokerStore:
                     self._positions[raw["id"]] = raw
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {
-            "account": self._account,
-            "positions": list(self._positions.values()),
-        }
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="broker-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.set_meta("broker_account", self._account)
+            self._repo.save_collection(
+                "broker_positions", list(self._positions.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {
+                "account": self._account,
+                "positions": list(self._positions.values()),
+            },
+            prefix="broker-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     # ------------------------------------------------------------ account
 
@@ -1089,23 +1129,38 @@ class BrokerStore:
 
 
 class StrategyStore:
-    """Load/save trading plans as one JSON document.
+    """Load/save trading plans.
 
-    Document shape::
+    Document shape (JSON mode)::
 
         {"active_id": "default", "plans": [{...TradingPlan fields...}]}
 
     ``active_id`` is the id of the plan the engine enforces, or ``None``
-    when no plan is active.
+    when no plan is active. In repository mode the plans are the
+    ``strategies`` collection and ``active_id`` is the
+    ``active_strategy_id`` meta value. A fresh repository is seeded
+    from the seed file (``backend/data/strategies.json``) when it
+    exists, otherwise from the built-in default plan in
+    ``models.DEFAULT_PLAN`` — the same read order the JSON store
+    had (runtime, seed, built-in default).
     """
 
     def __init__(
         self,
-        seed_path: Path | str = DEFAULT_SEED_PATH,
-        runtime_path: Path | str = DEFAULT_RUNTIME_PATH,
+        seed_path: Path | str | None = None,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
     ) -> None:
-        self.seed_path = Path(seed_path)
-        self.runtime_path = Path(runtime_path)
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.seed_path = (
+            Path(seed_path) if seed_path is not None else DEFAULT_SEED_PATH
+        )
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_RUNTIME_PATH
+        )
         self._plans: dict[str, TradingPlan] = {}
         self._active_id: str | None = None
         self._load()
@@ -1124,7 +1179,42 @@ class StrategyStore:
             _fail_corrupt(path, "expected a list under 'plans'")
         return data
 
+    def _seed_plans(self) -> tuple[dict[str, TradingPlan], str | None]:
+        """Plans for a fresh repository: seed file, else default.
+
+        A corrupt seed file raises CorruptStoreError (it must never
+        be silently skipped and then overwritten by a save).
+        """
+        doc = self._read_document(self.seed_path)
+        if doc is not None:
+            plans: dict[str, TradingPlan] = {}
+            for raw in doc["plans"]:
+                try:
+                    plan = TradingPlan(**raw)
+                except Exception:
+                    # A corrupt entry must not take the whole store down.
+                    continue
+                plans[plan.id] = plan
+            if plans:
+                return plans, doc.get("active_id")
+        return {DEFAULT_PLAN.id: DEFAULT_PLAN}, DEFAULT_PLAN_ID
+
     def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("strategies"):
+                if not isinstance(raw, dict):
+                    continue
+                try:
+                    plan = TradingPlan(**raw)
+                except Exception:
+                    # A corrupt entry must not take the whole store down.
+                    continue
+                self._plans[plan.id] = plan
+            self._active_id = self._repo.get_meta("active_strategy_id")
+            if not self._plans:
+                self._plans, self._active_id = self._seed_plans()
+                self._save()
+            return
         for path in (self.runtime_path, self.seed_path):
             doc = self._read_document(path)
             if doc is None:
@@ -1146,25 +1236,23 @@ class StrategyStore:
     # ------------------------------------------------------------ save
 
     def _save(self) -> None:
-        self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = {
-            "active_id": self._active_id,
-            "plans": [p.model_dump(mode="json") for p in self._plans.values()],
-        }
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self.runtime_path.parent, prefix="strategies-", suffix=".tmp"
+        if self._repo is not None:
+            self._repo.save_collection(
+                "strategies",
+                [p.model_dump(mode="json") for p in self._plans.values()],
+            )
+            self._repo.set_meta("active_strategy_id", self._active_id)
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {
+                "active_id": self._active_id,
+                "plans": [
+                    p.model_dump(mode="json") for p in self._plans.values()
+                ],
+            },
+            prefix="strategies-",
         )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp_name, self.runtime_path)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     # ------------------------------------------------------------ API
 

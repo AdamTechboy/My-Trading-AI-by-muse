@@ -185,8 +185,12 @@ Licensed feed ──► candles/prices ─────────────�
 - **No secrets in the repository.** API keys, tokens and database
   credentials live in environment variables (`.env`, never committed).
   `.env.example` files carry placeholders only.
-- **Row-level security** is enabled on all Supabase tables; a user can
-  only read and write their own rows. See `supabase/schema.sql`.
+- **Database access is server-only.** The Postgres database is
+  reached only from the backend, via `DATABASE_URL`; the
+  frontend never talks to it. The product is single-user by
+  design (one password login, Step 1), so there are no per-user
+  rows and no row-level security — the database is private to
+  this one trader's backend. See `backend/migrations/`.
 - **Least privilege** for broker/feed credentials: read-only scopes
   where possible; execution (if ever added) behind explicit per-action
   consent and hard risk caps.

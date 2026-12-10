@@ -23,9 +23,11 @@ demos and tests, or an authorised broker / licensed market-data
 feed in live mode. A vetoed setup can never become a confirmation,
 and the loop never moves a stop loss further from entry.
 
-Storage is the JSON-file store in ``store.py`` (local dev). It is
-replaced by Supabase when the database is connected; the API shapes
-stay the same. See ``backend/README.md``.
+Storage is the repository layer in ``store.py`` (Postgres via
+``DATABASE_URL`` when set, in-memory fake in dev). In production
+mode (``ENVIRONMENT=production`` or running on Render) the app
+refuses to start without ``DATABASE_URL`` — see ``db.py``. The API
+shapes stay the same whatever the backend. See ``backend/README.md``.
 
 Risk numbers come only from ``risk_engine.py``. This module validates
 inputs and enforces plan rules — it never computes a risk figure itself.
@@ -34,6 +36,7 @@ inputs and enforces plan rules — it never computes a risk figure itself.
 import base64
 import os
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
@@ -43,6 +46,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import monitoring
 import notifications
 import voice_commands
+from db import database_url, default_repository, ensure_storage_configured
 from analysis import (
     STRUCTURED_ANALYSIS_TOOL,
     MultiTimeframeFrame,
@@ -119,32 +123,6 @@ from store import (
     TradePlanStore,
     VoiceSessionStore,
 )
-
-# Production persistence is selected explicitly. Local tests/development
-# retain the JSON stores unless Supabase credentials are configured.
-_SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
-_SUPABASE_SERVICE_KEY = (os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
-if bool(_SUPABASE_URL) != bool(_SUPABASE_SERVICE_KEY):
-    raise RuntimeError(
-        "Configure SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) together."
-    )
-if _SUPABASE_URL and _SUPABASE_SERVICE_KEY:
-    from supabase_store import (
-        SupabaseAnalysisStore as AnalysisStore,
-        SupabaseBacktestStore as BacktestStore,
-        SupabaseBrokerStore as BrokerStore,
-        SupabaseJournalStore as JournalStore,
-        SupabaseMonitoringSessionStore as MonitoringSessionStore,
-        SupabaseNotificationStore as NotificationStore,
-        SupabaseStrategyStore as StrategyStore,
-        SupabaseTradePlanStore as TradePlanStore,
-        SupabaseVoiceSessionStore as VoiceSessionStore,
-    )
-elif os.environ.get("REQUIRE_SUPABASE", "").lower() in {"1", "true", "yes"}:
-    raise RuntimeError(
-        "REQUIRE_SUPABASE is enabled but Supabase credentials are missing. "
-        "Refusing to start with ephemeral JSON storage."
-    )
 from structure import (
     analyse_structure,
     format_structure_for_prompt,
@@ -169,6 +147,24 @@ from voice import (
 )
 from voice_commands import CommandResult, VoiceContext, handle_command
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup gate for storage (Postgres step).
+
+    In production mode without ``DATABASE_URL`` the app refuses
+    to start — ``ensure_storage_configured`` raises a RuntimeError
+    naming the missing variable, so a misconfigured deploy fails
+    loudly instead of serving requests with nowhere to persist
+    them. With ``DATABASE_URL`` set, building the default
+    repository runs the pending migrations first (see ``db.py``).
+    In dev/test with no URL this is a no-op (in-memory fake).
+    """
+    ensure_storage_configured()
+    if database_url() is not None:
+        default_repository()
+    yield
+
+
 app = FastAPI(
     title="Trading AI API",
     description=(
@@ -176,6 +172,7 @@ app = FastAPI(
         "trader's own saved plan. Not financial advice."
     ),
     version="0.8.0",
+    lifespan=lifespan,
 )
 
 # The frontend (Next.js, localhost:3000 in dev) calls this API from the
@@ -278,28 +275,6 @@ def get_broker_store() -> BrokerStore:
     if _broker_store is None:
         _broker_store = BrokerStore()
     return _broker_store
-
-
-@app.on_event("startup")
-def verify_supabase_persistence() -> None:
-    """Fail deployment startup if configured Supabase tables are unreachable."""
-    if not (_SUPABASE_URL and _SUPABASE_SERVICE_KEY):
-        return
-    # The strategy store seeds the built-in default plan only when the
-    # database is genuinely empty. Every other store is read-checked here.
-    stores = (
-        get_store(),
-        get_analysis_store(),
-        get_trade_plan_store(),
-        get_monitoring_store(),
-        get_voice_store(),
-        get_notification_store(),
-        get_journal_store(),
-        get_backtest_store(),
-        get_broker_store(),
-    )
-    for store in stores:
-        store.rows(limit=1)
 
 
 def get_oanda_broker_dep() -> OandaBroker | None:

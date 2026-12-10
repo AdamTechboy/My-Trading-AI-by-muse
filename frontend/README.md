@@ -103,7 +103,6 @@ in this frontend — API keys stay on the server.
 ## What is not here yet
 
 - The Journal and Performance tabs (Phase 6).
-- Supabase auth and data fetching.
 - WebRTC screen share and live voice (later phases). The Voice tab is
   HTTP-based push-to-talk, not a live voice call, and the Monitoring
   tab works from ticks, not from a live screen share.

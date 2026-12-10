@@ -177,7 +177,7 @@ Honesty rules, enforced in code:
   risk above the cap) comes back NO TRADE.
 - **No image bytes are stored.** Analyses are logged as metadata
   only (filename, size, verdict, checklist, engine numbers) in
-  `backend/data/runtime/analyses.json`. `GET /analyses` lists them.
+  the `analyses` table. `GET /analyses` lists them.
 
 ### Vision provider configuration
 
@@ -419,10 +419,10 @@ the Strategy tab first).
 - **Recording is opt-in and visible.** Audio files are stored only
   when `recording_enabled` is true, under
   `backend/data/runtime/voice/<session_id>/` (gitignored, local
-  dev). Production storage is the trader's private Supabase storage
-  bucket (see docs/VOICE.md). The session UI must show whether
-  recording is on or off — a visible indicator, not a buried
-  setting.
+  disk). Production object storage for audio is an open item —
+  the transcript lives in Postgres, the audio does not yet. The
+  session UI must show whether recording is on or off — a visible
+  indicator, not a buried setting.
 - **Delete removes everything.** `DELETE /voice/sessions/{id}`
   deletes the transcript, the recorded audio files, and the journal
   link. The journal entries themselves survive — only the link to
@@ -538,8 +538,7 @@ candles:
   daily-trade limit is a live-session rule and is not enforced on a
   historical replay; backtest results describe the tested history
   only — past performance is not a promise — and are stored in
-  their own store (`backend/data/runtime/backtests.json`), never in
-  the journal and never counted in `GET /performance`.
+  their own table (`backtest_runs`), never in the journal and never counted in `GET /performance`.
 
 ### CORS
 
@@ -560,7 +559,7 @@ implementations:
 
 | | PaperBroker | OandaBroker |
 | --- | --- | --- |
-| What it is | Paper account summary + stored positions, persisted in `backend/data/runtime/broker.json` | Read-only adapter for the OANDA v20 REST API, practice host `api-fxpractice.oanda.com` |
+| What it is | Paper account summary + stored positions, persisted in Postgres (`broker_positions` table, account in `app_meta`) | Read-only adapter for the OANDA v20 REST API, practice host `api-fxpractice.oanda.com` |
 | Needs | Nothing — always available | `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` (env only) |
 | Positions | Stored paper positions (none can be created any more — positions came from filled orders) | `GET .../openPositions` |
 | Account | Paper balance only, starting at `PAPER_ACCOUNT_BALANCE` (default 10000); never moves now | `GET /v3/accounts/{id}/summary` (`balance`, `currency`, `NAV`, `marginAvailable`) |
@@ -598,48 +597,52 @@ what differs:
 3. Trigger a bad read (e.g. a revoked token) and confirm the
    adapter surfaces OANDA's reason instead of a generic failure.
 
-## Storage: JSON file now, Supabase next
+## Storage: Postgres via DATABASE_URL
 
-Phase 1 stores plans in a JSON file — deliberately simple, so the
-product works with no database yet.
+Plans, analyses, trade plans, monitoring sessions, voice
+sessions, notifications, journal entries, backtest runs and the
+paper broker account live in Postgres — one JSONB table per
+collection (see `backend/migrations/001_initial.sql`), behind the
+repository layer in `backend/repositories.py` and the store
+classes in `backend/store.py`. The API shapes are unchanged
+whatever the backend.
 
 - **Seed** — `backend/data/strategies.json`. Committed to git. Ships
-  the brief's default plan (scalping, Forex, 15M/5M, market structure
-  + liquidity + order blocks, min RR 1:2, max risk 1%, max 3
-  trades/day), active from the start.
-- **Runtime** — `backend/data/runtime/strategies.json`. Written by the
-  API on every create/update/delete/activate, atomically (temp file +
-  rename). The `runtime/` directory is gitignored, so local edits never
-  land in the repository. The same pattern holds for the other stores,
-  all under `backend/data/runtime/` (gitignored): `analyses.json`,
-  `trade_plans.json`, `monitoring_sessions.json`,
-  `voice_sessions.json`, `notifications.json`, `journal.json` (the one
-  journal — trade-plan closes, monitoring exits, voice logs,
-  broker closes) and `backtests.json` (backtest runs, kept separate
-  from the journal so backtest trades can never be counted as live
-  performance) and `broker.json` (paper orders, paper positions and
-  the paper account — live orders are never stored there).
-- **Read order** — runtime file if it exists, otherwise the seed file,
-  otherwise the built-in default plan in `models.py`. A corrupt entry
-  is skipped, never fatal.
+  the brief's default plan. A fresh database is seeded from it
+  on first use (otherwise from the built-in default plan in
+  `models.py`).
+- **Production needs `DATABASE_URL`.** Production mode is
+  `ENVIRONMENT=production` or running on Render (Render sets
+  `RENDER=true` automatically). In production without
+  `DATABASE_URL` the backend refuses to start — there is no
+  silent fallback to ephemeral storage. Migrations
+  (`backend/migrations/`) run at startup, and again with
+  `python -m migrate`. See `backend/db.py`.
+- **Dev / test use the in-memory fake** when `DATABASE_URL` is
+  unset: nothing is written to disk, and restarting the process
+  loses the data. Tests use the fake, or a test database when
+  `TEST_DATABASE_URL` is set (see `backend/test_postgres_storage.py`).
+- **The old JSON files are gone from the runtime path.**
+  `backend/data/runtime/` is empty; the JSON-file persistence
+  survives only as the explicit-path mode the existing tests
+  construct against temp files. To move old runtime data into
+  Postgres once, run the import script (it never deletes the
+  JSON files — delete them by hand after verifying):
+  `DATABASE_URL=... python -m scripts.import_json_runtime`
+- **Voice audio is still local files** (`backend/data/runtime/voice/<session_id>/`,
+  gitignored). The transcript lives in Postgres; production
+  object storage for audio is an open item.
 
-### Migration path to Supabase
+### Migration path (done — Postgres step, Dec 2026)
 
-The tables already exist in `supabase/schema.sql` (`strategies`,
-`analyses`, `journal_entries`, `voice_sessions`,
-`performance_snapshots`) with row-level security. To migrate:
-
-1. Apply `supabase/schema.sql` in the Supabase SQL editor and enable
-   RLS on every table.
-2. Replace `store.StrategyStore` with a Supabase-backed store behind
-   the same method names (`list`, `get`, `get_active`, `create`,
-   `update`, `delete`, `activate`). The API in `main.py` and the
-   Pydantic models in `models.py` do not change.
-3. Copy the plans from `backend/data/runtime/strategies.json` (or the
-   seed) into the `strategies` table, preserving ids and the active
-   plan.
-4. Delete the JSON files and remove the `backend/data/runtime/`
-   gitignore entry once the database is the source of truth.
+The old plan was Supabase (`supabase/schema.sql`): Supabase Auth
++ row-level security. That plan is superseded — auth is the
+single-user password login (Step 1, `backend/auth.py`), the
+database is reached only from the backend server via
+`DATABASE_URL`, and there are no per-user rows. The Supabase
+schema file was deleted; the versioned migrations in
+`backend/migrations/` are canonical. There is no Supabase client,
+no service-role key and no anon key anywhere in the backend.
 
 ## Files
 
@@ -647,7 +650,13 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | --- | --- |
 | `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, journal + performance + backtest routes, broker routes |
 | `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan, monitoring session, voice and backtest request models |
-| `store.py` | JSON-file store for plans (seed + runtime), analysis log, trade plan store, monitoring session store, journal store, backtest store, broker store |
+| `store.py` | Repository-backed stores for plans, analysis log, trade plans, monitoring sessions, voice sessions, notifications, journal, backtests, broker (Postgres via `db.py`, in-memory fake in dev, legacy JSON files only for explicit-path test construction) |
+| `repositories.py` | Repository layer: `MemoryRepository` (in-memory fake), `PostgresRepository` (JSONB tables via `DATABASE_URL`), JSON-file helpers for the legacy test path |
+| `db.py` | Database config: production detection, `DATABASE_URL`, startup refusal without a database in production, versioned migrations |
+| `migrations/001_initial.sql` | Initial Postgres schema (one JSONB table per collection + `app_meta` + `schema_migrations`) |
+| `migrate.py` | `python -m migrate` — apply pending migrations |
+| `scripts/import_json_runtime.py` | One-off import of old JSON runtime files into Postgres (never deletes the JSON files) |
+| `test_postgres_storage.py` | Postgres-step tests: fake + live-DB repository round-trips, migrations, production refusal, import script, repo-backed stores |
 | `broker.py` | Broker abstraction (read-only): PaperBroker account + OandaBroker (v20 practice adapter, read-only GETs) |
 | `test_broker.py` | Read-only broker desk tests (account, status, positions, live 503s, order routes gone, confirm-entry places no order) |
 | `risk_engine.py` | The deterministic risk engine — the only place risk numbers are computed |
@@ -674,7 +683,7 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `test_backtest.py` | Backtest engine tests (scripted candles, exact trades, no-lookahead, vetoes) + journal/performance/backtest API tests |
 | `test_performance.py` | Performance metric math on a hand-built journal |
 | `data/strategies.json` | Seed: the default plan |
-| `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx, python-multipart |
+| `requirements.txt` | fastapi, uvicorn, pydantic, pytest, httpx, python-multipart, itsdangerous, psycopg |
 | `Dockerfile` | python:3.12-slim, uvicorn on port 8000 |
 | `.env.example` | Placeholders only — no real credentials |
 
@@ -682,16 +691,18 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `TRADING_AI_STRATEGY_SEED` | `backend/data/strategies.json` | Seed file path |
-| `TRADING_AI_STRATEGY_FILE` | `backend/data/runtime/strategies.json` | Runtime file path |
-| `TRADING_AI_ANALYSIS_FILE` | `backend/data/runtime/analyses.json` | Analysis log path |
-| `TRADING_AI_TRADE_PLAN_FILE` | `backend/data/runtime/trade_plans.json` | Trade plan store path |
-| `TRADING_AI_MONITORING_FILE` | `backend/data/runtime/monitoring_sessions.json` | Monitoring session store path |
-| `TRADING_AI_VOICE_FILE` | `backend/data/runtime/voice_sessions.json` | Voice session store path |
+| `DATABASE_URL` | — (unset = in-memory fake in dev) | Postgres connection string. **Required in production** — without it the backend refuses to start |
+| `ENVIRONMENT` | — | `production` = production mode (also triggered by `RENDER` being set) |
+| `TRADING_AI_STRATEGY_SEED` | `backend/data/strategies.json` | Seed file path (seeds a fresh database) |
+| `TRADING_AI_STRATEGY_FILE` | `backend/data/runtime/strategies.json` | Legacy JSON path — only used when a store is constructed with an explicit path (tests) |
+| `TRADING_AI_ANALYSIS_FILE` | `backend/data/runtime/analyses.json` | Legacy JSON path — explicit-path construction only (tests) |
+| `TRADING_AI_TRADE_PLAN_FILE` | `backend/data/runtime/trade_plans.json` | Legacy JSON path — explicit-path construction only (tests) |
+| `TRADING_AI_MONITORING_FILE` | `backend/data/runtime/monitoring_sessions.json` | Legacy JSON path — explicit-path construction only (tests) |
+| `TRADING_AI_VOICE_FILE` | `backend/data/runtime/voice_sessions.json` | Legacy JSON path — explicit-path construction only (tests) |
 | `TRADING_AI_VOICE_DIR` | `backend/data/runtime/voice/` | Recorded voice audio directory (recording on only) |
-| `TRADING_AI_NOTIFICATION_FILE` | `backend/data/runtime/notifications.json` | Notification store path |
-| `TRADING_AI_JOURNAL_FILE` | `backend/data/runtime/journal.json` | Journal store path |
-| `TRADING_AI_BROKER_FILE` | `backend/data/runtime/broker.json` | Broker store path (paper positions, paper account) |
+| `TRADING_AI_NOTIFICATION_FILE` | `backend/data/runtime/notifications.json` | Legacy JSON path — explicit-path construction only (tests) |
+| `TRADING_AI_JOURNAL_FILE` | `backend/data/runtime/journal.json` | Legacy JSON path — explicit-path construction only (tests) |
+| `TRADING_AI_BROKER_FILE` | `backend/data/runtime/broker.json` | Legacy JSON path — explicit-path construction only (tests) |
 | `OANDA_API_KEY` | — (required for live broker) | OANDA practice API token |
 | `OANDA_ACCOUNT_ID` | — (required for live broker) | OANDA practice account id |
 | `OANDA_BASE_URL` | `https://api-fxpractice.oanda.com` | OANDA v20 practice host |

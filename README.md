@@ -61,7 +61,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system design.
 | --- | --- |
 | Frontend | Next.js + TypeScript |
 | Backend | Python + FastAPI |
-| Database | Supabase (Postgres) |
+| Database | Postgres (via `DATABASE_URL`) |
 | AI vision | Multimodal vision model |
 | Live communication | WebRTC |
 | Market data | Licensed broker / exchange API |
@@ -100,9 +100,8 @@ agent on day one.
    the cap, or invalid level geometry — the engine vetoes it with a
    reason. A vetoed response must never be presented as a valid trade.
 
-Plans are stored in a JSON file in local dev
-(`backend/data/strategies.json` seed + `backend/data/runtime/` writes)
-and move to Supabase when the database is connected — see
+Plans are stored in Postgres via `DATABASE_URL` (in-memory in
+local dev when it is unset) — see
 [backend/README.md](backend/README.md). The API rejects invalid plans:
 minimum RR below 1.0, risk above 100%, or empty entry conditions.
 
@@ -331,8 +330,8 @@ or fake audio. The voice provider shares that key with vision
 
 **Recording privacy:** audio files are stored only when recording is
 enabled, under `backend/data/runtime/voice/<session_id>/`
-(gitignored, local dev). Production storage is the trader's private
-Supabase storage bucket (see [docs/VOICE.md](docs/VOICE.md)).
+(gitignored, local files). Production object storage for audio is
+an open item (see [docs/VOICE.md](docs/VOICE.md)).
 
 ### Notifications
 
@@ -537,8 +536,6 @@ trading-ai/
 │   ├── mt5_adapter.py  # the only module that talks to MetaTrader5 (lazy import; fake-injectable for tests)
 │   ├── requirements.txt
 │   └── README.md
-├── supabase/
-│   └── schema.sql
 └── .gitignore
 ```
 
@@ -584,8 +581,12 @@ backend (see backend/.env.example).
 
 ### Database
 
-Apply `supabase/schema.sql` in the Supabase SQL editor. Enable row-level
-security on every table (see the note in the schema file).
+Set `DATABASE_URL` to a Postgres connection string. Migrations
+in `backend/migrations/` run at backend startup (or with
+`python -m migrate` from `backend/`). In production mode
+(`ENVIRONMENT=production` or on Render) the backend refuses to
+start without `DATABASE_URL`; in dev with no URL it uses the
+in-memory fake.
 
 ## Environment variables
 
