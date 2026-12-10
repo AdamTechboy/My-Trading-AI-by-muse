@@ -253,7 +253,9 @@ class SupabaseVoiceSessionStore(_TableStore):
         bucket = os.environ.get("SUPABASE_VOICE_BUCKET", "").strip()
         if not bucket:
             return
-        key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+        key = (os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
+        if not key:
+            raise SupabaseStoreError("Supabase voice recording deletion requires a server-side secret key.")
         url = os.environ["SUPABASE_URL"].rstrip("/")
         try:
             listing = self.client.post(
