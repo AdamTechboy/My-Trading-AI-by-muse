@@ -48,7 +48,7 @@ class SupabaseStoreError(RuntimeError):
 class _TableStore:
     def __init__(self, table: str) -> None:
         url = os.environ.get("SUPABASE_URL", "").rstrip("/")
-        key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+        key = (os.environ.get("SUPABASE_SECRET_KEY") or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
         if not url or not key:
             raise RuntimeError(
                 "Supabase persistence requires SUPABASE_URL and "
@@ -60,7 +60,7 @@ class _TableStore:
             timeout=httpx.Timeout(20.0, connect=8.0),
             headers={
                 "apikey": key,
-                "Authorization": f"Bearer {key}",
+                **({} if key.startswith("sb_secret_") else {"Authorization": f"Bearer {key}"}),
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
@@ -212,7 +212,7 @@ class SupabaseVoiceSessionStore(_TableStore):
                 "Voice recording storage is not configured. Set "
                 "SUPABASE_VOICE_BUCKET to a private Storage bucket name."
             )
-        key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+        key = (os.environ.get("SUPABASE_SECRET_KEY") or os.environ["SUPABASE_SERVICE_ROLE_KEY"]).strip()
         url = os.environ["SUPABASE_URL"].rstrip("/")
         object_path = f"{session_id}/{filename}"
         try:
