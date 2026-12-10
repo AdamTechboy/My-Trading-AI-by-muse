@@ -34,10 +34,15 @@ def supabase_client(monkeypatch):
             return httpx.Response(405)
         return httpx.Response(200, json=data)
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    transport = httpx.MockTransport(handler)
+    original_client = httpx.Client
+
+    def client_factory(**kwargs):
+        return original_client(transport=transport, **kwargs)
+
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
     monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_test_key")
-    monkeypatch.setattr("supabase_store.httpx.Client", lambda **kwargs: client)
+    monkeypatch.setattr("supabase_store.httpx.Client", client_factory)
     return records
 
 
