@@ -14,6 +14,10 @@ def supabase_client(monkeypatch):
         assert "authorization" not in request.headers
         table = request.url.path.rsplit("/", 1)[-1]
         params = dict(request.url.params)
+        if "/storage/v1/object/list/" in request.url.path:
+            return httpx.Response(200, json=[])
+        if request.method == "DELETE" and "/storage/v1/object/" in request.url.path:
+            return httpx.Response(200, json={})
         if request.method == "GET":
             if "id" in params:
                 record = records.get(params["id"].removeprefix("eq."))
@@ -85,3 +89,12 @@ def test_journal_store_preserves_open_and_closed_filters(supabase_client):
     store.update(opened)
     assert store.find_open_for_trade_plan("plan-1") is None
     assert store.find_closed_for_trade_plan("plan-1")["outcome_r"] == 2.0
+
+
+
+def test_voice_recording_delete_uses_supabase_secret_key(supabase_client, monkeypatch):
+    from supabase_store import SupabaseVoiceSessionStore
+
+    monkeypatch.setenv("SUPABASE_VOICE_BUCKET", "voice-recordings")
+    store = SupabaseVoiceSessionStore()
+    store.delete_recordings("session-1")
