@@ -280,6 +280,28 @@ def get_broker_store() -> BrokerStore:
     return _broker_store
 
 
+@app.on_event("startup")
+def verify_supabase_persistence() -> None:
+    """Fail deployment startup if configured Supabase tables are unreachable."""
+    if not (_SUPABASE_URL and _SUPABASE_SERVICE_KEY):
+        return
+    # The strategy store seeds the built-in default plan only when the
+    # database is genuinely empty. Every other store is read-checked here.
+    stores = (
+        get_store(),
+        get_analysis_store(),
+        get_trade_plan_store(),
+        get_monitoring_store(),
+        get_voice_store(),
+        get_notification_store(),
+        get_journal_store(),
+        get_backtest_store(),
+        get_broker_store(),
+    )
+    for store in stores:
+        store.rows(limit=1)
+
+
 def get_oanda_broker_dep() -> OandaBroker | None:
     """Return the configured OANDA adapter, or None when unconfigured.
 
