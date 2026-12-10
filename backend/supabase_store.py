@@ -201,7 +201,10 @@ class SupabaseVoiceSessionStore(_TableStore):
         return self.save(session)
 
     def delete(self, session_id: str) -> bool:
-        return self.remove(session_id)
+        removed = self.remove(session_id)
+        if removed:
+            self.delete_recordings(session_id)
+        return removed
 
     def save_recording(self, session_id: str, filename: str, audio_bytes: bytes) -> str:
         # Render's local filesystem is ephemeral. Audio storage must be
