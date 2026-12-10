@@ -96,13 +96,26 @@ class _TableStore:
         return rows[0]["payload"] if rows else None
 
     def rows(self, limit: int | None = None) -> list[dict]:
-        params = {
-            "select": "id,payload,created_at,updated_at",
-            "order": "created_at.desc",
-        }
-        if limit is not None:
-            params["limit"] = str(limit)
-        return self._request("GET", params=params)
+        # PostgREST applies a server-side max-row cap (commonly 1000).
+        # Page explicitly so journal/performance lookups don't silently
+        # truncate once the user's history grows beyond that cap.
+        page_size = 1000
+        output: list[dict] = []
+        offset = 0
+        while limit is None or len(output) < limit:
+            count = page_size if limit is None else min(page_size, limit - len(output))
+            params = {
+                "select": "id,payload,created_at,updated_at",
+                "order": "created_at.desc",
+                "limit": str(count),
+                "offset": str(offset),
+            }
+            batch = self._request("GET", params=params)
+            output.extend(batch)
+            if len(batch) < count:
+                break
+            offset += len(batch)
+        return output if limit is None else output[:limit]
 
     def save(self, record: dict, *, record_id: str | None = None) -> dict:
         value = dict(record)
