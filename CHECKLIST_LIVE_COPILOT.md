@@ -1290,7 +1290,7 @@ and veto-wins untouched (all backtest fills still go through
 
 ---
 
-## Postgres persistence — replace JSON stores with Postgres (audit fix 1) 🔄 in progress 10 Dec 2026 (local only, NOT pushed)
+## Postgres persistence — replace JSON stores with Postgres (audit fix 1) ✅ done 10 Dec 2026, pushed as head 63f1f46a
 
 Audit-fix order #1 (the audit's biggest blocker was no auth +
 JSON files on ephemeral Render disk; Step 1 login closed the auth
@@ -1341,13 +1341,33 @@ anywhere. Connection is by database URL only.
       as meta. Never deletes JSON files.
 - [x] Supabase removal: `SUPABASE_URL` / `SUPABASE_SECRET_KEY` /
       `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` — zero
-      references left in backend/frontend/docs (grep-verified).
-      Remaining mentions of the word "Supabase" are only
-      "there is no Supabase" / "this replaces the old Supabase
-      schema" notes, plus two untouched historical records:
+      references left in the files this step touched
+      (backend/frontend/docs, grep-verified). Remaining mentions
+      of the word "Supabase" in those files are only "there is
+      no Supabase" / "this replaces the old Supabase schema"
+      notes, plus two untouched historical records:
       `AUDIT_REPORT_2026-12-09.md` (read-only) and
       `PHASE1_SECURITY_AUTH_PLAN.md` (the superseded Phase 1
-      plan). `supabase/schema.sql` deleted. Copy updated in
+      plan). `supabase/schema.sql` deleted. **CONFLICT FOUND ON
+      PUSH (see Not done #9): the second partner merged PR #1
+      ("Supabase persistence", merge 06fb79bd, 10 Dec 2026)
+      into main while this step was being built. Its files
+      are still on main at head 63f1f46a —
+      `backend/supabase_store.py` (uses `SUPABASE_URL` +
+      `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE_KEY`),
+      `backend/migrate_json_to_supabase.py`,
+      `backend/SUPABASE_MIGRATION.md`,
+      `backend/test_supabase_store.py`, and
+      `.github/workflows/backend-tests.yml` — so the repo as
+      a whole is NOT Supabase-free. The Step 1 code path does
+      not import or use any of them (verified: all 49 local
+      backend files match remote main exactly, and the app's
+      default path is Postgres-via-`DATABASE_URL` only), but
+      they must be removed or the direction re-decided before
+      anyone can honestly claim "no Supabase / no service-role
+      key anywhere". Do NOT delete them unilaterally — that is
+      the second partner's merged work and needs Techboy's
+      decision.** Copy updated in
       `frontend/components/StrategyTab.tsx`, `VoiceTab.tsx`,
       `frontend/README.md`, `docs/ARCHITECTURE.md`,
       `docs/VOICE.md`, root `README.md`, `backend/README.md`,
@@ -1386,9 +1406,14 @@ all 3, JSON files left in place). `npm test` 124/124,
 untouched except two copy strings). `backend/data/runtime/`
 empty afterwards.
 
-- [ ] Commit + push; verify remote head. **OPEN — not done.**
-      Local tree only, by instruction (parent verifies and
-      pushes). Do NOT claim pushed.
+- [x] Commit + push; verify remote head. **DONE 10 Dec 2026.**
+      Pushed as `47fdcadf` ("Step 1: Postgres persistence"),
+      then `63f1f46a` (delete `supabase/schema.sql`); head
+      verified via `list_commits` and remote file contents
+      match the local tree exactly for all 49 backend files.
+      Note: the push landed on top of the second partner's
+      PR #1 merge (06fb79bd) — see the Supabase-removal item
+      above and Not done #9.
 - [ ] Production `DATABASE_URL` set on Render + deployed login
       test. **OPEN — not done.** Needs Techboy's Render
       dashboard: add a Render Postgres instance, set
@@ -1634,9 +1659,29 @@ empty afterwards.
     superseded by D1, but the rest still applies: global trading
     kill-switch, daily loss limit enforcement at the gate,
     rate limiting for analysis/voice, Swagger docs lockdown.
-    (The storage migration is DONE — Postgres step, local only
-    10 Dec 2026, not pushed.) Next step: sequence as a
+    (The storage migration is DONE — Postgres step, pushed
+    10 Dec 2026 as head 63f1f46a.) Next step: sequence as a
     follow-on phase once the items above are closed.
+9. **PR #1 (second partner) vs Step 1 direction — CONFLICT.**
+    While Step 1 was being built, the second partner merged
+    PR #1 "Supabase persistence" (merge 06fb79bd, 10 Dec 2026
+    ~18:55 UTC) into main. Its files are still on main at
+    head 63f1f46a: `backend/supabase_store.py` (Supabase-backed
+    stores using `SUPABASE_URL` + `SUPABASE_SECRET_KEY` /
+    `SUPABASE_SERVICE_ROLE_KEY`), `backend/migrate_json_to_supabase.py`,
+    `backend/SUPABASE_MIGRATION.md`,
+    `backend/test_supabase_store.py`, `.github/workflows/backend-tests.yml`.
+    This directly contradicts Step 1 (approved by Techboy):
+    Postgres via `DATABASE_URL` only, no Supabase, no
+    service-role key anywhere. The Step 1 app path does not
+    import the PR #1 code, and `supabase/schema.sql` was
+    deleted in 63f1f46a, but the remaining files mean the
+    "no Supabase" claim is not yet true of the repo as a
+    whole. Next step: Techboy decides — (a) delete the PR #1
+    files (revert the Supabase direction) or (b) keep them
+    and re-decide the persistence direction. Do not delete
+    them without that decision; it is the second partner's
+    merged work.
 
 ## Decisions log
 
