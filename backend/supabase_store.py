@@ -411,6 +411,12 @@ class SupabaseBrokerStore(_TableStore):
 class SupabaseStrategyStore(_TableStore):
     def __init__(self) -> None:
         super().__init__(TABLES["strategies"])
+        # Match the JSON store's first-run behaviour: a fresh installation
+        # gets the built-in default plan, persisted exactly once.
+        if not self.rows():
+            payload = DEFAULT_PLAN.model_dump(mode="json")
+            payload["_active"] = True
+            self.save(payload, record_id=DEFAULT_PLAN_ID)
 
     def _plans(self) -> list[TradingPlan]:
         plans = []
