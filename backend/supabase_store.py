@@ -52,7 +52,7 @@ class _TableStore:
         if not url or not key:
             raise RuntimeError(
                 "Supabase persistence requires SUPABASE_URL and "
-                "SUPABASE_SERVICE_ROLE_KEY on the backend."
+                "SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) on the backend."
             )
         self.table = table
         self.url = f"{url}/rest/v1/{table}"
@@ -221,7 +221,7 @@ class SupabaseVoiceSessionStore(_TableStore):
                 content=audio_bytes,
                 headers={
                     "apikey": key,
-                    "Authorization": f"Bearer {key}",
+                    **({} if key.startswith("sb_secret_") else {"Authorization": f"Bearer {key}"}),
                     "Content-Type": "application/octet-stream",
                     "x-upsert": "true",
                 },
@@ -241,7 +241,7 @@ class SupabaseVoiceSessionStore(_TableStore):
             listing = self.client.post(
                 f"{url}/storage/v1/object/list/{quote(bucket)}",
                 json={"prefix": session_id, "limit": 100},
-                headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                headers={"apikey": key, **({} if key.startswith("sb_secret_") else {"Authorization": f"Bearer {key}"})},
             )
             listing.raise_for_status()
             names = [f"{session_id}/{item['name']}" for item in listing.json()]
