@@ -119,6 +119,32 @@ from store import (
     TradePlanStore,
     VoiceSessionStore,
 )
+
+# Production persistence is selected explicitly. Local tests/development
+# retain the JSON stores unless Supabase credentials are configured.
+_SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
+_SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+if bool(_SUPABASE_URL) != bool(_SUPABASE_SERVICE_KEY):
+    raise RuntimeError(
+        "Configure both SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or neither."
+    )
+if _SUPABASE_URL and _SUPABASE_SERVICE_KEY:
+    from supabase_store import (
+        SupabaseAnalysisStore as AnalysisStore,
+        SupabaseBacktestStore as BacktestStore,
+        SupabaseBrokerStore as BrokerStore,
+        SupabaseJournalStore as JournalStore,
+        SupabaseMonitoringSessionStore as MonitoringSessionStore,
+        SupabaseNotificationStore as NotificationStore,
+        SupabaseStrategyStore as StrategyStore,
+        SupabaseTradePlanStore as TradePlanStore,
+        SupabaseVoiceSessionStore as VoiceSessionStore,
+    )
+elif os.environ.get("REQUIRE_SUPABASE", "").lower() in {"1", "true", "yes"}:
+    raise RuntimeError(
+        "REQUIRE_SUPABASE is enabled but Supabase credentials are missing. "
+        "Refusing to start with ephemeral JSON storage."
+    )
 from structure import (
     analyse_structure,
     format_structure_for_prompt,
