@@ -10,6 +10,8 @@ def supabase_client(monkeypatch):
     records = {}
 
     def handler(request):
+        assert request.headers.get("apikey") == "sb_secret_test_key"
+        assert "authorization" not in request.headers
         table = request.url.path.rsplit("/", 1)[-1]
         params = dict(request.url.params)
         if request.method == "GET":
@@ -34,7 +36,7 @@ def supabase_client(monkeypatch):
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
-    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-secret")
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_test_key")
     monkeypatch.setattr("supabase_store.httpx.Client", lambda **kwargs: client)
     return records
 
