@@ -249,7 +249,7 @@ class SupabaseVoiceSessionStore(_TableStore):
                 deletion = self.client.delete(
                     f"{url}/storage/v1/object/{quote(bucket)}",
                     json={"prefixes": names},
-                    headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                    headers={"apikey": key, **({} if key.startswith("sb_secret_") else {"Authorization": f"Bearer {key}"})},
                 )
                 deletion.raise_for_status()
         except (httpx.HTTPError, ValueError, KeyError) as exc:
