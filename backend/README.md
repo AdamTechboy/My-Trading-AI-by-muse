@@ -19,10 +19,10 @@ over historical candles (no lookahead, fills at the next bar's
 open), the journal is the one record of every live trade, and
 performance is computed only from those logged trades; backtest
 trades live separately and are never counted as live performance.
-Phase 7: broker integration — the product can place and manage
-orders through a broker, with the risk engine as the gate and paper
-trading as the safe default (PaperBroker + OANDA v20 practice
-adapter in `broker.py`, execution gate in `execution.py`).
+Phase 7: broker integration — a read-only broker desk (Decision D2,
+10 Dec 2026): the app never places, modifies or cancels orders. It
+shows the paper account, the OANDA practice account and open
+positions (PaperBroker + OANDA v20 practice adapter in `broker.py`).
 
 ## Run
 
@@ -93,15 +93,9 @@ python3 -m pytest . -v
 | `POST /backtests` | Run a backtest: replay a plan over candles (201) |
 | `GET /backtests` | Past backtest runs, newest first |
 | `GET /backtests/{id}` | One backtest run |
-| `GET /broker/status` | Broker status: paper available, live configured/enabled, safety warning |
-| `POST /broker/orders` | Place an order through the execution gate (201; 200 when the plan already has an order) |
-| `GET /broker/orders` | Orders (`?broker=paper` default, `live` reads the broker) |
-| `GET /broker/orders/{id}` | One order |
-| `POST /broker/orders/{id}/cancel` | Cancel an order (filled orders cannot be cancelled — 409) |
-| `GET /broker/positions` | Positions (`?broker=`, `?open_only=1`) |
-| `POST /broker/positions/{id}/close` | Close a position; journals the outcome in R once and closes the linked plan |
-| `GET /broker/account` | Account summary (paper balances only by default; `?broker=live` needs credentials) |
-| `POST /broker/tick` | Feed one price tick to the paper broker (fills crossing limit orders) |
+| `GET /broker/status` | Broker status (read-only): paper available, live configured, safety warning |
+| `GET /broker/positions` | Positions, read-only (`?broker=`, `?open_only=1`) |
+| `GET /broker/account` | Account summary, read-only (paper balances only by default; `?broker=live` needs credentials) |
 
 ### Strategy enforcement
 
@@ -358,9 +352,10 @@ behind one interface (`latest_price`, `recent_candles`):
 
 Live screen-sharing (WebRTC frame sampling) is a later phase — this
 loop works from ticks, not from a live screen share, and it never
-executes a trade on its own. Broker execution arrived in Phase 7:
-the only execution from a monitoring session is the trader's
-explicit confirm with `?place_order=true` (paper only).
+executes a trade on its own. Since Decision D2 (10 Dec 2026) the
+app never places, modifies or cancels orders at all: confirming an
+entry only confirms it, and the trader takes the trade in their own
+broker (recorded with `took-trade`).
 
 ### Voice (`POST /voice/sessions`, `/turns`, `/commands`, `/speak`)
 
@@ -553,108 +548,55 @@ API from the browser, so CORS allows that origin by default. Override
 with the `CORS_ORIGINS` environment variable (comma-separated) in
 production.
 
-### Broker integration (`POST /broker/orders`, ...)
+### Broker integration (read-only)
 
-Paper trading is the default; live (OANDA practice) execution is
-gated three ways. The broker abstraction lives in `broker.py`, the
-execution gate in `execution.py`.
+The Broker tab is a read-only desk (Decision D2, 10 Dec 2026): the
+app never places, modifies or cancels orders. There is no execution
+gate and no order placement anywhere in the product. The broker
+abstraction lives in `broker.py` and only ever *reads*.
 
-**The broker contract.** One interface, two implementations:
+**The broker contract.** One interface, two read-only
+implementations:
 
 | | PaperBroker | OandaBroker |
 | --- | --- | --- |
-| What it is | Deterministic simulated execution, persisted in `backend/data/runtime/broker.json` | Adapter skeleton for the OANDA v20 REST API, practice host `api-fxpractice.oanda.com` |
+| What it is | Paper account summary + stored positions, persisted in `backend/data/runtime/broker.json` | Read-only adapter for the OANDA v20 REST API, practice host `api-fxpractice.oanda.com` |
 | Needs | Nothing — always available | `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` (env only) |
-| Market order | Fills immediately **at the requested price** (documented simulation assumption — a real fill is never at a guaranteed price) | `POST /v3/accounts/{id}/orders`, `type: MARKET`, `timeInForce: FOK` |
-| Limit order | Fills at its limit price only when a price tick crosses it (BUY: price ≤ limit; SELL: price ≥ limit), via `POST /broker/tick` or a `current_price` that already crosses | Same endpoint, `type: LIMIT`, `timeInForce: GTC`, `price` = limit |
-| Units | Lots from the risk engine | Lots × 100,000 base-currency units, signed (positive BUY, negative SELL); `EUR/USD` → `EUR_USD` |
-| SL / TP | Stored on the order and position | `stopLossOnFill` / `takeProfitOnFill` on the order |
-| Cancel | Pending orders only (409 on a filled order) | `PUT /v3/accounts/{id}/orders/{orderID}/cancel` |
-| Positions | Track entry, SL/TP, last price, unrealised P&L in R; close at the given exit price | `GET .../openPositions`; close by instrument: `PUT .../positions/{instrument}/close` with `longUnits: ALL` / `shortUnits: ALL` |
-| Account | Paper balance only, starting at `PAPER_ACCOUNT_BALANCE` (default 10000), moved only by realised paper closes | `GET /v3/accounts/{id}/summary` (`balance`, `currency`, `NAV`, `marginAvailable`) |
-| Label | `PAPER — simulated execution, not a real broker` | `LIVE — real broker order (OANDA practice)` |
+| Positions | Stored paper positions (none can be created any more — positions came from filled orders) | `GET .../openPositions` |
+| Account | Paper balance only, starting at `PAPER_ACCOUNT_BALANCE` (default 10000); never moves now | `GET /v3/accounts/{id}/summary` (`balance`, `currency`, `NAV`, `marginAvailable`) |
+| Label | `PAPER — simulated execution, not a real broker` | `LIVE — real broker data (OANDA practice)` |
 
 **Safety rules, enforced in code and tested:**
 
-- **Paper is the default.** A live order needs ALL of: credentials
-  configured, `LIVE_TRADING_ENABLED=true` on the backend, and
-  `live_trading_confirmed: true` on the order itself. Missing
-  credentials is a **503**; live not enabled/confirmed is a **403**.
-  A refused live order is never silently downgraded to paper and
-  never silently executed live.
-- **The risk engine gates every order.** `place_order_from_plan` /
-  `place_order_from_levels` re-run the levels through
-  `risk_engine.calculate_trade` under the enforcing plan's minimum
-  RR and maximum account risk. A veto is a **422** with the reasons
-  — no order is placed. Units and risk amount come from that
-  calculation.
-- **Nothing auto-executes.** Orders are placed only from
-  `POST /broker/orders` or from a monitoring confirm with
-  `?place_order=true` (paper only, and only from CONFIRMATION with
-  a linked trade plan). A tick never places an order; a limit order
-  fills only on an explicit `POST /broker/tick`.
-- **A plan is executed once.** A plan with a non-cancelled order
-  linked returns that order (200, `created: false`); a closed plan
-  is a 409.
-- **A position close is journaled exactly once.** Closing a paper
-  position computes the outcome in R from the exit price, writes it
-  to the one journal (source `broker_close`, deduped on the trade
-  plan id), and closes the linked trade plan with it. A second
-  close is a 409.
+- **Read-only.** No order placement, modification or cancellation
+  endpoint exists — `POST /broker/orders`, `GET /broker/orders`,
+  `POST /broker/orders/{id}/cancel`,
+  `POST /broker/positions/{id}/close` and `POST /broker/tick` are
+  gone, as is `LIVE_TRADING_ENABLED`. A live read without
+  credentials is a **503**, never a silent fall-back.
+- **Nothing auto-executes.** The loop proposes and instructs; the
+  trader takes any trade in their own broker and records it with
+  `took-trade` / `close-trade` (Feature 11).
 
-**Placing an order (`POST /broker/orders`).** Exactly one source:
-
-| Source | Body | What happens |
-| --- | --- | --- |
-| Trade plan | `trade_plan_id` (+ `broker`, `entry_type`, `live_trading_confirmed`, optional `current_price`) | Levels, instrument and sizing come from the plan; the gate re-validates them. A filled order activates the plan. |
-| Manual levels | `direction`, `instrument`, `entry`, `stop_loss`, `take_profit` (+ optional `take_profit_2`, balance, risk %) | Levels are re-validated under the named (or active) plan's rules. Missing fields are a 422. |
-
-Give exactly one source: both is a 422.
-
-**Monitoring confirm (`POST /monitoring/sessions/{id}/confirm-entry?place_order=true`).**
-Places a paper order from the linked trade plan through the gate
-*before* confirming entry, so a refused placement leaves the
-session untouched (still CONFIRMATION). No linked trade plan is a
-409. The response is the session plus `order` and
-`order_placed: true`. Default (`place_order` absent/false):
-confirming alone never trades, and a live order is never placed
-from a monitoring confirm.
-
-**OANDA practice setup:**
+**OANDA practice setup (read-only):**
 
 1. Create a practice account at OANDA.
 2. In the OANDA Hub, generate a personal access token (Manage API
    Access) and note the account id (format `101-001-1234567-001`).
 3. Set `OANDA_API_KEY` and `OANDA_ACCOUNT_ID` in the backend's
    `.env`. Never commit `.env`.
-4. Only when you want real orders to be possible at all, set
-   `LIVE_TRADING_ENABLED=true`. Each live order still needs its own
-   explicit confirmation (`live_trading_confirmed: true`).
 
 **What still needs a live practice run (unverified):** no live
-OANDA call has been made from this code yet. Before trusting it
-with practice money, run this checklist against a practice account
-and fix what differs:
+OANDA call has been made from this code yet. Before trusting the
+live reads, run this checklist against a practice account and fix
+what differs:
 
-1. Place a small market order and check the response actually
-   carries `orderCreateTransaction.id` and
-   `orderFillTransaction.price` as `place_order` expects; if OANDA
-   returns a different shape, adjust the parsing.
-2. Place a limit order, list it (`GET /broker/orders?broker=live`),
-   and cancel it — check the cancel response shape.
-3. List open positions and close one by instrument; check the
-   `openPositions` shape (especially a hedged account) and the
-   close response, and confirm the outcome in R is computed from
-   the linked plan's levels and the fill price.
-4. Check `GET /broker/account?broker=live` returns the practice
+1. Check `GET /broker/account?broker=live` returns the practice
    balance and currency.
-5. Trigger a rejected order (e.g. an absurd size) and read the
-   error body — confirm the adapter surfaces OANDA's reason instead
-   of a generic failure.
-6. Confirm a live order attempted with `LIVE_TRADING_ENABLED`
-   unset is still refused (403) even with valid credentials.
-
-Until that checklist is done, use paper.
+2. List open positions (`GET /broker/positions?broker=live`) and
+   check the `openPositions` shape (especially a hedged account).
+3. Trigger a bad read (e.g. a revoked token) and confirm the
+   adapter surfaces OANDA's reason instead of a generic failure.
 
 ## Storage: JSON file now, Supabase next
 
@@ -704,12 +646,10 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | File | What it is |
 | --- | --- |
 | `main.py` | FastAPI app: health, strategy routes, risk route, analysis routes, trade plan routes, monitoring session routes, voice routes, journal + performance + backtest routes, broker routes |
-| `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan, monitoring session, voice, backtest and broker order request models |
+| `models.py` | Pydantic models mirroring `strategy_schema.json`, plus trade plan, monitoring session, voice and backtest request models |
 | `store.py` | JSON-file store for plans (seed + runtime), analysis log, trade plan store, monitoring session store, journal store, backtest store, broker store |
-| `broker.py` | Broker abstraction: PaperBroker (deterministic simulated execution) + OandaBroker (v20 practice adapter skeleton) |
-| `execution.py` | Execution gate: re-validates levels through the risk engine, idempotency, routes paper/live |
-| `test_broker.py` | Paper broker + broker API tests (fills, limit crossing, vetoes, live refusals, idempotency, position close → journal + plan close, monitoring confirm place-order) |
-| `test_execution.py` | Execution gate tests (idempotency, vetoes, closed plans, live refusals) |
+| `broker.py` | Broker abstraction (read-only): PaperBroker account + OandaBroker (v20 practice adapter, read-only GETs) |
+| `test_broker.py` | Read-only broker desk tests (account, status, positions, live 503s, order routes gone, confirm-entry places no order) |
 | `risk_engine.py` | The deterministic risk engine — the only place risk numbers are computed |
 | `performance.py` | Performance metrics as pure functions over the journal (live trades only) |
 | `backtest.py` | Deterministic backtest engine: candle structure detection, signals, next-bar-open fills, Phase 3 management |
@@ -751,11 +691,10 @@ The tables already exist in `supabase/schema.sql` (`strategies`,
 | `TRADING_AI_VOICE_DIR` | `backend/data/runtime/voice/` | Recorded voice audio directory (recording on only) |
 | `TRADING_AI_NOTIFICATION_FILE` | `backend/data/runtime/notifications.json` | Notification store path |
 | `TRADING_AI_JOURNAL_FILE` | `backend/data/runtime/journal.json` | Journal store path |
-| `TRADING_AI_BROKER_FILE` | `backend/data/runtime/broker.json` | Broker store path (paper orders, positions, paper account) |
+| `TRADING_AI_BROKER_FILE` | `backend/data/runtime/broker.json` | Broker store path (paper positions, paper account) |
 | `OANDA_API_KEY` | — (required for live broker) | OANDA practice API token |
 | `OANDA_ACCOUNT_ID` | — (required for live broker) | OANDA practice account id |
 | `OANDA_BASE_URL` | `https://api-fxpractice.oanda.com` | OANDA v20 practice host |
-| `LIVE_TRADING_ENABLED` | `false` | Must be `true` for any live order to be possible (plus a per-order confirmation) |
 | `PAPER_ACCOUNT_BALANCE` | `10000` | Paper account starting balance (simulated funds only) |
 | `OPENAI_API_KEY` | — (required for analysis) | Vision provider API key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Vision provider endpoint |

@@ -939,21 +939,25 @@ DEFAULT_BROKER_FILE = Path(
 
 
 class BrokerStore:
-    """Stored broker orders, positions and the paper account (Phase 7).
+    """Stored broker positions and the paper account (Phase 7).
 
     One file: ``backend/data/runtime/broker.json`` (gitignored).
     Document shape::
 
         {"account": {"balance": 10000.0, "currency": "USD"},
-         "orders": [...], "positions": [...]}
+         "positions": [...]}
 
-    Only PAPER orders and positions live here. A live (OANDA) order
-    is never stored as if it were paper: live orders are fetched
+    Only PAPER positions live here. A live (OANDA) position is
+    never stored as if it were paper: live positions are fetched
     from the broker when listed, and the paper account is never
     mixed with a live balance. The paper account starts at
-    ``PAPER_ACCOUNT_BALANCE`` (default 10000) and is adjusted only
-    by realised paper closes (outcome in R x the order's risk
-    amount) — never by a live trade.
+    ``PAPER_ACCOUNT_BALANCE`` (default 10000).
+
+    Decision D2 (10 Dec 2026): the app never places, modifies or
+    cancels orders, so no orders are stored here at all — the
+    ``orders`` key is gone, and positions can only ever be the ones
+    already stored before D2 (no new position can be created,
+    because positions were created by filled orders).
 
     When the database is connected, this is replaced by a Supabase
     table behind the same method names.
@@ -979,7 +983,6 @@ class BrokerStore:
             "balance": starting_balance,
             "currency": "USD",
         }
-        self._orders: dict[str, dict] = {}
         self._positions: dict[str, dict] = {}
         self._load()
 
@@ -1001,10 +1004,6 @@ class BrokerStore:
                     self.runtime_path,
                     f"account balance is not a number: {exc}",
                 )
-        if isinstance(data.get("orders"), list):
-            for raw in data["orders"]:
-                if isinstance(raw, dict) and raw.get("id"):
-                    self._orders[raw["id"]] = raw
         if isinstance(data.get("positions"), list):
             for raw in data["positions"]:
                 if isinstance(raw, dict) and raw.get("id"):
@@ -1014,7 +1013,6 @@ class BrokerStore:
         self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
         doc = {
             "account": self._account,
-            "orders": list(self._orders.values()),
             "positions": list(self._positions.values()),
         }
         fd, tmp_name = tempfile.mkstemp(
@@ -1040,51 +1038,16 @@ class BrokerStore:
 
     def adjust_balance(self, amount: float) -> dict:
         """Adjust the paper balance by a realised amount (can be
-        negative) and persist it. Returns the updated account."""
+        negative) and persist it. Returns the updated account.
+
+        Kept for the store API; nothing in the app calls it any
+        more (Decision D2 — no orders, so no realised closes).
+        """
         self._account["balance"] = round(
             self._account["balance"] + amount, 2
         )
         self._save()
         return dict(self._account)
-
-    # ------------------------------------------------------------ orders
-
-    def create_order(self, order: dict) -> dict:
-        self._orders[order["id"]] = order
-        self._save()
-        return order
-
-    def get_order(self, order_id: str) -> dict | None:
-        return self._orders.get(order_id)
-
-    def list_orders(self, limit: int = 50) -> list[dict]:
-        ordered = sorted(
-            self._orders.values(),
-            key=lambda o: o.get("created_at", ""),
-            reverse=True,
-        )
-        return ordered[:limit]
-
-    def update_order(self, order: dict) -> dict:
-        self._orders[order["id"]] = order
-        self._save()
-        return order
-
-    def find_order_for_trade_plan(self, trade_plan_id: str) -> dict | None:
-        """The live (non-cancelled) order placed from one trade plan.
-
-        The idempotency guard for the execution gate: a plan that
-        already has an order linked returns that order instead of
-        placing a second one. A cancelled order does not block a
-        fresh placement.
-        """
-        for order in self._orders.values():
-            if (
-                order.get("trade_plan_id") == trade_plan_id
-                and order.get("status") != "cancelled"
-            ):
-                return order
-        return None
 
     # ------------------------------------------------------------ positions
 

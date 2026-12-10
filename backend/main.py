@@ -1,14 +1,10 @@
 """Trading AI backend — FastAPI (Phase 7).
 
-Phase 7: broker integration — the product can place and manage
-orders through a broker, with the risk engine as the gate and paper
-trading as the safe default. Paper orders fill deterministically
-(market at the requested price, limit on a crossing tick) and are
-labelled PAPER everywhere; live (OANDA practice) orders need
-credentials configured, live trading explicitly enabled, and an
-explicit per-order confirmation, and are refused — never silently
-downgraded to paper — without any of those. See ``broker.py`` and
-``execution.py``.
+Broker desk (Decision D2, 10 Dec 2026): the co-pilot is READ-ONLY
+about brokers. It never places, modifies or cancels orders — there
+is no execution gate and no order placement anywhere in the app.
+The Broker tab shows the paper account, the OANDA practice account
+and open positions, all read-only. See ``broker.py``.
 
 Phase 6: backtesting + performance tracking. A saved plan can be
 replayed over historical candles by the deterministic engine in
@@ -75,12 +71,6 @@ from broker import (
     OandaBroker,
     PaperBroker,
     get_oanda_broker,
-    live_trading_enabled,
-)
-from execution import (
-    ExecutionError,
-    place_order_from_levels,
-    place_order_from_plan,
 )
 from performance import performance_summary, session_for_time
 from feed import (
@@ -95,9 +85,6 @@ from feed import (
 )
 from models import (
     BacktestCreateRequest,
-    BrokerOrderCreate,
-    BrokerPositionCloseRequest,
-    BrokerTickRequest,
     CloseTradeRequest,
     MonitoringSession,
     MonitoringSessionCreate,
@@ -2202,64 +2189,20 @@ def _activate_linked_plan(
 @app.post("/monitoring/sessions/{session_id}/confirm-entry", dependencies=[Depends(require_auth)])
 def confirm_monitoring_entry(
     session_id: str,
-    place_order: bool = Query(
-        default=False,
-        description=(
-            "When true, also place a PAPER order from the linked "
-            "trade plan through the execution gate, before confirming "
-            "entry. Live orders are never placed from a monitoring "
-            "confirm. Default false — confirming alone never trades."
-        ),
-    ),
-    store: StrategyStore = Depends(get_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
-    broker_store: BrokerStore = Depends(get_broker_store),
 ) -> dict:
     """Trader confirms the instructed entry: CONFIRMATION -> IN_TRADE.
 
     The linked trade plan, if any, moves from planned to active.
-    With ``?place_order=true`` a paper order is placed from the
-    linked trade plan through the execution gate first (the gate
-    re-validates the plan's levels and refuses vetoed or already
-    executed plans); a failed placement leaves the session
-    untouched and returns the error.
+    Confirming alone never trades — the app never places, modifies
+    or cancels orders (Decision D2). To take the trade, the trader
+    places it in their own broker and records it with
+    ``took-trade``.
     """
     session = _load_session(session_id, monitoring_store)
     if session.stopped:
         raise HTTPException(status_code=409, detail="session is stopped")
-    order: dict | None = None
-    if place_order:
-        if session.state is not MonitoringState.CONFIRMATION:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "cannot place an order from state "
-                    f"{session.state.value} — entry can only be "
-                    "confirmed (and ordered) from CONFIRMATION"
-                ),
-            )
-        if session.trade_plan_id is None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "no linked trade plan — a paper order can only be "
-                    "placed from a trade plan"
-                ),
-            )
-        try:
-            placed = place_order_from_plan(
-                session.trade_plan_id,
-                trade_plan_store=trade_plan_store,
-                strategy_store=store,
-                broker_store=broker_store,
-                broker="paper",
-            )
-        except ExecutionError as exc:
-            raise HTTPException(
-                status_code=exc.status_code, detail=exc.detail
-            ) from exc
-        order = placed["order"]
     try:
         updated = monitoring.confirm_entry(session)
     except ValueError as exc:
@@ -2268,11 +2211,7 @@ def confirm_monitoring_entry(
     _activate_linked_plan(updated, trade_plan_store)
 
     monitoring_store.update(updated.model_dump(mode="json"))
-    body = updated.model_dump(mode="json")
-    if order is not None:
-        body["order"] = order
-        body["order_placed"] = True
-    return body
+    return updated.model_dump(mode="json")
 
 
 @app.post("/monitoring/sessions/{session_id}/took-trade", dependencies=[Depends(require_auth)])
@@ -3295,76 +3234,18 @@ def get_backtest(
 
 
 # ------------------------------------------------------------ broker
-# Phase 7: broker integration. Paper trading is the default and the
-# only execution path that needs no credentials; live (OANDA
-# practice) orders need credentials configured, live trading
-# explicitly enabled, and an explicit per-order confirmation. Every
-# order goes through the execution gate in ``execution.py`` — the
-# levels are re-validated by the risk engine under the enforcing
-# plan's rules, and a veto means no order. Closing a paper position
-# writes the outcome in R to the one journal (source
-# ``broker_close``) and closes the linked trade plan with it.
-
-
-def _activate_plan_if_planned(
-    trade_plan_store: TradePlanStore, plan_id: str
-) -> None:
-    """Activate a planned trade plan (a filled order means entered)."""
-    raw = trade_plan_store.get(plan_id)
-    if raw is None:
-        return
-    try:
-        plan = TradePlan(**raw)
-    except Exception:
-        return
-    if plan.status is TradePlanStatus.PLANNED:
-        try:
-            updated = apply_status_transition(
-                plan, TradePlanStatus.ACTIVE, None
-            )
-        except ValueError:
-            return
-        trade_plan_store.update(updated.model_dump(mode="json"))
-
-
-def _close_plan_with_outcome(
-    trade_plan_store: TradePlanStore, plan_id: str, outcome_r: float
-) -> dict | None:
-    """Close a trade plan with its outcome in R.
-
-    A planned plan is activated first (a filled order means it was
-    entered), then closed. Returns the updated plan, or None when
-    it was already closed or cannot be closed.
-    """
-    raw = trade_plan_store.get(plan_id)
-    if raw is None:
-        return None
-    try:
-        plan = TradePlan(**raw)
-    except Exception:
-        return None
-    if plan.status is TradePlanStatus.CLOSED:
-        return None
-    if plan.status is TradePlanStatus.PLANNED:
-        try:
-            plan = apply_status_transition(plan, TradePlanStatus.ACTIVE, None)
-        except ValueError:
-            return None
-    try:
-        updated = apply_status_transition(
-            plan, TradePlanStatus.CLOSED, outcome_r
-        )
-    except ValueError:
-        return None
-    trade_plan_store.update(updated.model_dump(mode="json"))
-    return updated.model_dump(mode="json")
+# Read-only broker desk (Decision D2, 10 Dec 2026). The app never
+# places, modifies or cancels orders: there is no execution gate,
+# no order placement, no position closing, no price-tick feed.
+# What stays is read-only: broker status, the paper account, the
+# OANDA practice account, and open positions (paper + live).
 
 
 @app.get("/broker/status", dependencies=[Depends(require_auth)])
 def broker_status() -> dict:
-    """Broker status: paper always available; live only when
-    credentials are configured, and live trading only when
-    explicitly enabled. Paper is the default."""
+    """Broker status (read-only): paper always available; live
+    only when OANDA credentials are configured. The app never
+    places, modifies or cancels orders."""
     return {
         "paper": {
             "available": True,
@@ -3372,17 +3253,12 @@ def broker_status() -> dict:
         },
         "live": {
             "configured": OandaBroker.is_configured(),
-            "live_trading_enabled": live_trading_enabled(),
-            "label": "LIVE — real broker order (OANDA practice)",
+            "label": "LIVE — real broker data (OANDA practice)",
         },
-        "live_trading_enabled": live_trading_enabled(),
-        "default_broker": "paper",
         "warning": (
-            "Paper trading is the default. A real order needs OANDA "
-            "credentials configured, live trading explicitly enabled "
-            "(LIVE_TRADING_ENABLED=true), and an explicit live-trading "
-            "confirmation on the order. A refused live order is never "
-            "silently downgraded to paper."
+            "Read-only broker desk. The app never places, modifies "
+            "or cancels orders — take any trade in your own broker "
+            "and record it with took-trade / close-trade."
         ),
     }
 
@@ -3406,202 +3282,6 @@ def broker_account(
         except BrokerError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
     return PaperBroker(broker_store).get_account()
-
-
-@app.post("/broker/orders", status_code=201, dependencies=[Depends(require_auth)])
-def place_broker_order(
-    req: BrokerOrderCreate,
-    response: Response,
-    store: StrategyStore = Depends(get_store),
-    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
-    broker_store: BrokerStore = Depends(get_broker_store),
-) -> dict:
-    """Place an order through the execution gate.
-
-    From a trade plan (``trade_plan_id``) or from manual levels
-    (``direction``, ``instrument``, ``entry``, ``stop_loss``,
-    ``take_profit``) — exactly one source. Either way the levels
-    are re-validated by the risk engine under the enforcing plan's
-    rules; a veto is a 422 and no order is placed. A plan that
-    already has an order linked returns that order (200, no
-    duplicate). A filled order activates its trade plan.
-    """
-    manual_fields = [
-        req.direction,
-        req.instrument,
-        req.entry,
-        req.stop_loss,
-        req.take_profit,
-    ]
-    if req.trade_plan_id is not None and any(
-        f is not None for f in manual_fields
-    ):
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "Give either trade_plan_id or manual levels, not both. "
-                "From a trade plan, the levels come from that plan."
-            ),
-        )
-    try:
-        if req.trade_plan_id is not None:
-            placed = place_order_from_plan(
-                req.trade_plan_id,
-                trade_plan_store=trade_plan_store,
-                strategy_store=store,
-                broker_store=broker_store,
-                broker=req.broker,
-                entry_type=req.entry_type,
-                live_trading_confirmed=req.live_trading_confirmed,
-                current_price=req.current_price,
-            )
-        else:
-            missing = [
-                name
-                for name, value in zip(
-                    (
-                        "direction",
-                        "instrument",
-                        "entry",
-                        "stop_loss",
-                        "take_profit",
-                    ),
-                    manual_fields,
-                )
-                if value is None
-            ]
-            if missing:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        "Manual orders need direction, instrument, entry, "
-                        "stop loss and take profit "
-                        f"(missing: {', '.join(missing)}). Or give "
-                        "trade_plan_id."
-                    ),
-                )
-            if req.strategy_id is not None:
-                strategy = store.get(req.strategy_id)
-                if strategy is None:
-                    raise HTTPException(
-                        status_code=404, detail="strategy plan not found"
-                    )
-            else:
-                strategy = store.get_active()
-                if strategy is None:
-                    raise HTTPException(
-                        status_code=404, detail="no active trading plan"
-                    )
-            placed = place_order_from_levels(
-                direction=req.direction,  # type: ignore[arg-type]
-                instrument=req.instrument,  # type: ignore[arg-type]
-                entry=req.entry,  # type: ignore[arg-type]
-                stop_loss=req.stop_loss,  # type: ignore[arg-type]
-                take_profit=req.take_profit,  # type: ignore[arg-type]
-                take_profit_2=req.take_profit_2,
-                account_balance=req.account_balance,
-                risk_percent=req.risk_percent,
-                pip_size=req.pip_size,
-                pip_value_per_lot=req.pip_value_per_lot,
-                strategy=strategy,
-                broker_store=broker_store,
-                broker=req.broker,
-                entry_type=req.entry_type,
-                live_trading_confirmed=req.live_trading_confirmed,
-                current_price=req.current_price,
-            )
-    except ExecutionError as exc:
-        raise HTTPException(
-            status_code=exc.status_code, detail=exc.detail
-        ) from exc
-
-    order = placed["order"]
-    if not placed["created"]:
-        response.status_code = 200
-    if order.get("status") == "filled" and order.get("trade_plan_id"):
-        _activate_plan_if_planned(
-            trade_plan_store, order["trade_plan_id"]
-        )
-    return {
-        "created": placed["created"],
-        "broker": placed["broker"],
-        "order": order,
-    }
-
-
-@app.get("/broker/orders", dependencies=[Depends(require_auth)])
-def list_broker_orders(
-    broker: str = Query(default="paper", pattern="^(paper|live)$"),
-    limit: int = Query(default=50, ge=1, le=100),
-    broker_store: BrokerStore = Depends(get_broker_store),
-    oanda: OandaBroker | None = Depends(get_oanda_broker_dep),
-) -> dict:
-    """Orders. Paper by default (from the paper store); live reads
-    the broker (503 without credentials)."""
-    if broker == "live":
-        if oanda is None:
-            raise HTTPException(
-                status_code=503, detail=BROKER_NOT_CONFIGURED_MESSAGE
-            )
-        try:
-            return {"orders": oanda.list_orders(limit=limit)}
-        except BrokerError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {"orders": PaperBroker(broker_store).list_orders(limit=limit)}
-
-
-@app.get("/broker/orders/{order_id}", dependencies=[Depends(require_auth)])
-def get_broker_order(
-    order_id: str,
-    broker: str = Query(default="paper", pattern="^(paper|live)$"),
-    broker_store: BrokerStore = Depends(get_broker_store),
-    oanda: OandaBroker | None = Depends(get_oanda_broker_dep),
-) -> dict:
-    """One order by id."""
-    if broker == "live":
-        if oanda is None:
-            raise HTTPException(
-                status_code=503, detail=BROKER_NOT_CONFIGURED_MESSAGE
-            )
-        try:
-            order = oanda.get_order(order_id)
-        except BrokerError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        if order is None:
-            raise HTTPException(status_code=404, detail="order not found")
-        return order
-    order = PaperBroker(broker_store).get_order(order_id)
-    if order is None:
-        raise HTTPException(status_code=404, detail="order not found")
-    return order
-
-
-@app.post("/broker/orders/{order_id}/cancel", dependencies=[Depends(require_auth)])
-def cancel_broker_order(
-    order_id: str,
-    broker: str = Query(default="paper", pattern="^(paper|live)$"),
-    broker_store: BrokerStore = Depends(get_broker_store),
-    oanda: OandaBroker | None = Depends(get_oanda_broker_dep),
-) -> dict:
-    """Cancel an order. A filled paper order cannot be cancelled —
-    close its position instead (409)."""
-    if broker == "live":
-        if oanda is None:
-            raise HTTPException(
-                status_code=503, detail=BROKER_NOT_CONFIGURED_MESSAGE
-            )
-        try:
-            return oanda.cancel_order(order_id)
-        except BrokerError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-    try:
-        order = PaperBroker(broker_store).cancel_order(order_id)
-    except BrokerError as exc:
-        message = str(exc)
-        if "not found" in message:
-            raise HTTPException(status_code=404, detail=message) from exc
-        raise HTTPException(status_code=409, detail=message) from exc
-    return order
 
 
 @app.get("/broker/positions", dependencies=[Depends(require_auth)])
@@ -3628,114 +3308,3 @@ def list_broker_positions(
             limit=limit, open_only=open_only
         )
     }
-
-
-@app.post("/broker/positions/{position_id}/close", dependencies=[Depends(require_auth)])
-def close_broker_position(
-    position_id: str,
-    req: BrokerPositionCloseRequest,
-    broker: str = Query(default="paper", pattern="^(paper|live)$"),
-    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
-    broker_store: BrokerStore = Depends(get_broker_store),
-    journal_store: JournalStore = Depends(get_journal_store),
-    oanda: OandaBroker | None = Depends(get_oanda_broker_dep),
-) -> dict:
-    """Close a position.
-
-    Paper: the outcome in R is computed from the exit price against
-    the risk distance, the paper account moves by outcome x risk
-    amount, the outcome is written to the one journal (source
-    ``broker_close`` — exactly once; a close already recorded is
-    not duplicated), and the linked trade plan closes with it.
-    Live: the position is closed at the broker by instrument; the
-    outcome must then be recorded by closing the linked trade plan.
-    """
-    if broker == "live":
-        if oanda is None:
-            raise HTTPException(
-                status_code=503, detail=BROKER_NOT_CONFIGURED_MESSAGE
-            )
-        if req.direction is None:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "closing a live position needs direction (BUY closes "
-                    "the long side, SELL the short side)"
-                ),
-            )
-        if not live_trading_enabled():
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    "Live trading is not enabled. Enable it explicitly "
-                    "(LIVE_TRADING_ENABLED=true) to close a live position."
-                ),
-            )
-        try:
-            return oanda.close_position(
-                position_id,
-                exit_price=req.exit_price,
-                exit_reason=req.exit_reason,
-                direction=req.direction,
-            )
-        except BrokerError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-    paper = PaperBroker(broker_store)
-    try:
-        position = paper.close_position(
-            position_id,
-            exit_price=req.exit_price,
-            exit_reason=req.exit_reason,
-        )
-    except BrokerError as exc:
-        message = str(exc)
-        if "not found" in message:
-            raise HTTPException(status_code=404, detail=message) from exc
-        raise HTTPException(status_code=409, detail=message) from exc
-    if position.get("trade_plan_id"):
-        _close_plan_with_outcome(
-            trade_plan_store,
-            position["trade_plan_id"],
-            position["outcome_r"],
-        )
-        plan_raw = trade_plan_store.get(position["trade_plan_id"])
-        _journal_trade_close(
-            journal_store,
-            source="broker_close",
-            strategy_name=position.get("strategy_name") or "Unknown plan",
-            instrument=position["instrument"],
-            timeframe=(plan_raw or {}).get("timeframe", ""),
-            direction=position["direction"],
-            entry=position["entry_price"],
-            stop_loss=position["stop_loss"],
-            take_profit=position["take_profit"],
-            outcome_r=position["outcome_r"],
-            trade_plan_id=position["trade_plan_id"],
-        )
-    elif position.get("outcome_r") is not None:
-        _journal_trade_close(
-            journal_store,
-            source="broker_close",
-            strategy_name=position.get("strategy_name") or "Unknown plan",
-            instrument=position["instrument"],
-            timeframe="",
-            direction=position["direction"],
-            entry=position["entry_price"],
-            stop_loss=position["stop_loss"],
-            take_profit=position["take_profit"],
-            outcome_r=position["outcome_r"],
-        )
-    return position
-
-
-@app.post("/broker/tick", dependencies=[Depends(require_auth)])
-def broker_tick(
-    req: BrokerTickRequest,
-    broker_store: BrokerStore = Depends(get_broker_store),
-) -> dict:
-    """Feed one price tick to the paper broker: pending limit orders
-    for the instrument fill when the tick crosses them, and open
-    positions update their last price and unrealised P&L in R.
-    An explicit trader-driven tick — the monitoring loop never calls
-    it on its own, so no order ever fills by accident."""
-    return PaperBroker(broker_store).process_price(req.instrument, req.price)

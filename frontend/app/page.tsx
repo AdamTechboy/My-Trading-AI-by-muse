@@ -63,8 +63,8 @@ const PAGE_META: Record<Tab, { title: string; eyebrow: string; note: string }> =
   },
   Broker: {
     title: "Broker desk",
-    eyebrow: "ORDER MANAGEMENT",
-    note: "Review account state, orders, and positions with execution guardrails.",
+    eyebrow: "READ-ONLY",
+    note: "Review account state and open positions. The app never places, modifies or cancels orders.",
   },
   Voice: {
     title: "Voice assistant",

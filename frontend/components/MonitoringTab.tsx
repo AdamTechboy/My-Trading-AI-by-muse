@@ -138,11 +138,6 @@ export default function MonitoringTab() {
   const [ticking, setTicking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
-  // Optional: place a PAPER order from the linked trade plan when
-  // confirming entry. Default off — confirming alone never trades,
-  // and a live order is never placed from a monitoring confirm.
-  const [placePaperOrder, setPlacePaperOrder] = useState(false);
-  const [placedOrder, setPlacedOrder] = useState<string | null>(null);
 
   // Live screen monitoring (Feature 1).
   //
@@ -924,7 +919,6 @@ export default function MonitoringTab() {
     if (!selected) return;
     setActing(true);
     setActionError(null);
-    setPlacedOrder(null);
     try {
       const updated = await fn(selected.id);
       setSelected(updated);
@@ -942,21 +936,12 @@ export default function MonitoringTab() {
     if (!selected) return;
     setActing(true);
     setActionError(null);
-    setPlacedOrder(null);
     try {
-      const updated = await confirmMonitoringEntry(
-        selected.id,
-        placePaperOrder
-      );
+      const updated = await confirmMonitoringEntry(selected.id);
       setSelected(updated);
       setSessions((prev) =>
         prev.map((s) => (s.id === updated.id ? updated : s))
       );
-      if (updated.order) {
-        setPlacedOrder(
-          `Paper order placed: ${updated.order.direction} ${updated.order.instrument} @ ${updated.order.filled_price ?? updated.order.entry_price}, ${updated.order.units_lots} lots (PAPER — simulated).`
-        );
-      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Action failed.");
     } finally {
@@ -1265,24 +1250,12 @@ export default function MonitoringTab() {
 
           {selected.state === "CONFIRMATION" && (
             <div style={{ marginBottom: 12 }}>
-              <label
-                style={{ display: "block", fontSize: 14, marginBottom: 8 }}
-              >
-                <input
-                  type="checkbox"
-                  checked={placePaperOrder}
-                  onChange={(e) => setPlacePaperOrder(e.target.checked)}
-                />{" "}
-                Place a paper order on confirm (from the linked trade
-                plan — PAPER only, simulated execution)
-              </label>
               <button
                 style={{ ...buttonStyle, marginRight: 8 }}
                 disabled={acting}
                 onClick={confirmEntry}
               >
                 Confirm entry
-                {placePaperOrder ? " + place paper order" : ""}
               </button>
               <button
                 style={{
@@ -1308,11 +1281,6 @@ export default function MonitoringTab() {
                 validated entry, stop loss and take profit — the app
                 never places trades. Confirming alone does not log it.
               </p>
-              {placedOrder && (
-                <p style={{ color: "#188038", fontSize: 14 }}>
-                  {placedOrder}
-                </p>
-              )}
             </div>
           )}
 

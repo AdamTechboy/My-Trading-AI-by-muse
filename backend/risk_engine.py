@@ -398,9 +398,9 @@ def calculate_trade(
         # Zero risk distance: entry == stop loss, or a sub-pip gap
         # that rounds to 0.00 pips. There is nothing to size, so
         # veto instead of raising in position_size_lots — every
-        # caller (risk calc, analysis, trade plans, monitoring,
-        # execution gate) relies on the veto to refuse the setup
-        # cleanly instead of answering HTTP 500.
+        # caller (risk calc, analysis, trade plans, monitoring)
+        # relies on the veto to refuse the setup cleanly instead
+        # of answering HTTP 500.
         if entry == stop_loss:
             vetoes.append(
                 "stop loss is at the entry price — "

@@ -28,13 +28,12 @@ existing codebase. Do not rewrite from scratch. No placeholder pages.
   where it overlaps. Multi-user design from Phase 1 is dropped: this product
   is private and single-user by definition.
 - **D2 — Broker order placement (existing Phase 7) vs "never places trades".**
-  UNDECIDED — needed before Step 9 (MT5 bridge / Broker page). The brief's
-  product says the co-pilot never places trades, the bridge must be read-only,
-  and feature 11 logs trades the user took outside the app ("I took this
-  trade"). Options: (a) remove app order placement and make Broker read-only;
-  (b) keep existing user-initiated paper/practice ordering behind the gate.
-  Recommendation: (a) — it matches the brief's product definition. Does not
-  block Steps 0–8.
+  DECIDED (a) — 10 Dec 2026: all app order placement removed; the Broker
+  tab is read-only (MT5 account/positions, OANDA account/prices) and the
+  execution gate, order routes, place-order form and `LIVE_TRADING_ENABLED`
+  are gone. The brief's product says the co-pilot never places trades, the
+  bridge must be read-only, and feature 11 logs trades the user took outside
+  the app ("I took this trade").
 - **D3 — MT5 bridge is local-only.** MetaTrader5 runs on the user's Windows
   PC; the bridge binds to 127.0.0.1. The deployed app (Vercel/Render) cannot
   reach it. The bridge works when the app runs locally (or via a tunnel); the
@@ -99,8 +98,10 @@ corrupt-store bug can silently destroy the journal the later steps depend on.
 - [x] Fix 2 — `broker_close` trades missing from performance: added
   `"broker_close"` to `LIVE_SOURCES` in `backend/performance.py:42`.
   Tests: unit filter test + `GET /performance` API test, both proving a
-  broker_close journal entry is now counted. Note (not fixed here):
-  live OANDA closes still write no journal entry at all.
+  broker_close journal entry is now counted. Note (moot since D2,
+  10 Dec 2026): live OANDA closes can no longer happen at all — the
+  app never closes a position — so the missing live-close journal
+  entry is removed as an open item, not fixed.
 - [x] Fix 3 — corrupt JSON store files are silently swallowed and then
   overwritten (data loss). Fix: new `CorruptStoreError` + helpers
   (`_read_json_document`, `_read_store_list`, `_quarantine_corrupt_file`)
@@ -793,10 +794,9 @@ flow was not touched (no backend or Analyse/Monitoring change).
       as 070c511ec0262465ad92062bef3e1ea88dd38a6f ("Add read-only MT5
       bridge service and Broker page integration"), verified as remote
       head afterwards (parent c33af57). Sync record updated (17 entries).
-- [ ] Decision D2 must be settled before this step (see top). — STILL
-      OPEN by the task instruction for this step: D2 was not decided
-      here, and the existing order placement UI was left untouched.
-      D2 remains open in the decisions log below.
+- [x] Decision D2 settled before this step (see top). — DECIDED (a)
+      10 Dec 2026: all app order placement removed; Broker tab is
+      read-only. This step's work is unaffected.
 
 ## Feature 8 — Structure engine (on MT5 candles) ✅ DONE 9 Dec 2026 ~22:15 WAT, commit `ee9dcf64`
 
@@ -1422,19 +1422,18 @@ and veto-wins untouched (all backtest fills still go through
 - Feature 12: journal AI notes + session, performance by session,
   backtest with spread/slippage on MT5 bridge candles, "rule engine
   only, not the AI's live judgment" label — 472 backend tests.
-- Deterministic core throughout: risk engine, veto-wins, execution
-  gate, paper broker — all covered by the 472-test backend suite
-  and the 124-test frontend suite; `tsc` clean, `next build`
-  passes; every nav tab's API path exercised live (27/27 smoke
-  checks).
+- Deterministic core throughout: risk engine, veto-wins — all covered
+  by the 455-test backend suite and the 124-test frontend suite; `tsc`
+  clean, `next build` passes; every nav tab's API path exercised live
+  (27/27 smoke checks).
 
 ### What is not built
 
-- Everything in the "Not done" list below — notably: the D2 broker
-  decision (remove vs keep order placement); the production login
-  (Render env vars); the real API-key end-to-end test; the four
-  screenshots; all real-browser checks; all real-MT5-candle checks;
-  live OANDA closes writing no journal entry.
+- Everything in the "Not done" list below — notably: the production
+  login (Render env vars); the real API-key end-to-end test; the four
+  screenshots; all real-browser checks; all real-MT5-candle checks.
+  (D2 was decided (a) 10 Dec 2026 and the live-OANDA-close journal
+  item was removed with it — neither is open any more.)
 - Supabase migration (the stores are still JSON files; the Phase 1
   plan's auth approach was superseded by D1, but its storage
   migration, kill-switch, rate limiting and docs lockdown are still
@@ -1469,15 +1468,7 @@ and veto-wins untouched (all backtest fills still go through
 
 ## Not done
 
-1. **D2 — broker order placement: remove vs keep user-initiated
-   ordering.** Still undecided. The brief's product says the
-   co-pilot never places trades and the bridge must be read-only,
-   but the existing Phase 7 paper/OANDA order placement UI is
-   still in the Broker tab, untouched. Next step: Techboy decides
-   (a) remove app ordering and make Broker read-only, or (b) keep
-   it behind the gate. Do not build further on the Broker tab until
-   this is decided.
-2. **Production login (Render env vars).** The login works locally
+1. **Production login (Render env vars).** The login works locally
    (proven by curl) but NOT in production: Render still needs
    `APP_PASSWORD` (or `APP_PASSWORD_HASH`, preferred) +
    `APP_COOKIE_SECRET` + `COOKIE_SECURE=true` +
@@ -1485,17 +1476,17 @@ and veto-wins untouched (all backtest fills still go through
    Vercel frontend URL. Next step: Techboy sets those four/five
    variables in the Render dashboard, then the deployed frontend
    login flow is tested end to end.
-3. **Real API-key end-to-end test.** Never run: no
+2. **Real API-key end-to-end test.** Never run: no
    `OPENAI_API_KEY` in the backend env. Next step: put the key in
    the backend env, upload a real chart screenshot on the Analyse
    tab, record the verdict honestly; then run a monitoring session
    on a live chart and record the status sequence. This also
    closes the Feature 3 and Feature 4 open items.
-4. **Four screenshots.** Monitoring with a live status; a BUY NOW
+3. **Four screenshots.** Monitoring with a live status; a BUY NOW
    card with entry/SL/TP/lots; the Plans page; the Journal with at
    least one trade. Next step: capture in a real session — exact
    steps are in the Definition of Done above.
-5. **Real-browser checks (all features).** Screen share + AI-call
+4. **Real-browser checks (all features).** Screen share + AI-call
    count on a static chart + countdown (Feature 1); multi-timeframe
    capture flow + bias line (Feature 2); hands-free listening,
    spoken instructions + tones, "check now" forcing a live AI call,
@@ -1507,39 +1498,28 @@ and veto-wins untouched (all backtest fills still go through
    Monitoring/Analyse tabs (Feature 8 follow-up). Next step: run
    each in Chrome/Edge with a mic and a shared chart — the exact
    steps are in each feature's open item above.
-6. **Real-MT5-candle checks.** Bridge live test (the 8 checks in
+5. **Real-MT5-candle checks.** Bridge live test (the 8 checks in
    `mt5-bridge/README.md` — health, candles matching the chart,
    account, tick value, demo position, Broker page, offline
    fallback); structure engine output on real MT5 candles vs a
    hand-checked chart (Feature 8); backtest on real MT5 candles
    (Feature 12). Next step: Techboy's Windows PC + MT5 terminal +
    bridge running; pull candles via the bridge and compare by eye.
-7. **Live OANDA closes write no journal entry.** Paper closes
-   journal correctly (Step 0 fix + Feature 12 sources); live
-   OANDA closes still write nothing. Next step: add journaling to
-   the OANDA close path (with a test) before any live practice
-   order is trusted as recorded.
-8. **Trailing stop is text-only.** No code moves the stop after
+6. **Trailing stop is text-only.** No code moves the stop after
    TP1, in the monitor or the backtest (audit finding). Next step:
    decide the trailing rule (behind LTF structure, per the
    rulebook) and implement it in the monitoring loop + backtest
    with tests, or explicitly document it as out of scope.
-9. **OANDA order placement against the real practice account is
-   still unverified.** `orderCreateTransaction` /
-   `orderFillTransaction` response parsing needs the practice-run
-   checklist in `backend/README.md` before any live order is
-   trusted. Next step: run the checklist (account lookup → live
-   prices → one small practice order) with the backend env wired.
-10. **OANDA feed adapter not wired.** The monitoring loop's live
+7. **OANDA feed adapter not wired.** The monitoring loop's live
     feed is the generic `RestFeedAdapter`; it does not match
     OANDA's candle/price shapes. Next step: adapt `backend/feed.py`
     to OANDA v20 (or confirm the bridge as the live-data path) so
     live monitoring and live backtests can run on real market data.
-11. **Phase 1 remainder (security hardening, after D1).** The
+8. **Phase 1 remainder (security hardening, after D1).** The
     Supabase-Auth part of `PHASE1_SECURITY_AUTH_PLAN.md` is
     superseded by D1, but the rest still applies: global trading
     kill-switch, daily loss limit enforcement at the gate,
-    rate limiting for analysis/voice/orders, Swagger docs
+    rate limiting for analysis/voice, Swagger docs
     lockdown, and the Supabase storage migration. Next step:
     sequence as a follow-on phase once the items above are closed.
 
@@ -1548,7 +1528,7 @@ and veto-wins untouched (all backtest fills still go through
 | # | Decision | Status |
 |---|----------|--------|
 | D1 | Auth = single-user password login (supersedes Phase 1 Supabase Auth) | Decided by this brief |
-| D2 | Broker order placement: remove vs keep user-initiated ordering | Open — needed before Step 9 |
+| D2 | Broker order placement: remove vs keep user-initiated ordering | Decided (a) 10 Dec 2026 — all order placement removed, Broker read-only |
 | D3 | MT5 bridge is local-only; deployed app falls back to screenshots | Noted |
 | D4 | Voice = browser Web Speech API (Chrome/Edge) + existing server voice | Noted |
 | D5 | Sync local tree to remote head 243bca6 before building | Step 0 |
