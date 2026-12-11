@@ -151,6 +151,8 @@ def test_session_created_watching_simulated(client):
 
 def test_live_mode_without_key_503(client, monkeypatch):
     monkeypatch.delenv("FEED_API_KEY", raising=False)
+    monkeypatch.delenv("OANDA_API_KEY", raising=False)
+    monkeypatch.delenv("OANDA_ACCOUNT_ID", raising=False)
     resp = client.post("/monitoring/sessions", json={"feed_mode": "live"})
     assert resp.status_code == 503
     assert "not configured" in resp.json()["detail"]

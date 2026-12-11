@@ -304,12 +304,19 @@ def test_candle_shape_matches_backend_candle():
     """Bridge candles carry the backend feed.Candle fields (F8/F12 seam)."""
     from feed import Candle
 
-    backend_fields = {f.name for f in fields(Candle)}
+    # Core OHLC seam: bridge candles must carry every required
+    # feed.Candle field. volume/complete are optional metadata the
+    # OANDA feed fills (Step 2); the bridge need not send them.
+    core_fields = {
+        f.name
+        for f in fields(Candle)
+        if f.name not in {"volume", "complete"}
+    }
     client = make_client()
     candle = client.get("/candles?symbol=EURUSD&tfs=M15&count=1").json()[
         "candles"
     ]["M15"][0]
-    assert backend_fields <= set(candle.keys())
+    assert core_fields <= set(candle.keys())
 
 
 # ----------------------------------------------------------------------

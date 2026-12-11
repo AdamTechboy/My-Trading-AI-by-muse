@@ -331,15 +331,19 @@ export interface AnalysisResult {
   risk: AnalysisRisk | null;
   vetoes: string[];
   reasons: string[];
-  // Feature 8 follow-up: measured structure from MT5 candles, when
-  // the call carried candles_json. Null when the call was
-  // screenshots-only. Absent on old responses.
+  // Measured structure. Source priority (Step 2): MT5 bridge
+  // candles sent with the call, then OANDA candles the server
+  // fetched itself for the plan, then screenshots only (null).
+  // Absent on old responses.
   structure?: {
     symbol: string;
     timeframe: string;
     candle_count: number;
     bias: string;
+    source?: "mt5_bridge" | "oanda";
   } | null;
+  structure_source?: "mt5_bridge" | "oanda" | null;
+  structure_error?: string | null;
   strategy_enforced: {
     id: string;
     name: string;
@@ -390,8 +394,9 @@ export interface AnalyseOptions {
   // Feature 8 follow-up: MT5 bridge candles for the live timeframe,
   // as a JSON string {"symbol","timeframe","candles":[...]}. The
   // backend measures structure from them and returns it as
-  // `structure`. Null/absent means screenshots only — the backend
-  // then returns `structure: null` and the prompt is unchanged.
+  // `structure`. Null/absent means the backend falls back to
+  // server-fetched OANDA candles for the plan, then screenshots
+  // only (`structure: null`).
   candles_json?: string | null;
   account_balance?: number;
   risk_percent?: number;

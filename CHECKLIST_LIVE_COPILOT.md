@@ -1573,6 +1573,26 @@ empty afterwards.
   one-off JSON import script, Supabase fully removed) —
   496 backend tests with the live-DB tests running,
   124 frontend tests.
+- OANDA read-only feed (audit fix Step 2, approved by Techboy
+  11 Dec 2026): `OandaFeed` in `backend/feed.py` — OANDA v20
+  pricing/instruments/candles GETs only, M1/M5/M15/M30/H1/H4/D/W/M
+  completed mid candles, live bid/ask/mid, symbol mapping with
+  clear failure on the unmappable, retries/backoff, 20s candle
+  cache, honest 503 unconfigured. Server fetches candles itself
+  for the plan's instrument/timeframes and runs the structure
+  engine; priority bridge candles > OANDA > screenshots only,
+  named in the response (`structure_source`). New read-only
+  `GET /feed/status|price|candles|instruments|structure`.
+  Live practice shapes verified 11 Dec 2026 read-only (pricing
+  EUR/USD + XAU/USD, M15/H1 candles, 68-instrument list parsed by
+  the backend code via a credential surrogate — NOT yet from the
+  backend's own env; checklist in `backend/README.md`). This
+  practice account lists FX pairs only; index/crypto mappings use
+  standard OANDA names, unverified on this account. Tests:
+  68 new fixture tests (`test_feed_oanda.py`, no live calls, no
+  keys), backend 549 passed + 15 skipped (Postgres live-DB tests,
+  no `TEST_DATABASE_URL` in that run), frontend 124/124, `tsc`
+  clean, `next build` passes.
 - Deterministic core throughout: risk engine, veto-wins — all covered
   by the 455-test backend suite and the 124-test frontend suite; `tsc`
   clean, `next build` passes; every nav tab's API path exercised live
@@ -1607,7 +1627,8 @@ empty afterwards.
   trade open or GET READY, or the model's `nextCheckSeconds`) to
   keep API cost down — it is not tick-by-tick.
 - The MT5 bridge is local-only (Windows PC + terminal); the
-  deployed app cannot reach it and falls back to screenshots.
+  deployed app cannot reach it and falls back to server-fetched
+  OANDA candles for structure (Step 2), then screenshots.
 - The trailing stop is text-only: no code moves the stop after TP1
   (audit finding, still open).
 - The strategy registry / killzones / premium-discount evaluation
@@ -1661,11 +1682,16 @@ empty afterwards.
    decide the trailing rule (behind LTF structure, per the
    rulebook) and implement it in the monitoring loop + backtest
    with tests, or explicitly document it as out of scope.
-7. **OANDA feed adapter not wired.** The monitoring loop's live
-    feed is the generic `RestFeedAdapter`; it does not match
-    OANDA's candle/price shapes. Next step: adapt `backend/feed.py`
-    to OANDA v20 (or confirm the bridge as the live-data path) so
-    live monitoring and live backtests can run on real market data.
+7. ~~**OANDA feed adapter not wired.**~~ **DONE 11 Dec 2026
+    (Step 2).** `backend/feed.py` now has the OANDA v20
+    read-only provider (pricing/instruments/candles only);
+    live monitoring, live backtests and server-side structure
+    run on it when `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` are set
+    in the backend env. Remaining user-side step: set those two
+    variables on Render (with `DATABASE_URL`, item 1) and run
+    the live-practice checklist in `backend/README.md` from the
+    backend env. Index/crypto symbol mappings are standard
+    OANDA names but unverified on this FX-only practice account.
 8. **Phase 1 remainder (security hardening, after D1).** The
     Supabase-Auth part of `PHASE1_SECURITY_AUTH_PLAN.md` is
     superseded by D1, but the rest still applies: global trading

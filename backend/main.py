@@ -20,7 +20,9 @@ executable trade plans, the live monitoring loop (see
 docs/MONITORING_LOOP.md), and voice + notifications. Prices come
 from the feed (``feed.py``): a deterministic simulated feed for
 demos and tests, or an authorised broker / licensed market-data
-feed in live mode. A vetoed setup can never become a confirmation,
+feed in live mode (OANDA v20 read-only since Step 2: the server
+fetches candles itself for structure; bridge candles still win
+when sent, screenshots are the last resort). A vetoed setup can never become a confirmation,
 and the loop never moves a stop loss further from entry.
 
 Storage is the repository layer in ``store.py`` (Postgres via
@@ -83,9 +85,15 @@ from feed import (
     Candle,
     FeedError,
     FeedNotConfiguredError,
-    RestFeedAdapter,
+    OandaFeed,
+    PriceFeed,
     SimulatedFeed,
+    UnmappableSymbolError,
+    UnsupportedTimeframeError,
+    get_oanda_feed,
     get_price_feed,
+    oanda_granularity,
+    oanda_instrument,
 )
 from models import (
     BacktestCreateRequest,
@@ -333,15 +341,30 @@ def _emit_notification(
     )
 
 
-def get_feed_provider_dep() -> RestFeedAdapter | None:
+def get_feed_provider_dep() -> PriceFeed | None:
     """Return the configured live price feed, or None when unconfigured.
 
+    OANDA v20 (read-only) when ``OANDA_API_KEY`` +
+    ``OANDA_ACCOUNT_ID`` are set, else the generic REST feed.
     Returning None (instead of raising here) lets the endpoint decide
     the honest response — a live session is a 503, a simulated
     session never touches the feed.
     """
     try:
         return get_price_feed()
+    except FeedNotConfiguredError:
+        return None
+
+
+def get_oanda_feed_dep() -> OandaFeed | None:
+    """Return the configured OANDA feed, or None when unconfigured.
+
+    Used where the server itself fetches candles for structure
+    (analysis fallback, /feed/*). None means screenshots-only /
+    honest 503 — never fabricated candles.
+    """
+    try:
+        return get_oanda_feed()
     except FeedNotConfiguredError:
         return None
 
@@ -596,6 +619,101 @@ def _structure_from_candles_json(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+# Candles fetched per plan timeframe for server-side structure.
+# 100 closed bars is enough for swings/BOS/FVG/OB measurement
+# without a heavy payload; the feed caches them briefly.
+OANDA_STRUCTURE_CANDLE_LIMIT = 100
+
+
+def _resolve_structure(
+    candles_json: str | None,
+    plan,
+    oanda_feed: OandaFeed | None,
+) -> dict:
+    """Measured structure with source priority (Step 2).
+
+    1. **MT5 bridge candles** sent with the call (``candles_json``)
+       — the trader's own terminal data wins.
+    2. **OANDA candles fetched by the server** for the plan's
+       first instrument across the plan's timeframes — so the
+       deployed app has exact structure without the bridge. The
+       primary result is the first plan timeframe that measures;
+       the other timeframes ride along as bias summaries.
+    3. **Screenshots only** — no structure block. An OANDA failure
+       degrades to this with ``error`` naming why; it never
+       fabricates candles and never blocks the analysis.
+
+    A malformed ``candles_json`` is still a 422 (client error),
+    raised before any provider call.
+    """
+    if candles_json is not None and str(candles_json).strip():
+        result = _structure_from_candles_json(candles_json)
+        if result is not None:
+            result["source"] = "mt5_bridge"
+            return {
+                "result": result,
+                "source": "mt5_bridge",
+                "error": None,
+                "text": format_structure_for_prompt(result),
+            }
+    if oanda_feed is None:
+        return {"result": None, "source": None, "error": None, "text": ""}
+    instrument = (plan.instruments or ["EUR/USD"])[0]
+    timeframes = list(dict.fromkeys(plan.timeframes or ["15M"]))
+    measured: dict[str, dict] = {}
+    errors: list[str] = []
+    for timeframe in timeframes:
+        try:
+            candles = oanda_feed.recent_candles(
+                instrument, timeframe, OANDA_STRUCTURE_CANDLE_LIMIT
+            )
+            measured[timeframe] = analyse_structure(
+                candles, symbol=instrument, timeframe=timeframe
+            )
+        except (FeedError, ValueError) as exc:
+            errors.append(f"{timeframe}: {exc}")
+    if not measured:
+        return {
+            "result": None,
+            "source": None,
+            "error": (
+                "OANDA structure unavailable, screenshots only — "
+                + "; ".join(errors)
+            ),
+            "text": "",
+        }
+    primary_tf = next(tf for tf in timeframes if tf in measured)
+    result = measured[primary_tf]
+    result["source"] = "oanda"
+    result["timeframe_structures"] = {
+        tf: {
+            "bias": item["bias"],
+            "candle_count": item["candle_count"],
+            "current_price": item["current_price"],
+            "candles_end": item["candles_end"],
+        }
+        for tf, item in measured.items()
+    }
+    text = format_structure_for_prompt(result)
+    others = [tf for tf in timeframes if tf in measured and tf != primary_tf]
+    if others:
+        summary = "; ".join(
+            f"{tf} bias {measured[tf]['bias']} "
+            f"({measured[tf]['candle_count']} closed candles)"
+            for tf in others
+        )
+        text = (
+            f"{text}\nOther plan timeframes measured from OANDA "
+            f"candles: {summary}."
+        )
+    return {
+        "result": result,
+        "source": "oanda",
+        "error": ("; ".join(errors) or None),
+        "text": text,
+    }
+
+
 def _load_analysis_context(
     *,
     plan,
@@ -716,6 +834,7 @@ async def analyse_screenshot(
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
 ) -> dict:
     """Analyse one chart screenshot against a trading plan.
 
@@ -772,16 +891,17 @@ async def analyse_screenshot(
         trade_plan_store=trade_plan_store,
         journal_store=journal_store,
     )
-    # Feature 8: measured structure from MT5 candles, when the
-    # caller sent them (the frontend fetched them from the bridge).
-    # Parsed before the provider call so a malformed payload is a
-    # 422, not a wasted AI call.
-    structure_result = _structure_from_candles_json(candles_json)
-    structure_text = (
-        format_structure_for_prompt(structure_result)
-        if structure_result is not None
-        else ""
+    # Measured structure, priority: MT5 bridge candles sent with
+    # the call, then OANDA candles the server fetches itself for
+    # the plan's instrument/timeframes, then screenshots only.
+    # Resolved before the provider call so a malformed bridge
+    # payload is a 422, not a wasted AI call. The OANDA fetch is
+    # blocking HTTP, so it runs in the threadpool.
+    structure = await run_in_threadpool(
+        _resolve_structure, candles_json, plan, oanda_feed
     )
+    structure_result = structure["result"]
+    structure_text = structure["text"]
     prompt = build_vision_prompt(
         plan,
         history_text=context["history_text"],
@@ -876,6 +996,8 @@ async def analyse_screenshot(
             ],
             "fib_levels": final["fib_levels"],
             "structure": structure_result,
+            "structure_source": structure["source"],
+            "structure_error": structure["error"],
             "trade": (
                 structured.trade.model_dump()
                 if structured.trade is not None
@@ -948,6 +1070,8 @@ async def analyse_screenshot(
         ],
         "fib_levels": final["fib_levels"],
         "structure": structure_result,
+        "structure_source": structure["source"],
+        "structure_error": structure["error"],
         "trade": (
             structured.trade.model_dump()
             if structured.trade is not None
@@ -989,6 +1113,7 @@ async def analyse_multi_timeframe(
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
 ) -> dict:
     """Analyse several charts of one instrument, top-down, in one call.
 
@@ -1128,14 +1253,14 @@ async def analyse_multi_timeframe(
         trade_plan_store=trade_plan_store,
         journal_store=journal_store,
     )
-    # Feature 8: measured structure from MT5 candles, when the
-    # caller sent them — same rule as the single-image endpoint.
-    structure_result = _structure_from_candles_json(candles_json)
-    structure_text = (
-        format_structure_for_prompt(structure_result)
-        if structure_result is not None
-        else ""
+    # Measured structure — same priority as the single-image
+    # endpoint: bridge candles, then server-fetched OANDA
+    # candles for the plan, then screenshots only.
+    structure = await run_in_threadpool(
+        _resolve_structure, candles_json, plan, oanda_feed
     )
+    structure_result = structure["result"]
+    structure_text = structure["text"]
     prompt = build_multitimeframe_prompt(
         plan,
         frames,
@@ -1241,6 +1366,8 @@ async def analyse_multi_timeframe(
             ],
             "fib_levels": final["fib_levels"],
             "structure": structure_result,
+            "structure_source": structure["source"],
+            "structure_error": structure["error"],
             "trade": (
                 structured.trade.model_dump()
                 if structured.trade is not None
@@ -1311,6 +1438,8 @@ async def analyse_multi_timeframe(
         ],
         "fib_levels": final["fib_levels"],
         "structure": structure_result,
+        "structure_source": structure["source"],
+        "structure_error": structure["error"],
         "trade": (
             structured.trade.model_dump()
             if structured.trade is not None
@@ -1765,8 +1894,8 @@ def _journal_trade_close(
 # Phase 4: the live monitoring loop. A session watches one instrument
 # and timeframe against a trading plan, continuously, through the
 # states in docs/MONITORING_LOOP.md. Prices come from the feed
-# (feed.py): simulated (deterministic, labelled) or live (requires
-# FEED_API_KEY). The state machine lives in monitoring.py — this
+# (feed.py): simulated (deterministic, labelled) or live (OANDA v20 read-only
+# feed, or the generic REST feed). The state machine lives in monitoring.py — this
 # section is HTTP only: resolve the plan and feed, build the tick
 # observation, advance the session, and sync the linked trade plan.
 
@@ -1861,12 +1990,12 @@ def create_monitoring_session(
     store: StrategyStore = Depends(get_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
-    feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
+    feed: PriceFeed | None = Depends(get_feed_provider_dep),
 ) -> dict:
     """Start a monitoring session.
 
     The session starts in WATCHING. Live mode requires a configured
-    price feed — without FEED_API_KEY it is an honest 503, never a
+    price feed — without a configured feed it is an honest 503, never a
     silent fall-back to simulation. Simulated mode is labelled as
     simulation on the session and on every price it produces.
     """
@@ -1958,7 +2087,7 @@ def monitoring_tick(
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
     notification_store: NotificationStore = Depends(get_notification_store),
     journal_store: JournalStore = Depends(get_journal_store),
-    feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
+    feed: PriceFeed | None = Depends(get_feed_provider_dep),
 ) -> dict:
     """Feed one observation to a session and advance the loop.
 
@@ -2052,6 +2181,8 @@ def monitoring_tick(
                 )
             try:
                 quote = feed.latest_price(session.instrument)
+            except (UnmappableSymbolError, UnsupportedTimeframeError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             except FeedError as exc:
                 raise HTTPException(
                     status_code=502, detail=f"price feed failed: {exc}"
@@ -3140,13 +3271,13 @@ def run_backtest_endpoint(
     req: BacktestCreateRequest,
     store: StrategyStore = Depends(get_store),
     backtest_store: BacktestStore = Depends(get_backtest_store),
-    feed: RestFeedAdapter | None = Depends(get_feed_provider_dep),
+    feed: PriceFeed | None = Depends(get_feed_provider_dep),
 ) -> dict:
     """Run a backtest and store the result.
 
     ``candle_source`` is "simulated" (deterministic simulated feed,
     labelled — for tests and demos), "live" (the configured price
-    feed's candles; without FEED_API_KEY this is an honest 503,
+    feed's candles; without a configured feed this is an honest 503,
     never a silent fall-back to simulation), or "supplied" (the
     candles in the request — the MT5 bridge candles the frontend
     fetched, which the backend cannot reach itself). ``spread_pips``
@@ -3200,6 +3331,8 @@ def run_backtest_endpoint(
             candles = feed.recent_candles(
                 req.instrument, req.timeframe, req.candle_limit
             )
+        except (UnmappableSymbolError, UnsupportedTimeframeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FeedError as exc:
             raise HTTPException(
                 status_code=502, detail=f"price feed failed: {exc}"
@@ -3254,6 +3387,152 @@ def get_backtest(
     if run is None:
         raise HTTPException(status_code=404, detail="backtest not found")
     return run
+
+
+# ------------------------------------------------------------ feed
+# Step 2: OANDA v20 read-only market data. The server fetches
+# prices/candles itself, so the deployed app has exact structure
+# data without the MT5 bridge (bridge stays the optional local
+# source and wins when its candles are sent with an analysis).
+# Every route here is a GET that only reads; unconfigured is an
+# honest 503, an unmappable instrument/timeframe is a 422, and an
+# upstream failure is a 502 — never a fabricated price or candle.
+
+
+def _feed_or_503(oanda_feed: OandaFeed | None) -> OandaFeed:
+    if oanda_feed is None:
+        raise HTTPException(status_code=503, detail=FEED_NOT_CONFIGURED_MESSAGE)
+    return oanda_feed
+
+
+def _feed_call(fn, *args, **kwargs):
+    """Run a feed call, mapping errors to honest HTTP statuses."""
+    try:
+        return fn(*args, **kwargs)
+    except (UnmappableSymbolError, UnsupportedTimeframeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except FeedError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"OANDA feed failed: {exc}"
+        ) from exc
+
+
+@app.get("/feed/status", dependencies=[Depends(require_auth)])
+def feed_status(
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Feed configuration status. Never returns the key or the
+    full account id."""
+    if oanda_feed is None:
+        return {
+            "provider": "oanda",
+            "configured": False,
+            "label": "OANDA v20 read-only feed — not configured",
+            "detail": FEED_NOT_CONFIGURED_MESSAGE,
+        }
+    return {
+        "provider": "oanda",
+        "configured": True,
+        "label": oanda_feed.label,
+        "base_url": oanda_feed.base_url,
+        "account_id_suffix": oanda_feed.account_id[-3:],
+        "granularities": ["M1", "M5", "M15", "M30", "H1", "H4", "D", "W", "M"],
+        "read_only": True,
+    }
+
+
+@app.get("/feed/price", dependencies=[Depends(require_auth)])
+def feed_price(
+    instrument: str = Query(min_length=1),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Live bid/ask/mid for one instrument (e.g. EURUSD, XAU/USD)."""
+    feed = _feed_or_503(oanda_feed)
+    quote = _feed_call(feed.latest_price, instrument)
+    return {
+        "instrument": quote.instrument,
+        "oanda_instrument": oanda_instrument(instrument),
+        "price": quote.price,
+        "bid": quote.bid,
+        "ask": quote.ask,
+        "time": quote.time,
+        "simulated": False,
+        "label": quote.label,
+        "source": "oanda",
+    }
+
+
+@app.get("/feed/candles", dependencies=[Depends(require_auth)])
+def feed_candles(
+    instrument: str = Query(min_length=1),
+    timeframe: str = Query(default="15M", min_length=1),
+    limit: int = Query(default=100, ge=1, le=5000),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Historical completed mid-price candles, oldest first.
+
+    ``timeframe`` accepts the app spellings (15M, 1H, D1) and the
+    OANDA granularities (M15, H1, D, W, M). The forming bar is
+    excluded.
+    """
+    feed = _feed_or_503(oanda_feed)
+    candles = _feed_call(feed.recent_candles, instrument, timeframe, limit)
+    return {
+        "instrument": instrument,
+        "oanda_instrument": oanda_instrument(instrument),
+        "timeframe": timeframe,
+        "granularity": oanda_granularity(timeframe),
+        "source": "oanda",
+        "label": feed.label,
+        "candles": [
+            {
+                "time": candle.time,
+                "open": candle.open,
+                "high": candle.high,
+                "low": candle.low,
+                "close": candle.close,
+                "volume": candle.volume,
+                "complete": candle.complete,
+            }
+            for candle in candles
+        ],
+    }
+
+
+@app.get("/feed/instruments", dependencies=[Depends(require_auth)])
+def feed_instruments(
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Instruments available to the OANDA account."""
+    feed = _feed_or_503(oanda_feed)
+    return {"source": "oanda", "instruments": _feed_call(feed.instruments)}
+
+
+@app.get("/feed/structure", dependencies=[Depends(require_auth)])
+def feed_structure(
+    instrument: str = Query(min_length=1),
+    timeframe: str = Query(default="15M", min_length=1),
+    limit: int = Query(default=100, ge=3, le=5000),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Structure engine run server-side on OANDA candles.
+
+    Same measured shape as POST /structure/analyse, plus
+    ``source: "oanda"``. This is what lets the deployed app show
+    exact structure with no MT5 bridge running.
+    """
+    feed = _feed_or_503(oanda_feed)
+    candles = _feed_call(feed.recent_candles, instrument, timeframe, limit)
+    try:
+        result = analyse_structure(
+            candles, symbol=instrument, timeframe=timeframe
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result["source"] = "oanda"
+    result["oanda_instrument"] = oanda_instrument(instrument)
+    result["granularity"] = oanda_granularity(timeframe)
+    return result
 
 
 # ------------------------------------------------------------ broker

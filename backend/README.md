@@ -267,7 +267,7 @@ Start a session with `POST /monitoring/sessions`:
 | `trade_plan_id` | — | Optional linked trade plan — its levels and management rules are what the loop manages; confirming entry activates it, exiting closes it with the outcome in R |
 | `instrument` | trade plan's, else `EUR/USD` | Instrument to watch |
 | `timeframe` | trade plan's, else `15M` | Timeframe to watch |
-| `feed_mode` | `simulated` | `simulated` (deterministic, labelled) or `live` (requires `FEED_API_KEY`; without it, creation is a 503) |
+| `feed_mode` | `simulated` | `simulated` (deterministic, labelled) or `live` (requires a configured feed — OANDA or `FEED_API_KEY`; without one, creation is a 503) |
 | `trades_today` | `0` | Trades already taken today, outside this session — the daily limit counts the trader's day |
 | `simulation_prices` | — | Optional scripted price path for the simulated feed, one price per tick |
 | `simulation_seed` / `simulation_start_price` | `42` / `1.0850` | Seeded random walk when no script is given |
@@ -328,27 +328,103 @@ Confirming, taking or closing from any other state is a 409. Every
 tick and action appends to the session's `instruction_log`, and every
 instruction names the rule that triggered it.
 
-### Price feed (`feed.py`)
+### Price feed (`feed.py`) — OANDA v20 read-only (Step 2)
 
-The feed is the source of truth for prices. Two implementations
+The feed is the source of truth for prices. Three implementations
 behind one interface (`latest_price`, `recent_candles`):
 
+- **OandaFeed** — the real provider. OANDA v20, **read-only**: it
+  only ever issues GETs to the pricing, instruments and candles
+  endpoints. Configured by `OANDA_API_KEY` + `OANDA_ACCOUNT_ID`
+  (+ `OANDA_BASE_URL`, practice host
+  `https://api-fxpractice.oanda.com` by default). Live bid/ask/mid
+  prices, the account instrument list, and historical mid-price
+  candles at M1, M5, M15, M30, H1, H4, D, W and M. Only
+  **completed** candles are returned (the forming bar is dropped),
+  candles are cached briefly (20s) so the monitor loop does not
+  hit rate limits, and transient failures (transport, 429, 5xx)
+  retry with backoff. Symbol mapping covers the instruments the
+  app uses (`EURUSD`/`EUR/USD` → `EUR_USD`, `XAUUSD` → `XAU_USD`,
+  `US30` → `US30_USD`, `NAS100`, `SPX500`, `GER40`, …); anything
+  unmappable fails clearly with a 422 — it is never guessed.
 - **SimulatedFeed** — deterministic. Either a scripted price path
   (`simulation_prices`, one price per tick) or a seeded random walk
   (`simulation_seed`, `simulation_start_price`). Every quote it
   returns carries `simulated: true` and the label
   `SIMULATED — not live market data`. It is for demos and tests —
   never present its prices as live market data.
-- **RestFeedAdapter** — a generic REST skeleton for the real
-  authorised broker / licensed market-data feed, configured only by
-  environment variables (`FEED_PROVIDER`, `FEED_API_KEY`,
-  `FEED_BASE_URL`). It expects `GET {base}/price?instrument=...`
-  → `{"price": ...}` and `GET {base}/candles` →
-  `{"candles": [...]}`. Every provider differs — adapt the adapter
-  to the chosen provider's shapes before trading on it. Without
-  `FEED_API_KEY`, live sessions refuse with HTTP 503; a live tick
-  with no configured feed is a 503, never a silent fall-back to
-  simulation.
+- **RestFeedAdapter** — the legacy generic REST skeleton, used
+  only when OANDA is not configured and `FEED_API_KEY` is set.
+  OANDA wins when both are configured.
+
+With neither configured, live sessions refuse with HTTP 503; a
+live tick with no configured feed is a 503, never a silent
+fall-back to simulation. A failed/empty/unreadable provider
+response is a 502 — never a fabricated price or candle.
+
+**Server-side structure.** Analysis calls resolve measured
+structure in this priority: (1) MT5 bridge candles sent with the
+call (`candles_json`) — the trader's own terminal wins; (2) OANDA
+candles the server fetches itself for the plan's first instrument
+across the plan's timeframes (100 closed bars each, structure
+engine run server-side, other timeframes summarised as biases) —
+so the deployed app has exact structure with no bridge running;
+(3) screenshots only. The response names the source
+(`structure_source`: `mt5_bridge` / `oanda` / `null`) and, when
+OANDA was configured but failed, `structure_error` says why it
+degraded. The MT5 bridge stays an optional local source.
+
+**Read-only feed endpoints** (auth required):
+
+| Route | What it returns |
+| --- | --- |
+| `GET /feed/status` | Configured or not, label, base URL (never the key or full account id) |
+| `GET /feed/price?instrument=EURUSD` | Live bid/ask/mid |
+| `GET /feed/candles?instrument=XAU/USD&timeframe=1H&limit=100` | Completed mid candles, oldest first |
+| `GET /feed/instruments` | Instruments available to the account |
+| `GET /feed/structure?instrument=EUR/USD&timeframe=15M` | Structure engine output measured on OANDA candles |
+
+Unconfigured → 503; unmappable instrument/timeframe → 422;
+upstream failure → 502.
+
+**Live-practice verification checklist** (run once with real
+practice credentials in the backend env — never paste the token
+into chat or commit it; set it in `backend/.env` locally or the
+Render dashboard). From `backend/` with the env loaded:
+
+```bash
+# 1. Feed parses live pricing (bid < ask, tradeable, mid between)
+python3 -c "from feed import get_oanda_feed; q = get_oanda_feed().latest_price('EUR/USD'); print(q.bid, q.price, q.ask, q.label)"
+# 2. Candles at two granularities (completed bars, oldest first)
+python3 -c "from feed import get_oanda_feed; f = get_oanda_feed(); print(f.recent_candles('EUR/USD', '15M', 3)); print(f.recent_candles('XAUUSD', 'H1', 3))"
+# 3. Instrument list contains the plan's instruments
+python3 -c "from feed import get_oanda_feed; print([i['name'] for i in get_oanda_feed().instruments()][:10])"
+# 4. Unmappable symbol fails clearly, no guess
+python3 -c "from feed import get_oanda_feed; get_oanda_feed().latest_price('FOOBAR')"
+#    expect: UnmappableSymbolError
+# 5. Through the API (backend running, logged in):
+curl -s -b cookies.txt "http://localhost:8000/feed/status"
+curl -s -b cookies.txt "http://localhost:8000/feed/price?instrument=EURUSD"
+curl -s -b cookies.txt "http://localhost:8000/feed/structure?instrument=EUR/USD&timeframe=15M"
+# 6. Analysis without bridge candles reports structure_source "oanda"
+#    (Analyse tab with the bridge offline), and a revoked token
+#    surfaces OANDA's reason as a 502 / structure_error, not a guess.
+```
+
+Shape verification done 11 Dec 2026: live practice pricing
+(EUR/USD, XAU/USD), M15 and H1 candles, and the instrument list
+were fetched read-only and parsed by this code successfully
+(EUR/USD bid/ask/mid ordered, completed candles oldest-first).
+That check ran through a credential surrogate, not the backend
+env — the checklist above still needs one run with
+`OANDA_API_KEY`/`OANDA_ACCOUNT_ID` set in the backend's own env
+(local `.env` or Render) before the deployed app is trusted.
+Account note from that check: this practice account's instrument
+list is 68 FX pairs (no metals/indices/crypto listed), yet
+`XAU_USD` pricing and candles still returned live data. The
+index/crypto mappings (US30, NAS100, …) use OANDA's standard
+names but are not verified on this account — if OANDA refuses
+one, the feed surfaces its error instead of guessing.
 
 Live screen-sharing (WebRTC frame sampling) is a later phase — this
 loop works from ticks, not from a live screen share, and it never
@@ -530,9 +606,10 @@ candles:
 * **Candle source** (`POST /backtests`: `candle_source`):
   `"simulated"` uses the deterministic simulated feed — candles
   derived from the seeded walk, labelled `simulated` on the run;
-  `"live"` uses the configured price feed's candles and is an honest
-  503 without `FEED_API_KEY`, never a silent fall-back to
-  simulation. Every candle's origin is labelled on the run.
+  `"live"` uses the configured price feed's candles (OANDA v20
+  read-only when configured) and is an honest 503 with no feed
+  configured, never a silent fall-back to simulation. Every
+  candle's origin is labelled on the run.
 * **Honesty rules:** fills are at the next bar's open with no
   slippage or commission modelled (the run record says so); the
   daily-trade limit is a live-session rule and is not enforced on a
@@ -585,10 +662,12 @@ implementations:
 3. Set `OANDA_API_KEY` and `OANDA_ACCOUNT_ID` in the backend's
    `.env`. Never commit `.env`.
 
-**What still needs a live practice run (unverified):** no live
-OANDA call has been made from this code yet. Before trusting the
-live reads, run this checklist against a practice account and fix
-what differs:
+**What still needs a live practice run (unverified):** the
+broker reads below have not been run from this code against a
+practice account yet (the Step 2 feed has its own checklist in
+the Price feed section above). Before trusting the live reads,
+run this checklist against a practice account and fix what
+differs:
 
 1. Check `GET /broker/account?broker=live` returns the practice
    balance and currency.
@@ -667,7 +746,8 @@ no service-role key and no anon key anywhere in the backend.
 | `vision_mock.py` | Mock vision provider for tests and offline demos |
 | `trade_plans.py` | Trade plan management rules + status lifecycle |
 | `monitoring.py` | Monitoring loop state machine — states, transitions, vetoes, management |
-| `feed.py` | Price-feed interface + deterministic simulated feed + REST adapter skeleton |
+| `feed.py` | Price-feed interface + OANDA v20 read-only feed (Step 2) + deterministic simulated feed + legacy REST adapter |
+| `test_feed_oanda.py` | OANDA feed tests — recorded fixtures, mapping, retries, cache, /feed/* endpoints, structure priority |
 | `voice.py` | Voice provider abstraction (STT + TTS, OpenAI-compatible) |
 | `voice_mock.py` | Mock voice provider for tests and offline demos |
 | `voice_commands.py` | Grounded voice command handler — replies from live state, risk-increase refusal |
@@ -703,8 +783,8 @@ no service-role key and no anon key anywhere in the backend.
 | `TRADING_AI_NOTIFICATION_FILE` | `backend/data/runtime/notifications.json` | Legacy JSON path — explicit-path construction only (tests) |
 | `TRADING_AI_JOURNAL_FILE` | `backend/data/runtime/journal.json` | Legacy JSON path — explicit-path construction only (tests) |
 | `TRADING_AI_BROKER_FILE` | `backend/data/runtime/broker.json` | Legacy JSON path — explicit-path construction only (tests) |
-| `OANDA_API_KEY` | — (required for live broker) | OANDA practice API token |
-| `OANDA_ACCOUNT_ID` | — (required for live broker) | OANDA practice account id |
+| `OANDA_API_KEY` | — (required for live broker + feed) | OANDA practice API token (read-only use) |
+| `OANDA_ACCOUNT_ID` | — (required for live broker + feed) | OANDA practice account id |
 | `OANDA_BASE_URL` | `https://api-fxpractice.oanda.com` | OANDA v20 practice host |
 | `PAPER_ACCOUNT_BALANCE` | `10000` | Paper account starting balance (simulated funds only) |
 | `OPENAI_API_KEY` | — (required for analysis) | Vision provider API key |
@@ -715,7 +795,7 @@ no service-role key and no anon key anywhere in the backend.
 | `VOICE_TTS_VOICE` | `alloy` | Text-to-speech voice |
 | `NOTIFY_WEBHOOK_URL` | — (unset = in-app only) | Webhook URL for notification forwarding |
 | `FEED_PROVIDER` | — | Label for the chosen price feed |
-| `FEED_API_KEY` | — (required for live monitoring) | Price feed API key |
+| `FEED_API_KEY` | — (fallback only) | Generic REST feed key, used only when OANDA is not configured |
 | `FEED_BASE_URL` | — | Price feed REST base URL |
 | `CORS_ORIGINS` | `http://localhost:3000` | Allowed browser origins |
 | `APP_PASSWORD` | — (required for login) | Single-user password (or set `APP_PASSWORD_HASH` instead) |

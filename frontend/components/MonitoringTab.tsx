@@ -1600,7 +1600,7 @@ export default function MonitoringTab() {
                   <p style={{ fontSize: 13, margin: "4px 0" }}>
                     Structure:{" "}
                     {liveStructure
-                      ? `MT5 candles · ${liveStructure.symbol} ${liveStructure.timeframe} · ${liveStructure.candle_count} bars · bias ${liveStructure.bias}`
+                      ? `${liveStructure.source === "oanda" ? "OANDA candles" : "MT5 bridge candles"} · ${liveStructure.symbol} ${liveStructure.timeframe} · ${liveStructure.candle_count} bars · bias ${liveStructure.bias}`
                       : "screenshots only — set a bridge URL on the Broker tab to attach MT5 candles"}
                   </p>
                 )}

@@ -1,44 +1,48 @@
-"""Price-feed provider interface for the monitoring loop (Phase 4).
+"""Price-feed providers for the monitoring loop (Phase 4 + Step 2).
 
 The monitoring loop needs prices and candles from an authorised
 broker or licensed market-data feed — the feed is the source of truth
-for prices, never the pixels of a chart screenshot. This module is
-the feed half of the provider pattern already used for vision
-(``vision.py``): a small interface, a deterministic simulated feed
-for tests and demos, and a generic REST adapter skeleton for the real
-feed the trader chooses.
+for prices, never the pixels of a chart screenshot.
+
+Providers behind one interface (``latest_price`` / ``recent_candles``):
+
+* :class:`OandaFeed` — the real provider (Step 2): OANDA v20,
+  read-only. It only ever issues GETs to the pricing, instruments
+  and candles endpoints. Configured by ``OANDA_API_KEY``,
+  ``OANDA_ACCOUNT_ID`` and ``OANDA_BASE_URL`` (practice host by
+  default). Candles are cached briefly so the monitor loop does not
+  hammer the API.
+* :class:`SimulatedFeed` — deterministic, for tests and demos.
+* :class:`RestFeedAdapter` — the legacy generic REST skeleton,
+  kept as a fallback when only ``FEED_API_KEY`` is configured.
+  OANDA wins when both are configured.
 
 Configuration is by environment variable only — no key is ever
-committed:
-
-* ``FEED_PROVIDER`` — a label for the chosen feed (e.g. ``oanda``,
-  ``broker-name``). Informational; the adapter is generic.
-* ``FEED_API_KEY`` — required for live mode. Without it, a live
-  session refuses honestly with HTTP 503.
-* ``FEED_BASE_URL`` — the feed's REST base URL.
+committed, and no key ever reaches the client.
 
 Honesty rules, enforced in code:
 
 * **Simulation is labelled, always.** Every price a simulated feed
   returns carries ``simulated: True`` and the label
-  ``"SIMULATED — not live market data"``. Simulated prices are never
-  presented as live market data.
-* **Live mode with no key refuses.** A live session cannot be
-  created without ``FEED_API_KEY`` (HTTP 503), and a live tick with
-  no configured feed is a 503 — it never falls back to simulation
-  silently.
-* **The REST adapter is a skeleton.** It documents the request and
-  response shapes it expects (``GET {base}/price?instrument=...``
-  returning ``{"price": ...}``, ``GET {base}/candles`` returning
-  ``{"candles": [...]}``). A real provider's shapes will differ —
-  adapt the adapter to the chosen provider before trading on it.
-  Until then, use the simulated feed for demos and tests.
+  ``"SIMULATED — not live market data"``.
+* **Live mode with nothing configured refuses.** A live session
+  cannot be created without a configured feed (HTTP 503), and a
+  live tick with no configured feed is a 503 — it never falls back
+  to simulation silently.
+* **Never fabricate.** A failed, empty or unreadable provider
+  response is a :class:`FeedError`, never a guessed price or candle.
+  An instrument or timeframe this module cannot map to OANDA fails
+  clearly instead of being guessed.
 """
 
 from __future__ import annotations
 
 import os
 import random
+import re
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -54,15 +58,25 @@ class FeedNotConfiguredError(Exception):
 
 
 FEED_NOT_CONFIGURED_MESSAGE = (
-    "Price feed is not configured. Set FEED_API_KEY on the backend "
-    "(see backend/.env.example). Live monitoring cannot run without "
-    "an authorised broker or licensed market-data feed. Use the "
+    "Price feed is not configured. Set OANDA_API_KEY and "
+    "OANDA_ACCOUNT_ID on the backend for the OANDA v20 read-only "
+    "feed (see backend/.env.example), or FEED_API_KEY for the "
+    "generic REST feed. Live monitoring cannot run without an "
+    "authorised broker or licensed market-data feed. Use the "
     "simulated feed for demos and tests instead."
 )
 
 
 class FeedError(Exception):
     """The feed call failed — network error, auth error, bad status."""
+
+
+class UnmappableSymbolError(FeedError):
+    """The instrument has no known OANDA mapping — never guessed."""
+
+
+class UnsupportedTimeframeError(FeedError):
+    """The timeframe has no OANDA granularity — never guessed."""
 
 
 @dataclass
@@ -74,16 +88,26 @@ class Candle:
     high: float
     low: float
     close: float
+    volume: int | None = None
+    complete: bool | None = None
 
 
 @dataclass
 class PriceQuote:
-    """One price from the feed, with its honesty label attached."""
+    """One price from the feed, with its honesty label attached.
+
+    ``price`` is the mid price when the provider gives a spread;
+    ``bid`` / ``ask`` carry the spread itself when known.
+    """
 
     instrument: str
     price: float
     simulated: bool
     label: str
+    bid: float | None = None
+    ask: float | None = None
+    time: str | None = None
+    source: str | None = None
 
 
 class PriceFeed(Protocol):
@@ -190,7 +214,11 @@ class SimulatedFeed:
 
 
 class RestFeedAdapter:
-    """A generic REST adapter skeleton for a real authorised feed.
+    """Legacy generic REST adapter skeleton for a real authorised feed.
+
+    Kept as a fallback when only ``FEED_API_KEY`` is configured;
+    :class:`OandaFeed` is the real provider and wins when both
+    are configured.
 
     Expected shapes (adapt to the chosen provider — every provider
     differs, and this skeleton does not pretend otherwise):
@@ -307,10 +335,471 @@ class RestFeedAdapter:
         )
 
 
-def get_price_feed() -> RestFeedAdapter:
+# ----------------------------------------------------------------------
+# OANDA v20 read-only feed (Step 2)
+# ----------------------------------------------------------------------
+# Only three read endpoints are ever called, all GETs:
+#   GET /v3/accounts/{accountID}/pricing?instruments=EUR_USD
+#   GET /v3/accounts/{accountID}/instruments
+#   GET /v3/instruments/{instrument}/candles?granularity=M15&count=100&price=M
+# Nothing in this section can change account state.
+
+DEFAULT_OANDA_BASE_URL = "https://api-fxpractice.oanda.com"
+OANDA_LIVE_LABEL = "LIVE — OANDA v20 read-only feed"
+OANDA_PRACTICE_LABEL = "LIVE — OANDA v20 read-only feed (practice)"
+
+# Currency / metal codes the app's plans actually use. A six-letter
+# symbol only maps when both halves are in this set — anything else
+# fails clearly rather than being guessed into a wrong instrument.
+_KNOWN_CODES = {
+    "EUR", "USD", "GBP", "JPY", "AUD", "NZD", "CAD", "CHF",
+    "SEK", "NOK", "DKK", "PLN", "HUF", "CZK", "SGD", "HKD",
+    "MXN", "ZAR", "TRY", "ILS", "CNH", "THB",
+    "XAU", "XAG", "XPT", "XPD",
+}
+
+# Index / crypto names the app uses that are not currency pairs.
+# Explicit table only — an unlisted name is unmappable, not guessed.
+_EXPLICIT_INSTRUMENTS = {
+    "US30": "US30_USD",
+    "NAS100": "NAS100_USD",
+    "SPX500": "SPX500_USD",
+    "GER40": "DE30_EUR",
+    "DE30": "DE30_EUR",
+    "UK100": "UK100_GBP",
+    "JP225": "JP225_USD",
+    "AUS200": "AU200_AUD",
+    "EU50": "EU50_EUR",
+    "FR40": "FR40_EUR",
+    "HK33": "HK33_HKD",
+    "BTCUSD": "BTC_USD",
+    "ETHUSD": "ETH_USD",
+    "LTCUSD": "LTC_USD",
+    "BCHUSD": "BCH_USD",
+}
+
+# App timeframe spellings -> OANDA granularity. The app writes
+# "15M" / "5M" / "1H" / "4H" / "D1" (number first) and the bridge
+# writes "M15" / "H1" (letter first); both are accepted. "1M" is
+# one minute in the app's number-first convention — monthly is
+# "M", "MN" or "1MN", never "1M".
+_GRANULARITIES = {
+    "M1": "M1", "1M": "M1",
+    "M5": "M5", "5M": "M5",
+    "M15": "M15", "15M": "M15",
+    "M30": "M30", "30M": "M30",
+    "H1": "H1", "1H": "H1",
+    "H4": "H4", "4H": "H4",
+    "D": "D", "D1": "D", "1D": "D",
+    "W": "W", "W1": "W", "1W": "W",
+    "M": "M", "MN": "M", "1MN": "M", "MONTHLY": "M",
+}
+
+SUPPORTED_GRANULARITIES = ("M1", "M5", "M15", "M30", "H1", "H4", "D", "W", "M")
+
+
+def oanda_instrument(symbol: str) -> str:
+    """Map an app symbol to OANDA form: ``EURUSD``/``EUR/USD`` ->
+    ``EUR_USD``, ``XAUUSD`` -> ``XAU_USD``, ``US30`` -> ``US30_USD``.
+
+    Raises :class:`UnmappableSymbolError` for anything without a
+    known mapping — the caller must surface that, never guess.
+    """
+    raw = str(symbol or "").strip().upper()
+    if not raw:
+        raise UnmappableSymbolError("instrument is empty — nothing to map to OANDA")
+    if raw in _EXPLICIT_INSTRUMENTS:
+        return _EXPLICIT_INSTRUMENTS[raw]
+    # Already OANDA form, e.g. EUR_USD / US30_USD.
+    if re.fullmatch(r"[A-Z0-9]+_[A-Z]{3}", raw):
+        base, quote = raw.split("_")
+        if base in _KNOWN_CODES and quote in _KNOWN_CODES:
+            return raw
+        if raw in _EXPLICIT_INSTRUMENTS.values():
+            return raw
+        raise UnmappableSymbolError(
+            f"instrument {symbol!r} has no known OANDA mapping"
+        )
+    compact = raw.replace("/", "").replace("-", "").replace(" ", "")
+    if compact in _EXPLICIT_INSTRUMENTS:
+        return _EXPLICIT_INSTRUMENTS[compact]
+    if len(compact) == 6 and compact.isalpha():
+        base, quote = compact[:3], compact[3:]
+        if base in _KNOWN_CODES and quote in _KNOWN_CODES:
+            return f"{base}_{quote}"
+    raise UnmappableSymbolError(
+        f"instrument {symbol!r} has no known OANDA mapping — "
+        "use a currency/metal pair (EURUSD, XAU/USD) or a listed "
+        "index (US30, NAS100, SPX500, GER40)"
+    )
+
+
+def oanda_granularity(timeframe: str) -> str:
+    """Map an app timeframe to an OANDA granularity.
+
+    Supports M1, M5, M15, M30, H1, H4, D, W, M (plus the app's
+    number-first spellings). Anything else raises
+    :class:`UnsupportedTimeframeError`.
+    """
+    key = str(timeframe or "").strip().upper()
+    try:
+        return _GRANULARITIES[key]
+    except KeyError:
+        raise UnsupportedTimeframeError(
+            f"timeframe {timeframe!r} has no OANDA granularity — "
+            f"supported: {', '.join(SUPPORTED_GRANULARITIES)}"
+        ) from None
+
+
+class OandaFeed:
+    """Read-only OANDA v20 market-data provider.
+
+    Live prices (bid/ask/mid), the account's instrument list, and
+    historical mid-price candles. Retries transient failures
+    (transport errors, HTTP 429, HTTP 5xx) with backoff; a 4xx is
+    surfaced immediately with OANDA's reason. Candles are cached
+    for ``cache_ttl_seconds`` per instrument/timeframe/count so
+    the monitor loop does not hit rate limits. Only completed
+    candles are returned unless ``include_incomplete=True`` — the
+    structure engine must measure closed bars, not a forming one.
+    """
+
+    provider = "oanda"
+
+    def __init__(
+        self,
+        api_key: str,
+        account_id: str,
+        base_url: str = DEFAULT_OANDA_BASE_URL,
+        timeout_seconds: float = DEFAULT_FEED_TIMEOUT_SECONDS,
+        max_retries: int = 2,
+        cache_ttl_seconds: float = 20.0,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if not api_key.strip() or not account_id.strip():
+            raise FeedNotConfiguredError(FEED_NOT_CONFIGURED_MESSAGE)
+        self.api_key = api_key.strip()
+        self.account_id = account_id.strip()
+        self.base_url = (base_url or DEFAULT_OANDA_BASE_URL).rstrip("/")
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max(0, max_retries)
+        self.cache_ttl_seconds = cache_ttl_seconds
+        self._transport = transport
+        self._sleep = sleep
+        self._clock = clock
+        self._cache: dict[tuple, tuple[float, list[Candle]]] = {}
+        self._cache_lock = threading.Lock()
+
+    @property
+    def label(self) -> str:
+        if "fxpractice" in self.base_url:
+            return OANDA_PRACTICE_LABEL
+        return OANDA_LIVE_LABEL
+
+    @classmethod
+    def from_env(cls) -> "OandaFeed":
+        """Build from ``OANDA_API_KEY`` / ``OANDA_ACCOUNT_ID`` /
+        ``OANDA_BASE_URL`` (practice host by default).
+
+        Raises :class:`FeedNotConfiguredError` when the key or the
+        account id is missing — the honest 503 upstream.
+        """
+        api_key = os.environ.get("OANDA_API_KEY", "").strip()
+        account_id = os.environ.get("OANDA_ACCOUNT_ID", "").strip()
+        if not api_key or not account_id:
+            raise FeedNotConfiguredError(FEED_NOT_CONFIGURED_MESSAGE)
+        return cls(
+            api_key=api_key,
+            account_id=account_id,
+            base_url=os.environ.get("OANDA_BASE_URL", "").strip()
+            or DEFAULT_OANDA_BASE_URL,
+        )
+
+    @classmethod
+    def is_configured(cls) -> bool:
+        return bool(
+            os.environ.get("OANDA_API_KEY", "").strip()
+            and os.environ.get("OANDA_ACCOUNT_ID", "").strip()
+        )
+
+    # ------------------------------------------------------------ HTTP
+
+    def _get(self, path: str, params: dict | None = None) -> dict:
+        """One read-only GET with retries on transient failure."""
+        url = f"{self.base_url}{path}"
+        last_error: FeedError | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                with httpx.Client(
+                    timeout=self.timeout_seconds, transport=self._transport
+                ) as client:
+                    resp = client.get(
+                        url,
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Accept-Datetime-Format": "RFC3339",
+                        },
+                        params=params or {},
+                    )
+            except httpx.HTTPError as exc:
+                last_error = FeedError(f"OANDA feed request failed: {exc}")
+                if attempt < self.max_retries:
+                    self._sleep(0.5 * (2 ** attempt))
+                    continue
+                raise last_error from exc
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    raise FeedError(
+                        "OANDA feed returned a response that is not JSON"
+                    ) from exc
+                if not isinstance(data, dict):
+                    raise FeedError(
+                        "OANDA feed returned JSON that is not an object"
+                    )
+                return data
+            detail = resp.text[:500]
+            last_error = FeedError(
+                f"OANDA feed returned HTTP {resp.status_code}: {detail}"
+            )
+            retryable = resp.status_code == 429 or resp.status_code >= 500
+            if retryable and attempt < self.max_retries:
+                delay = 0.5 * (2 ** attempt)
+                retry_after = resp.headers.get("Retry-After", "")
+                try:
+                    delay = min(max(float(retry_after), delay), 5.0)
+                except (TypeError, ValueError):
+                    pass
+                self._sleep(delay)
+                continue
+            raise last_error
+        raise last_error or FeedError("OANDA feed request failed")
+
+    # ------------------------------------------------------------ prices
+
+    def latest_prices(self, instruments: list[str]) -> list[PriceQuote]:
+        """Live bid/ask/mid for each instrument, in request order."""
+        mapped = [oanda_instrument(item) for item in instruments]
+        if not mapped:
+            raise FeedError("no instruments given for OANDA pricing")
+        data = self._get(
+            f"/v3/accounts/{self.account_id}/pricing",
+            {"instruments": ",".join(mapped)},
+        )
+        raw_prices = data.get("prices")
+        if not isinstance(raw_prices, list) or not raw_prices:
+            raise FeedError(
+                "OANDA pricing response has no readable 'prices' list"
+            )
+        by_instrument = {
+            str(item.get("instrument", "")): item
+            for item in raw_prices
+            if isinstance(item, dict)
+        }
+        quotes: list[PriceQuote] = []
+        for original, name in zip(instruments, mapped):
+            item = by_instrument.get(name)
+            if item is None:
+                raise FeedError(
+                    f"OANDA pricing response has no price for {name}"
+                )
+            if item.get("tradeable") is False:
+                raise FeedError(
+                    f"OANDA reports {name} as not tradeable right now "
+                    f"(status {item.get('status', 'unknown')})"
+                )
+            try:
+                bid = float(item["bids"][0]["price"])
+                ask = float(item["asks"][0]["price"])
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise FeedError(
+                    f"OANDA pricing response for {name} has no "
+                    "readable bid/ask"
+                ) from exc
+            quotes.append(
+                PriceQuote(
+                    instrument=original,
+                    price=(bid + ask) / 2,
+                    simulated=False,
+                    label=self.label,
+                    bid=bid,
+                    ask=ask,
+                    time=str(item.get("time") or data.get("time") or "") or None,
+                    source="oanda",
+                )
+            )
+        return quotes
+
+    def latest_price(self, instrument: str) -> PriceQuote:
+        return self.latest_prices([instrument])[0]
+
+    # ------------------------------------------------------------ instruments
+
+    def instruments(self) -> list[dict]:
+        """Instruments available to the account (name/type/display)."""
+        data = self._get(f"/v3/accounts/{self.account_id}/instruments")
+        raw = data.get("instruments")
+        if not isinstance(raw, list):
+            raise FeedError(
+                "OANDA instruments response has no readable "
+                "'instruments' list"
+            )
+        out: list[dict] = []
+        for item in raw:
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            out.append(
+                {
+                    "name": str(item["name"]),
+                    "type": str(item.get("type", "")),
+                    "display_name": str(item.get("displayName", "")),
+                    "minimum_size": item.get("minimumTradeSize"),
+                    "pip_location": item.get("pipLocation"),
+                }
+            )
+        return out
+
+    # ------------------------------------------------------------ candles
+
+    def recent_candles(
+        self,
+        instrument: str,
+        timeframe: str,
+        limit: int = 20,
+        *,
+        include_incomplete: bool = False,
+    ) -> list[Candle]:
+        """Most recent mid-price candles, oldest first.
+
+        Only completed candles unless ``include_incomplete`` — the
+        forming bar is dropped (one extra bar is requested so the
+        caller still gets ``limit`` closed bars). Results are
+        cached briefly; a cached copy is returned, never the
+        cached list itself.
+        """
+        if limit < 1:
+            raise FeedError(f"candle limit must be at least 1, got {limit}")
+        limit = min(limit, 5000)
+        name = oanda_instrument(instrument)
+        granularity = oanda_granularity(timeframe)
+        cache_key = (name, granularity, limit, include_incomplete)
+        now = self._clock()
+        with self._cache_lock:
+            hit = self._cache.get(cache_key)
+            if hit is not None and now - hit[0] < self.cache_ttl_seconds:
+                return list(hit[1])
+        count = limit if include_incomplete else min(limit + 1, 5000)
+        data = self._get(
+            f"/v3/instruments/{name}/candles",
+            {"granularity": granularity, "count": count, "price": "M"},
+        )
+        raw = data.get("candles")
+        if not isinstance(raw, list):
+            raise FeedError(
+                "OANDA candles response has no readable 'candles' list"
+            )
+        candles: list[Candle] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise FeedError("OANDA returned a candle that is not an object")
+            complete = bool(item.get("complete", True))
+            if not complete and not include_incomplete:
+                continue
+            mid = item.get("mid")
+            try:
+                candle = Candle(
+                    time=str(item["time"]),
+                    open=float(mid["o"]),
+                    high=float(mid["h"]),
+                    low=float(mid["l"]),
+                    close=float(mid["c"]),
+                    volume=int(item["volume"])
+                    if item.get("volume") is not None
+                    else None,
+                    complete=complete,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise FeedError(
+                    "OANDA returned a candle that could not be read"
+                ) from exc
+            candles.append(candle)
+        candles = candles[-limit:]
+        if not candles:
+            raise FeedError(
+                f"OANDA returned no completed {granularity} candles "
+                f"for {name}"
+            )
+        with self._cache_lock:
+            self._cache[cache_key] = (self._clock(), list(candles))
+        return candles
+
+    def historical_candles(
+        self, instrument: str, timeframe: str, limit: int = 100
+    ) -> list[Candle]:
+        """Historical completed candles (alias of recent_candles)."""
+        return self.recent_candles(instrument, timeframe, limit)
+
+
+# One process-wide feed instance so the candle cache survives
+# across requests (the dependency is resolved per request). Keyed
+# by the env configuration so a changed env builds a fresh feed.
+_feed_cache: dict[tuple, object] = {}
+_feed_cache_lock = threading.Lock()
+
+
+def clear_price_feed_cache() -> None:
+    """Drop the cached feed instance (tests / env changes)."""
+    with _feed_cache_lock:
+        _feed_cache.clear()
+
+
+def get_oanda_feed() -> OandaFeed:
+    """Return the configured OANDA feed (process-wide, cached).
+
+    Raises :class:`FeedNotConfiguredError` when unconfigured.
+    """
+    key = (
+        "oanda",
+        os.environ.get("OANDA_API_KEY", "").strip(),
+        os.environ.get("OANDA_ACCOUNT_ID", "").strip(),
+        os.environ.get("OANDA_BASE_URL", "").strip(),
+    )
+    if not key[1] or not key[2]:
+        raise FeedNotConfiguredError(FEED_NOT_CONFIGURED_MESSAGE)
+    with _feed_cache_lock:
+        cached = _feed_cache.get(key)
+        if cached is None:
+            cached = OandaFeed.from_env()
+            _feed_cache.clear()
+            _feed_cache[key] = cached
+        return cached  # type: ignore[return-value]
+
+
+def get_price_feed():
     """Return the configured live price feed.
 
-    Raises:
-        FeedNotConfiguredError: no API key is configured.
+    OANDA (``OANDA_API_KEY`` + ``OANDA_ACCOUNT_ID``) wins; the
+    generic REST adapter (``FEED_API_KEY``) is the fallback.
+
+    Raises :class:`FeedNotConfiguredError` when neither is set.
     """
-    return RestFeedAdapter.from_env()
+    if OandaFeed.is_configured():
+        return get_oanda_feed()
+    key = (
+        "rest",
+        os.environ.get("FEED_API_KEY", "").strip(),
+        os.environ.get("FEED_BASE_URL", "").strip(),
+        os.environ.get("FEED_PROVIDER", "").strip(),
+    )
+    if not key[1]:
+        raise FeedNotConfiguredError(FEED_NOT_CONFIGURED_MESSAGE)
+    with _feed_cache_lock:
+        cached = _feed_cache.get(key)
+        if cached is None:
+            cached = RestFeedAdapter.from_env()
+            _feed_cache.clear()
+            _feed_cache[key] = cached
+        return cached

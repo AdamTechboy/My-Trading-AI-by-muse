@@ -379,15 +379,19 @@ export default function AnalyseTab({
           {result.confidence_note && <p>{result.confidence_note}</p>}
           {result.structure ? (
             <p>
-              Measured structure: MT5 candles · {result.structure.symbol}{" "}
+              Measured structure:{" "}
+              {result.structure_source === "oanda"
+                ? "OANDA candles (server-fetched)"
+                : "MT5 bridge candles"}{" "}
+              · {result.structure.symbol}{" "}
               {result.structure.timeframe} ·{" "}
               {result.structure.candle_count} bars · bias{" "}
               {result.structure.bias}.
             </p>
           ) : (
             <p style={{ fontSize: 13, color: "#555" }}>
-              Structure: screenshot only — no MT5 candles attached. Set
-              a bridge URL on the Broker tab to attach them.
+              Structure: screenshot only — no bridge candles attached
+              and no OANDA feed configured on the backend.
             </p>
           )}
           {result.strategy_enforced && (
