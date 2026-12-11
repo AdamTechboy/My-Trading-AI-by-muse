@@ -35,6 +35,8 @@ import pytest
 import main
 from auth import require_auth
 from news_calendar import FixtureCalendarProvider, NewsCalendarService
+from repositories import MemoryRepository
+from store import AiUsageStore
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +55,18 @@ def _test_auth_config():
     main.app.dependency_overrides[main.get_news_service_dep] = lambda: (
         NewsCalendarService(FixtureCalendarProvider([]))
     )
+    # Multi-model ensemble (Step 4): each test starts single-model
+    # with a fresh in-memory spend counter and no daily cap, so
+    # env from the shell cannot leak a second provider or a cap
+    # into unrelated tests. Step 4 tests override the second
+    # provider dependency / set AI_DAILY_COST_CAP explicitly.
+    os.environ.pop("ANALYSIS_SECOND_PROVIDER", None)
+    os.environ.pop("AI_DAILY_COST_CAP", None)
+    usage_store = AiUsageStore(repo=MemoryRepository())
+    main.app.dependency_overrides[main.get_ai_usage_store] = lambda: (
+        usage_store
+    )
     yield
     main.app.dependency_overrides.pop(require_auth, None)
     main.app.dependency_overrides.pop(main.get_news_service_dep, None)
+    main.app.dependency_overrides.pop(main.get_ai_usage_store, None)

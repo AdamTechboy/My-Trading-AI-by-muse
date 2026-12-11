@@ -639,6 +639,39 @@ def _fib_anchor(
 # ----------------------------------------------------------------------
 
 
+def compute_atr(candles: list[Candle], period: int = 14) -> float | None:
+    """Average True Range over the last ``period`` bars (Step 4).
+
+    Deterministic, measured from the candles only — this is the ATR
+    the multi-model ensemble uses for its level-agreement tolerance
+    (0.25 x ATR), so the tolerance scale comes from market data
+    (MT5 bridge or OANDA feed candles), never from a model. True
+    range per bar is max(high-low, |high-prev close|,
+    |low-prev close|); the ATR is the simple mean of the last
+    ``period`` true ranges (fewer when the series is shorter).
+    ``None`` when there are no candles to measure.
+    """
+    if not candles or period < 1:
+        return None
+    true_ranges: list[float] = []
+    for i, bar in enumerate(candles):
+        if i == 0:
+            true_ranges.append(bar.high - bar.low)
+        else:
+            prev_close = candles[i - 1].close
+            true_ranges.append(
+                max(
+                    bar.high - bar.low,
+                    abs(bar.high - prev_close),
+                    abs(bar.low - prev_close),
+                )
+            )
+    window = true_ranges[-period:]
+    if not window:
+        return None
+    return sum(window) / len(window)
+
+
 def analyse_structure(
     candles: list[Candle],
     *,
@@ -695,6 +728,9 @@ def analyse_structure(
         "candles_start": candles[0].time,
         "candles_end": candles[-1].time,
         "current_price": current_price,
+        # ATR(14) measured from these candles (Step 4 ensemble
+        # tolerance scale). Additive field.
+        "atr_14": compute_atr(candles, 14),
         "bias": state.trend,
         "swing_bias": _swing_bias(state),
         "swings": {

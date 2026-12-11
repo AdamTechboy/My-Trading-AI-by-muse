@@ -117,6 +117,48 @@ export async function getNewsEvents(
   );
 }
 
+// ----------------------------------------------------------------------
+// AI spend counter (Step 4)
+// ----------------------------------------------------------------------
+
+export interface AiUsageToday {
+  date: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  // Estimated cost only — never the provider's exact bill.
+  estimated_cost_usd: number;
+  daily_cap_usd: number | null;
+  remaining_usd: number | null;
+  estimate_note: string;
+}
+
+export async function getAiUsageToday(): Promise<AiUsageToday> {
+  return request<AiUsageToday>("/ai-usage/today");
+}
+
+export interface AiCallRecord {
+  role: "primary" | "second";
+  provider: string;
+  model: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  latency_ms: number | null;
+  estimated_cost_usd: number;
+  ok: boolean;
+}
+
+export interface EnsembleResult {
+  configured: boolean;
+  called: boolean;
+  // null = no second opinion needed/called; false = WAIT.
+  agreed: boolean | null;
+  reason: string;
+  tolerance?: number | null;
+  tolerance_basis?: string;
+  atr?: number | null;
+}
+
 export interface RiskCalculation {
   approved: boolean;
   direction: string;
@@ -400,6 +442,11 @@ export interface AnalysisResult {
   } | null;
   structure_source?: "mt5_bridge" | "oanda" | null;
   structure_error?: string | null;
+  // Step 4 multi-model ensemble + spend tracking. Additive;
+  // absent on old responses.
+  ensemble?: EnsembleResult;
+  ai_calls?: AiCallRecord[];
+  ai_usage_today?: AiUsageToday;
   strategy_enforced: {
     id: string;
     name: string;

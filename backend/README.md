@@ -180,22 +180,31 @@ Honesty rules, enforced in code:
   only (filename, size, verdict, checklist, engine numbers) in
   the `analyses` table. `GET /analyses` lists them.
 
-### Vision provider configuration
+### Vision provider configuration (Step 4: multi-model)
 
-The provider is any OpenAI-compatible chat-completions endpoint,
-configured only by environment variables:
+Two adapters behind one protocol (`vision.py`): `OpenAIProvider`
+(OpenAI-compatible chat completions) and `AnthropicProvider`
+(native Messages API, image input + forced tool use). Full
+details in `docs/MULTI_MODEL.md`. Model names come from the
+environment only — there is no hard-coded fallback model.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | — (required) | API key. Absent → HTTP 503 on analysis |
+| `ANALYSIS_PRIMARY_PROVIDER` | `openai` | Primary provider (`openai` \| `anthropic`). Put the strongest vision model available in the primary slot |
+| `ANALYSIS_SECOND_PROVIDER` | — (unset = single-model) | Second-opinion provider. Called only on ENTER/GET_READY proposals; ENTER needs both models to agree on direction + entry/stop/target within 0.25 x ATR, else WAIT "models disagree" |
+| `OPENAI_API_KEY` + `OPENAI_VISION_MODEL` | — (both required for OpenAI) | Missing either → clear 503/WAIT naming the variable |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Chat-completions endpoint |
-| `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+| `ANTHROPIC_API_KEY` + `ANTHROPIC_MODEL` | — (both required for Anthropic) | Missing either → clear 503/WAIT naming the variable |
+| `AI_DAILY_COST_CAP` | — (unset = no cap) | Hard daily cap (USD, estimated cost), checked before each AI call. Spend counter persists in Postgres (`app_meta`); `GET /ai-usage/today`; Monitoring tab panel. Estimates only, never the exact bill |
 
-The provider is `vision.OpenAICompatibleVisionProvider`; the prompt
-is built in `analysis.build_vision_prompt` from the active plan, and
-the model's JSON is validated strictly by
-`analysis.parse_vision_reading`. Tests use `vision_mock.MockVisionProvider`
-injected through FastAPI's dependency override — no API key needed.
+The prompt is built in `analysis.build_vision_prompt` from the
+active plan; answers are validated strictly by
+`analysis.parse_structured_analysis`; the ensemble comparison is
+`analysis.compare_second_opinion` (ATR from structure/feed
+candles via `structure.compute_atr`, documented risk-distance
+fallback when screenshots-only). Tests use
+`vision_mock.MockVisionProvider` injected through FastAPI's
+dependency override — no API key needed, fake model name only.
 
 ### Trade plans (`POST /trade-plans`)
 
@@ -760,7 +769,9 @@ no service-role key and no anon key anywhere in the backend.
 | `performance.py` | Performance metrics as pure functions over the journal (live trades only) |
 | `backtest.py` | Deterministic backtest engine: candle structure detection, signals, next-bar-open fills, Phase 3 management |
 | `analysis.py` | Vision prompt builder, strict reading parser, rule evaluation |
-| `vision.py` | Vision provider abstraction + OpenAI-compatible implementation |
+| `vision.py` | Vision provider adapters (Step 4): OpenAI-compatible + Anthropic native Messages, env-only model names |
+| `ai_usage.py` | AI spend tracking: per-call token/latency/cost estimate + hard `AI_DAILY_COST_CAP` check (Step 4) |
+| `test_multimodel.py` | Step 4 tests: ensemble agree/disagree, second down, cap, second-not-called-on-WAIT, env-only models, Anthropic adapter shape |
 | `vision_mock.py` | Mock vision provider for tests and offline demos |
 | `trade_plans.py` | Trade plan management rules + status lifecycle |
 | `monitoring.py` | Monitoring loop state machine — states, transitions, vetoes, management |
@@ -807,7 +818,12 @@ no service-role key and no anon key anywhere in the backend.
 | `PAPER_ACCOUNT_BALANCE` | `10000` | Paper account starting balance (simulated funds only) |
 | `OPENAI_API_KEY` | — (required for analysis) | Vision provider API key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Vision provider endpoint |
-| `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+| `ANALYSIS_PRIMARY_PROVIDER` | `openai` | Primary vision provider (`openai` \| `anthropic`); strongest model goes here (Step 4) |
+| `ANALYSIS_SECOND_PROVIDER` | — (unset = single-model) | Second-opinion provider; ENTER needs both models to agree (Step 4) |
+| `OPENAI_VISION_MODEL` | — (required for OpenAI) | Vision model name, env only — no hard-coded default |
+| `ANTHROPIC_API_KEY` | — (required for Anthropic) | Anthropic API key |
+| `ANTHROPIC_MODEL` | — (required for Anthropic) | Anthropic vision model name, env only |
+| `AI_DAILY_COST_CAP` | — (unset = no cap) | Hard daily AI cost cap (USD estimate), checked before each call |
 | `VOICE_STT_MODEL` | `whisper-1` | Speech-to-text model (shares `OPENAI_API_KEY`) |
 | `VOICE_TTS_MODEL` | `tts-1` | Text-to-speech model |
 | `VOICE_TTS_VOICE` | `alloy` | Text-to-speech voice |

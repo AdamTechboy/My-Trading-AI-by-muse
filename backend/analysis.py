@@ -1200,3 +1200,173 @@ def finalise_reading(
         "risk": risk_numbers,
         "vetoes": vetoes,
     }
+
+
+# ----------------------------------------------------------------------
+# Multi-model second opinion (Step 4)
+#
+# When a second provider is configured, an ENTER call only stands
+# when BOTH models agree: same direction, and entry / stop / target
+# within tolerance (default 0.25 x ATR). The ATR is measured
+# deterministically from candles by the structure engine
+# (structure.analyse_structure -> atr_14, from MT5 bridge or OANDA
+# feed candles) — never AI-invented. When no candles were available
+# (screenshots only) the documented deterministic fallback tolerance
+# is 0.25 x the primary proposal's risk distance |entry - stop|.
+# Disagreement, a missing level, or the second model proposing no
+# entry all downgrade to WAIT ("models disagree"); the ensemble
+# only ever downgrades — deterministic guards, the engine veto and
+# the news guard override both models, and agreement can never
+# upgrade a guard-blocked WAIT to ENTER (the caller runs the guards
+# first and only asks the second model when the guarded status is
+# still ENTER_* or GET_READY).
+# ----------------------------------------------------------------------
+
+#: Default level-agreement tolerance, as a multiple of ATR.
+ENSEMBLE_ATR_TOLERANCE_MULTIPLE = 0.25
+
+
+def _proposal_levels(
+    structured: StructuredAnalysis,
+) -> dict[str, float | None]:
+    trade = structured.trade
+    return {
+        "entry": trade.entry if trade else None,
+        "stop_loss": trade.stop_loss if trade else None,
+        "take_profit": (
+            trade.take_profits[0]
+            if trade and trade.take_profits
+            else None
+        ),
+    }
+
+
+def ensemble_tolerance(
+    primary: StructuredAnalysis,
+    atr: float | None,
+) -> tuple[float | None, str]:
+    """(tolerance, basis) for level agreement.
+
+    Basis ``atr``: 0.25 x ATR measured from structure/feed candles.
+    Basis ``risk_distance_fallback``: no ATR available, so 0.25 x
+    the primary |entry - stop| risk distance. ``(None, "none")``
+    when neither exists (primary gave no usable levels) — levels
+    then cannot be shown to agree.
+    """
+    if atr is not None and atr > 0:
+        return ENSEMBLE_ATR_TOLERANCE_MULTIPLE * atr, "atr"
+    levels = _proposal_levels(primary)
+    entry, stop = levels["entry"], levels["stop_loss"]
+    if entry is not None and stop is not None and entry != stop:
+        return (
+            ENSEMBLE_ATR_TOLERANCE_MULTIPLE * abs(entry - stop),
+            "risk_distance_fallback",
+        )
+    return None, "none"
+
+
+def compare_second_opinion(
+    primary: StructuredAnalysis,
+    second: StructuredAnalysis,
+    *,
+    atr: float | None = None,
+) -> dict:
+    """Compare the second model's reading against the primary's.
+
+    Returns ``{agreed, reason, tolerance, tolerance_basis, atr,
+    primary: {...}, second: {...}}``. ``agreed`` is True only when
+    the primary's ENTER (or GET_READY) is confirmed:
+
+    * ENTER_*: second must propose the same ENTER direction with
+      entry/stop/target each within tolerance of the primary's.
+    * GET_READY: second must also see a forming setup (GET_READY,
+      or ENTER in a direction the levels confirm within tolerance
+      when both gave levels) — it never upgrades GET_READY to
+      ENTER; the primary's status stands.
+    """
+    tolerance, basis = ensemble_tolerance(primary, atr)
+    primary_levels = _proposal_levels(primary)
+    second_levels = _proposal_levels(second)
+    result = {
+        "agreed": False,
+        "reason": "",
+        "tolerance": tolerance,
+        "tolerance_basis": basis,
+        "atr": atr,
+        "primary": {
+            "status": primary.status,
+            "direction": primary.direction,
+            "levels": primary_levels,
+        },
+        "second": {
+            "status": second.status,
+            "direction": second.direction,
+            "levels": second_levels,
+        },
+    }
+
+    def disagree(detail: str) -> dict:
+        result["reason"] = f"models disagree — {detail}"
+        return result
+
+    if primary.status in ENTRY_STATUSES:
+        if second.status != primary.status:
+            return disagree(
+                f"primary proposed {primary.status}, second model "
+                f"said {second.status}"
+            )
+        if second.direction != primary.direction:
+            return disagree(
+                f"primary direction {primary.direction}, second "
+                f"model direction {second.direction}"
+            )
+        if tolerance is None:
+            return disagree(
+                "no ATR and no usable primary levels, so level "
+                "agreement cannot be shown"
+            )
+        for field_name in ("entry", "stop_loss", "take_profit"):
+            first = primary_levels[field_name]
+            other = second_levels[field_name]
+            if first is None or other is None:
+                return disagree(
+                    f"{field_name} missing from one model's proposal"
+                )
+            if abs(first - other) > tolerance:
+                return disagree(
+                    f"{field_name} differs by {abs(first - other):.5f}, "
+                    f"more than the tolerance {tolerance:.5f} "
+                    f"({basis})"
+                )
+        result["agreed"] = True
+        result["reason"] = (
+            "both models agree on direction and levels within "
+            f"tolerance {tolerance:.5f} ({basis})"
+        )
+        return result
+
+    if primary.status == "GET_READY":
+        if second.status == "GET_READY":
+            result["agreed"] = True
+            result["reason"] = "both models say GET_READY"
+            return result
+        if second.status in ENTRY_STATUSES:
+            # Confirmation the setup is real, but the primary has
+            # not triggered: GET_READY stands, never upgraded.
+            result["agreed"] = True
+            result["reason"] = (
+                f"second model proposed {second.status} while the "
+                "primary is GET_READY — GET_READY stands, the "
+                "ensemble never upgrades"
+            )
+            return result
+        return disagree(
+            f"primary proposed GET_READY, second model said "
+            f"{second.status}"
+        )
+
+    # Caller only asks for a second opinion on ENTER/GET_READY;
+    # anything else is not confirmable here.
+    return disagree(
+        f"primary status {primary.status} is not an entry proposal"
+    )

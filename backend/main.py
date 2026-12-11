@@ -37,6 +37,7 @@ inputs and enforces plan rules — it never computes a risk figure itself.
 
 import base64
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -49,8 +50,16 @@ import monitoring
 import notifications
 import voice_commands
 from db import database_url, default_repository, ensure_storage_configured
+from ai_usage import (
+    AiCostCapError,
+    check_daily_cap,
+    daily_cap_from_env,
+    estimate_cost_usd,
+    estimated_call_cost_usd,
+)
 from analysis import (
     STRUCTURED_ANALYSIS_TOOL,
+    compare_second_opinion,
     MultiTimeframeFrame,
     build_multitimeframe_prompt,
     build_vision_prompt,
@@ -126,6 +135,7 @@ from news_calendar import (
 from notifications import emit_notification
 from risk_engine import calculate_trade
 from store import (
+    AiUsageStore,
     AnalysisStore,
     BacktestStore,
     BrokerStore,
@@ -149,6 +159,7 @@ from vision import (
     VisionParseError,
     VisionProvider,
     VisionProviderError,
+    get_second_vision_provider,
     get_vision_provider,
 )
 from voice import (
@@ -216,6 +227,7 @@ _notification_store: NotificationStore | None = None
 _journal_store: JournalStore | None = None
 _backtest_store: BacktestStore | None = None
 _broker_store: BrokerStore | None = None
+_ai_usage_store: AiUsageStore | None = None
 
 
 def get_store() -> StrategyStore:
@@ -288,6 +300,19 @@ def get_broker_store() -> BrokerStore:
     if _broker_store is None:
         _broker_store = BrokerStore()
     return _broker_store
+
+
+def get_ai_usage_store() -> AiUsageStore:
+    """Process-wide AI spend counter (Step 4, overridable in tests).
+
+    Persisted through the repository layer (Postgres ``app_meta``
+    when DATABASE_URL is set), so a restart does not reset today's
+    estimated spend or the hard daily cap.
+    """
+    global _ai_usage_store
+    if _ai_usage_store is None:
+        _ai_usage_store = AiUsageStore()
+    return _ai_usage_store
 
 
 def get_oanda_broker_dep() -> OandaBroker | None:
@@ -385,6 +410,21 @@ def get_vision_provider_dep() -> VisionProvider | None:
         return get_vision_provider()
     except VisionNotConfiguredError:
         return None
+
+
+def get_second_vision_provider_dep() -> tuple[VisionProvider | None, str | None]:
+    """(second provider, config error) for the Step 4 ensemble.
+
+    (None, None) means ANALYSIS_SECOND_PROVIDER is unset —
+    single-model mode. (None, message) means a second provider IS
+    configured but its key/model env vars are missing: the
+    ensemble then fails clearly to WAIT naming the missing
+    variable, never silently degrading to one model.
+    """
+    try:
+        return get_second_vision_provider(), None
+    except VisionNotConfiguredError as exc:
+        return None, str(exc)
 
 
 def get_news_service_dep() -> NewsCalendarService:
@@ -834,6 +874,209 @@ def _load_analysis_context(
     }
 
 
+
+# ------------------------------------------------- multi-model (Step 4)
+# Primary reads every chart. When ANALYSIS_SECOND_PROVIDER is
+# configured, the second model gets the SAME images + prompt, but
+# only when the guarded primary status is ENTER_* or GET_READY.
+# ENTER stands only when both models agree on direction and on
+# entry/stop/target within 0.25 x ATR (ATR measured from
+# structure/feed candles; documented fallback in analysis.py).
+# Disagreement / second model down / cap-blocked second call all
+# downgrade to WAIT. The ensemble only ever downgrades: guards,
+# engine veto and news guard run first and override both models.
+# Every call is tracked (tokens, latency, cost estimate) and the
+# hard AI_DAILY_COST_CAP is checked BEFORE each call.
+
+
+def _run_vision_call(
+    provider: VisionProvider,
+    *,
+    role: str,
+    images: list[VisionImage],
+    prompt: str,
+    usage_store: AiUsageStore,
+) -> tuple[dict, dict]:
+    """One tracked, cap-checked vision call (blocking; threadpool).
+
+    Raises AiCostCapError before any call that would exceed
+    AI_DAILY_COST_CAP. Returns (raw structured dict, call record).
+    The call is recorded in the daily counter even when the
+    provider fails (tokens may be unknown then — estimate floor).
+    """
+    provider_name = getattr(provider, "provider_name", "unknown")
+    cap = daily_cap_from_env()
+    check_daily_cap(
+        spent_today_usd=usage_store.today_summary(cap)[
+            "estimated_cost_usd"
+        ],
+        estimated_call_usd=estimated_call_cost_usd(
+            provider_name, prompt=prompt, image_count=len(images)
+        ),
+        cap_usd=cap,
+    )
+    started = time.monotonic()
+    ok = True
+    try:
+        raw = provider.analyse_multi(
+            images, prompt, [STRUCTURED_ANALYSIS_TOOL]
+        )
+    except Exception:
+        ok = False
+        raise
+    finally:
+        last = getattr(provider, "last_call", None) or {}
+        input_tokens = last.get("input_tokens")
+        output_tokens = last.get("output_tokens")
+        call = {
+            "role": role,
+            "provider": last.get("provider") or provider_name,
+            "model": last.get("model")
+            or getattr(provider, "model", None),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "latency_ms": last.get("latency_ms")
+            if last.get("latency_ms") is not None
+            else round((time.monotonic() - started) * 1000),
+            "estimated_cost_usd": estimate_cost_usd(
+                provider_name, input_tokens, output_tokens
+            ),
+            "ok": ok and bool(last.get("ok", True)),
+        }
+        usage_store.record_call(call)
+    return raw, call
+
+
+async def _second_opinion(
+    *,
+    second_provider: VisionProvider | None,
+    second_error: str | None,
+    primary_structured,
+    guarded_status: str,
+    images: list[VisionImage],
+    prompt: str,
+    atr: float | None,
+    usage_store: AiUsageStore,
+    ai_calls: list[dict],
+) -> dict:
+    """Run (or honestly skip) the second opinion; never upgrades.
+
+    Returns the additive ``ensemble`` dict stored with the analysis
+    (both readings included when the second model answered).
+    ``agreed`` is None when no second opinion was needed/called,
+    False when ENTER/GET_READY must downgrade to WAIT.
+    """
+    configured = second_provider is not None or second_error is not None
+    base = {
+        "configured": configured,
+        "called": False,
+        "agreed": None,
+        "reason": "",
+        "primary_reading": primary_structured.model_dump(by_alias=True),
+        "second_reading": None,
+    }
+    if not configured:
+        base["reason"] = (
+            "single-model mode: ANALYSIS_SECOND_PROVIDER is not set"
+        )
+        return base
+    if guarded_status not in ("ENTER_BUY", "ENTER_SELL", "GET_READY"):
+        base["reason"] = (
+            "second opinion not called: guarded primary status is "
+            f"{guarded_status} (only ENTER/GET_READY proposals are "
+            "confirmed; guards override both models)"
+        )
+        return base
+    if second_error is not None or second_provider is None:
+        base["agreed"] = False
+        base["reason"] = (
+            "models disagree — second opinion unavailable: "
+            f"{second_error or 'second provider not configured'} "
+            "WAIT until the second provider is configured."
+        )
+        return base
+    base["called"] = True
+    try:
+        raw, call = await run_in_threadpool(
+            _run_vision_call,
+            second_provider,
+            role="second",
+            images=images,
+            prompt=prompt,
+            usage_store=usage_store,
+        )
+    except AiCostCapError as exc:
+        base["agreed"] = False
+        base["reason"] = (
+            "models disagree — second opinion blocked: " + str(exc)
+        )
+        return base
+    except (VisionProviderError, VisionParseError) as exc:
+        # The failed call was still tracked by _run_vision_call;
+        # rebuild its record from the provider for ai_calls.
+        last = getattr(second_provider, "last_call", None) or {}
+        ai_calls.append(
+            {
+                "role": "second",
+                "provider": last.get("provider")
+                or getattr(second_provider, "provider_name", "unknown"),
+                "model": last.get("model")
+                or getattr(second_provider, "model", None),
+                "input_tokens": last.get("input_tokens"),
+                "output_tokens": last.get("output_tokens"),
+                "latency_ms": last.get("latency_ms"),
+                "estimated_cost_usd": estimate_cost_usd(
+                    getattr(second_provider, "provider_name", "unknown"),
+                    last.get("input_tokens"),
+                    last.get("output_tokens"),
+                ),
+                "ok": False,
+            }
+        )
+        base["agreed"] = False
+        base["reason"] = (
+            "models disagree — second model failed, so the entry "
+            f"cannot be confirmed: {exc}"
+        )
+        return base
+    ai_calls.append(call)
+    try:
+        second_structured = parse_structured_analysis(raw)
+    except VisionParseError as exc:
+        base["agreed"] = False
+        base["reason"] = (
+            "models disagree — second model returned unreadable "
+            f"structured output, so the entry cannot be confirmed: {exc}"
+        )
+        return base
+    base["second_reading"] = second_structured.model_dump(by_alias=True)
+    comparison = compare_second_opinion(
+        primary_structured, second_structured, atr=atr
+    )
+    base.update(comparison)
+    return base
+
+
+def _apply_ensemble_downgrade(
+    *, status: str, verdict: str, levels, risk_numbers, reasons: list,
+    ensemble: dict,
+) -> tuple[str, str, object, object, list]:
+    """Disagreement downgrades ENTER/GET_READY to WAIT, levels off."""
+    if ensemble.get("agreed") is False and status in (
+        "ENTER_BUY",
+        "ENTER_SELL",
+        "GET_READY",
+    ):
+        return (
+            "WAIT",
+            "NO TRADE",
+            None,
+            None,
+            list(reasons) + [f"guard: {ensemble['reason']}"],
+        )
+    return status, verdict, levels, risk_numbers, reasons
+
+
 # ------------------------------------------------------------ analysis
 # Phase 2: chart screenshot analysis. Vision reads the chart against
 # the active plan; the deterministic risk engine validates every
@@ -860,6 +1103,8 @@ async def analyse_screenshot(
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
+    second_provider_dep: tuple = Depends(get_second_vision_provider_dep),
+    ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
@@ -934,14 +1179,20 @@ async def analyse_screenshot(
         history_text=context["history_text"],
         structure_text=structure_text,
     )
+    vision_images = [VisionImage(image_bytes, file.content_type)]
+    ai_calls: list[dict] = []
     try:
-        raw = await run_in_threadpool(
-            provider.analyse,
-            image_bytes,
-            file.content_type,
-            prompt,
-            [STRUCTURED_ANALYSIS_TOOL],
+        raw, primary_call = await run_in_threadpool(
+            _run_vision_call,
+            provider,
+            role="primary",
+            images=vision_images,
+            prompt=prompt,
+            usage_store=ai_usage_store,
         )
+        ai_calls.append(primary_call)
+    except AiCostCapError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except VisionParseError as exc:
         raise HTTPException(
             status_code=502,
@@ -991,6 +1242,37 @@ async def analyse_screenshot(
     levels = final["levels"]
     risk_numbers = final["risk"]
     vetoes = final["vetoes"]
+    # Step 4 ensemble: guards/engine/news already ran above and
+    # override both models. The second model is asked only when the
+    # guarded status still proposes ENTER/GET_READY, with the same
+    # images + prompt; disagreement downgrades to WAIT.
+    second_provider, second_error = second_provider_dep
+    ensemble = await _second_opinion(
+        second_provider=second_provider,
+        second_error=second_error,
+        primary_structured=structured,
+        guarded_status=status,
+        images=vision_images,
+        prompt=prompt,
+        atr=(
+            structure_result.get("atr_14")
+            if isinstance(structure_result, dict)
+            else None
+        ),
+        usage_store=ai_usage_store,
+        ai_calls=ai_calls,
+    )
+    status, verdict, levels, risk_numbers, reasons = (
+        _apply_ensemble_downgrade(
+            status=status,
+            verdict=verdict,
+            levels=levels,
+            risk_numbers=risk_numbers,
+            reasons=reasons,
+            ensemble=ensemble,
+        )
+    )
+    ai_usage_today = ai_usage_store.today_summary(daily_cap_from_env())
 
     record = analysis_store.record(
         {
@@ -1040,6 +1322,8 @@ async def analyse_screenshot(
             "history_count": context["history_count"],
             "open_trade": context["open_trade"] is not None,
             "news": final["news"],
+            "ensemble": ensemble,
+            "ai_calls": ai_calls,
         }
     )
     # Phase 5: every analysis verdict is a notification (in-app by
@@ -1116,6 +1400,9 @@ async def analyse_screenshot(
         "vetoes": vetoes,
         "reasons": reasons,
         "news": final["news"],
+        "ensemble": ensemble,
+        "ai_calls": ai_calls,
+        "ai_usage_today": ai_usage_today,
         "strategy_enforced": {
             "id": plan.id,
             "name": plan.name,
@@ -1145,6 +1432,8 @@ async def analyse_multi_timeframe(
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
+    second_provider_dep: tuple = Depends(get_second_vision_provider_dep),
+    ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
@@ -1300,13 +1589,19 @@ async def analyse_multi_timeframe(
         history_text=context["history_text"],
         structure_text=structure_text,
     )
+    ai_calls = []
     try:
-        raw = await run_in_threadpool(
-            provider.analyse_multi,
-            vision_images,
-            prompt,
-            [STRUCTURED_ANALYSIS_TOOL],
+        raw, primary_call = await run_in_threadpool(
+            _run_vision_call,
+            provider,
+            role="primary",
+            images=vision_images,
+            prompt=prompt,
+            usage_store=ai_usage_store,
         )
+        ai_calls.append(primary_call)
+    except AiCostCapError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except VisionParseError as exc:
         raise HTTPException(
             status_code=502,
@@ -1356,6 +1651,37 @@ async def analyse_multi_timeframe(
     levels = final["levels"]
     risk_numbers = final["risk"]
     vetoes = final["vetoes"]
+    # Step 4 ensemble: guards/engine/news already ran above and
+    # override both models. The second model is asked only when the
+    # guarded status still proposes ENTER/GET_READY, with the same
+    # images + prompt; disagreement downgrades to WAIT.
+    second_provider, second_error = second_provider_dep
+    ensemble = await _second_opinion(
+        second_provider=second_provider,
+        second_error=second_error,
+        primary_structured=structured,
+        guarded_status=status,
+        images=vision_images,
+        prompt=prompt,
+        atr=(
+            structure_result.get("atr_14")
+            if isinstance(structure_result, dict)
+            else None
+        ),
+        usage_store=ai_usage_store,
+        ai_calls=ai_calls,
+    )
+    status, verdict, levels, risk_numbers, reasons = (
+        _apply_ensemble_downgrade(
+            status=status,
+            verdict=verdict,
+            levels=levels,
+            risk_numbers=risk_numbers,
+            reasons=reasons,
+            ensemble=ensemble,
+        )
+    )
+    ai_usage_today = ai_usage_store.today_summary(daily_cap_from_env())
     frame_records = [
         {
             "timeframe": frame.timeframe,
@@ -1416,6 +1742,8 @@ async def analyse_multi_timeframe(
             "history_count": context["history_count"],
             "open_trade": context["open_trade"] is not None,
             "news": final["news"],
+            "ensemble": ensemble,
+            "ai_calls": ai_calls,
         }
     )
     # Same notification rule as the single-image endpoint.
@@ -1490,6 +1818,9 @@ async def analyse_multi_timeframe(
         "vetoes": vetoes,
         "reasons": reasons,
         "news": final["news"],
+        "ensemble": ensemble,
+        "ai_calls": ai_calls,
+        "ai_usage_today": ai_usage_today,
         "strategy_enforced": {
             "id": plan.id,
             "name": plan.name,
@@ -1506,6 +1837,19 @@ def list_analyses(
 ) -> dict:
     """Most recent chart analyses, newest first (metadata only)."""
     return {"analyses": analysis_store.list(limit=limit)}
+
+
+@app.get("/ai-usage/today", dependencies=[Depends(require_auth)])
+def ai_usage_today(
+    ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
+) -> dict:
+    """Today's tracked AI spend counter (Step 4, Monitoring tab).
+
+    Estimated cost only — never the provider's exact bill. The
+    counter persists in Postgres (app_meta), so a restart does not
+    reset it; ``daily_cap_usd`` echoes AI_DAILY_COST_CAP.
+    """
+    return ai_usage_store.today_summary(daily_cap_from_env())
 
 
 # ------------------------------------------------------------ trade plans

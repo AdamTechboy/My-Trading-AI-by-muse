@@ -143,7 +143,9 @@ configured only by environment variables in the backend's `.env`:
 | --- | --- | --- |
 | `OPENAI_API_KEY` | — (required) | API key. Absent → analysis returns HTTP 503 |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Chat-completions endpoint |
-| `OPENAI_VISION_MODEL` | `gpt-4o` | Model used for chart reading |
+| `ANALYSIS_PRIMARY_PROVIDER` / `ANALYSIS_SECOND_PROVIDER` | `openai` / unset | Primary + optional second-opinion vision providers (Step 4, `docs/MULTI_MODEL.md`) |
+| `OPENAI_VISION_MODEL` / `ANTHROPIC_MODEL` | — (required per provider) | Vision model names, env only — no hard-coded default |
+| `AI_DAILY_COST_CAP` | — (unset = no cap) | Hard daily AI cost cap (USD estimate) |
 
 No key is ever committed — see `backend/.env.example` (placeholders
 only). **Without a configured provider, analysis refuses to run.**
@@ -487,7 +489,7 @@ trading-ai/
 │   ├── performance.py  # performance metrics as pure functions over the journal (live trades only)
 │   ├── backtest.py     # deterministic backtest engine: candle structure detection, signals, next-bar-open fills, Phase 3 management
 │   ├── analysis.py     # vision prompt, strict reading parser, rule evaluation
-│   ├── vision.py       # vision provider abstraction (OpenAI-compatible)
+│   ├── vision.py       # vision provider adapters (OpenAI + Anthropic, Step 4)
 │   ├── vision_mock.py  # mock provider for tests / offline demos
 │   ├── trade_plans.py  # trade plan management rules + status lifecycle
 │   ├── monitoring.py   # monitoring loop state machine — states, transitions, vetoes, management

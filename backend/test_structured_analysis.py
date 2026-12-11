@@ -532,7 +532,7 @@ def fake_http(monkeypatch):
 
 
 def _provider():
-    return OpenAICompatibleVisionProvider(api_key="test-key")
+    return OpenAICompatibleVisionProvider(api_key="test-key", model="test-model")
 
 
 def test_tool_call_is_forced_and_arguments_parsed(fake_http):

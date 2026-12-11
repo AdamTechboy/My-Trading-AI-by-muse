@@ -109,11 +109,12 @@ def _protected_routes() -> list:
 
     Enumerated from the live route table so a route added without
     the auth dependency is caught here, not silently unprotected.
-    55 = the 54 API routes (incl. POST /analysis/multi-timeframe,
+    56 = the 55 API routes (incl. POST /analysis/multi-timeframe,
     Feature 2, POST /structure/analyse, Feature 8, POST
     /monitoring/sessions/{id}/took-trade + /close-trade,
     Feature 11, the five read-only GET /feed/* routes,
-    Step 2, and GET /news/events, Step 3) + GET /auth/me. Decision D2 (10 Dec 2026) removed
+    Step 2, GET /news/events, Step 3, and GET /ai-usage/today,
+    Step 4) + GET /auth/me. Decision D2 (10 Dec 2026) removed
     the six broker order routes (POST/GET /broker/orders,
     GET /broker/orders/{id}, POST /broker/orders/{id}/cancel,
     POST /broker/positions/{id}/close, POST /broker/tick).
@@ -128,7 +129,7 @@ def _protected_routes() -> list:
             if (method, route.path) in _PUBLIC:
                 continue
             routes.append((method, route.path))
-    assert len(routes) == 55, f"expected 55 protected routes, got {len(routes)}"
+    assert len(routes) == 56, f"expected 56 protected routes, got {len(routes)}"
     return routes
 
 

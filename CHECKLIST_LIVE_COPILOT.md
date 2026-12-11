@@ -1629,6 +1629,40 @@ empty afterwards.
   done** — needs a paid key (Not done item 10); until then the
   guard blocks new entries by design unless the plan sets
   `news_filter=off`.
+- Multi-model second opinion (audit fix Step 4, approved by
+  Techboy 11 Dec 2026): `backend/vision.py` refactored into
+  provider adapters behind the existing protocol —
+  `OpenAIProvider` (existing behaviour preserved) +
+  `AnthropicProvider` (native Messages API, base64 image input,
+  forced tool use); env `ANALYSIS_PRIMARY_PROVIDER` /
+  `ANALYSIS_SECOND_PROVIDER` (optional), `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_MODEL`, `OPENAI_VISION_MODEL` — model names ONLY
+  from env, no hard-coded fallback (grep-verified, fixtures use
+  fake `test-model`); configured-but-missing key/model fails
+  clearly (503 / WAIT naming the variable); strongest vision
+  model documented as primary. Ensemble: second model gets the
+  same images+prompt, only when the guarded primary status is
+  ENTER/GET_READY; ENTER needs both to agree on direction and
+  entry/stop/target within 0.25 x ATR(14) measured from
+  structure/feed candles (`structure.compute_atr`, documented
+  risk-distance fallback screenshots-only, never AI-invented);
+  disagreement / second down / cap-blocked = WAIT "models
+  disagree", both readings stored; guards/engine/news override
+  both, ensemble never upgrades. Per-call tokens/cost-estimate/
+  latency tracked (`backend/ai_usage.py`, env per-1K prices or
+  labelled estimate table, never presented as exact bill);
+  daily counter on Monitoring tab (`GET /ai-usage/today`),
+  persisted in Postgres `app_meta` so restart does not reset;
+  hard `AI_DAILY_COST_CAP` checked before each call. Docs
+  `docs/MULTI_MODEL.md`. Tests: 22 new backend mock tests
+  (`test_multimodel.py`: agree, disagree direction+levels, one
+  down WAIT, cap reached, second not called on WAIT/guarded,
+  env-only models, Anthropic adapter shape) — backend **618
+  passed + 15 skipped** (596 baseline + 22; Postgres live-DB,
+  no `TEST_DATABASE_URL`); frontend **132/132** (128 + 4 new),
+  `tsc` clean, `next build` passes. **Live second opinion NOT
+  done** — mock-tested only, no Anthropic key/model in backend
+  env (Not done item 11).
 - Deterministic core throughout: risk engine, veto-wins — all covered
   by the 455-test backend suite and the 124-test frontend suite; `tsc`
   clean, `next build` passes; every nav tab's API path exercised live
@@ -1766,6 +1800,19 @@ empty afterwards.
     the provider. Until then new entries block fail-closed
     unless the plan sets `news_filter=off` — that is the
     designed behaviour, not a bug.
+
+11. **Live multi-model second opinion (Step 4).** Built and
+    mock-tested only: no Anthropic key/model in the backend env,
+    so no live second-opinion call has ever run. Next step
+    (Techboy, Render dashboard): set `ANTHROPIC_API_KEY`,
+    `ANTHROPIC_MODEL`, `ANALYSIS_PRIMARY_PROVIDER`,
+    `ANALYSIS_SECOND_PROVIDER`, `OPENAI_VISION_MODEL` (now
+    required — the hard-coded default was removed in Step 4),
+    and `AI_DAILY_COST_CAP`; then run a real chart analysis that
+    proposes ENTER and confirm both readings + the spend counter
+    on the Monitoring tab. Until then the deployed app is
+    single-model (or WAITs naming the missing variable if a
+    second provider is configured without its key/model).
 
 ## Decisions log
 

@@ -179,6 +179,146 @@ class AnalysisStore:
 
 
 # ----------------------------------------------------------------------
+# AI daily spend counter (Step 4)
+# ----------------------------------------------------------------------
+
+
+class AiUsageStore:
+    """Today's tracked AI spend, persisted so restarts keep it.
+
+    One document keyed by UTC date:
+    ``{date: {calls, input_tokens, output_tokens,
+    estimated_cost_usd, call_log: [...]}}``. In repository mode it
+    lives in ``app_meta`` under ``ai_daily_usage`` (Postgres when
+    ``DATABASE_URL`` is set — a restart does not reset the daily
+    counter or the hard cap). An explicit ``runtime_path`` keeps
+    the legacy JSON file (tests only), same as the other stores.
+    Only the most recent 7 days are retained.
+    """
+
+    META_KEY = "ai_daily_usage"
+    _KEEP_DAYS = 7
+
+    def __init__(
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
+    ) -> None:
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else _BACKEND_DIR / "data" / "runtime" / "ai_usage.json"
+        )
+        self._days: dict = {}
+        self._load()
+
+    def _load(self) -> None:
+        if self._repo is not None:
+            stored = self._repo.get_meta(self.META_KEY)
+            if isinstance(stored, dict):
+                self._days = stored
+            return
+        document = _read_json_document(self.runtime_path)
+        if document is not None:
+            days = document.get("ai_daily_usage")
+            if isinstance(days, dict):
+                self._days = days
+
+    def _save(self) -> None:
+        # Prune to the most recent days before persisting.
+        for stale in sorted(self._days)[: -self._KEEP_DAYS]:
+            del self._days[stale]
+        if self._repo is not None:
+            self._repo.set_meta(self.META_KEY, self._days)
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"ai_daily_usage": self._days},
+            prefix="ai-usage-",
+        )
+
+    @staticmethod
+    def _today() -> str:
+        from datetime import datetime, timezone
+
+        return datetime.now(timezone.utc).date().isoformat()
+
+    def _day(self, date: str) -> dict:
+        day = self._days.get(date)
+        if not isinstance(day, dict):
+            day = {
+                "calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "estimated_cost_usd": 0.0,
+                "call_log": [],
+            }
+            self._days[date] = day
+        return day
+
+    def record_call(self, call: dict) -> dict:
+        """Persist one tracked AI call; return today's summary."""
+        from datetime import datetime, timezone
+
+        date = self._today()
+        day = self._day(date)
+        entry = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "provider": call.get("provider"),
+            "model": call.get("model"),
+            "role": call.get("role"),
+            "input_tokens": call.get("input_tokens"),
+            "output_tokens": call.get("output_tokens"),
+            "latency_ms": call.get("latency_ms"),
+            "estimated_cost_usd": call.get("estimated_cost_usd", 0.0),
+            "ok": call.get("ok", True),
+        }
+        day["calls"] = int(day.get("calls") or 0) + 1
+        day["input_tokens"] = int(day.get("input_tokens") or 0) + int(
+            call.get("input_tokens") or 0
+        )
+        day["output_tokens"] = int(day.get("output_tokens") or 0) + int(
+            call.get("output_tokens") or 0
+        )
+        day["estimated_cost_usd"] = round(
+            float(day.get("estimated_cost_usd") or 0.0)
+            + float(call.get("estimated_cost_usd") or 0.0),
+            6,
+        )
+        log = day.get("call_log")
+        if not isinstance(log, list):
+            log = []
+            day["call_log"] = log
+        log.append(entry)
+        self._save()
+        return self.today_summary()
+
+    def today_summary(self, cap_usd: float | None = None) -> dict:
+        """Today's (UTC) spend counter for the cap check + UI."""
+        from ai_usage import ESTIMATE_NOTE
+
+        date = self._today()
+        day = self._days.get(date)
+        if not isinstance(day, dict):
+            day = {}
+        spent = round(float(day.get("estimated_cost_usd") or 0.0), 6)
+        return {
+            "date": date,
+            "calls": int(day.get("calls") or 0),
+            "input_tokens": int(day.get("input_tokens") or 0),
+            "output_tokens": int(day.get("output_tokens") or 0),
+            "estimated_cost_usd": spent,
+            "daily_cap_usd": cap_usd,
+            "remaining_usd": (
+                round(cap_usd - spent, 6) if cap_usd is not None else None
+            ),
+            "estimate_note": ESTIMATE_NOTE,
+        }
+
+
+# ----------------------------------------------------------------------
 # Trade plans (Phase 3)
 # ----------------------------------------------------------------------
 

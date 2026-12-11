@@ -10,6 +10,7 @@ import {
   createMonitoringSession,
   declineMonitoringEntry,
   getActiveStrategy,
+  getAiUsageToday,
   getMonitoringSession,
   getNewsEvents,
   listAnalyses,
@@ -21,6 +22,7 @@ import {
   resetMonitoringSession,
   stopMonitoringSession,
   tookTrade,
+  type AiUsageToday,
   type AnalysisRecord,
   type AnalysisResult,
   type AnalysisTimeframeBias,
@@ -38,6 +40,7 @@ import {
   type TimeframeSnapshot,
 } from "../lib/multi-timeframe";
 import { analysisCandles } from "../lib/analysis-candles";
+import { aiUsageLabel } from "../lib/ai-usage";
 import {
   formatLagosTime,
   isNewsUnavailable,
@@ -106,6 +109,9 @@ export default function MonitoringTab() {
   // News-calendar guard (Step 3): upcoming events panel state.
   const [news, setNews] = useState<NewsEventsResponse | null>(null);
   const [newsError, setNewsError] = useState<string | null>(null);
+  // AI spend counter (Step 4): today's estimated cost + daily cap.
+  const [aiUsage, setAiUsage] = useState<AiUsageToday | null>(null);
+  const [aiUsageError, setAiUsageError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
 
   // Start-session form.
@@ -333,6 +339,26 @@ export default function MonitoringTab() {
       cancelled = true;
     };
   }, [newsInstrument]);
+
+  // AI spend counter (Step 4): fetch on mount; the refresh button
+  // re-reads it after analysis calls. Read-only display — the hard
+  // cap is enforced on the backend before each AI call.
+  const refreshAiUsage = useCallback(() => {
+    getAiUsageToday()
+      .then((body) => {
+        setAiUsage(body);
+        setAiUsageError(null);
+      })
+      .catch((err) => {
+        setAiUsage(null);
+        setAiUsageError(
+          err instanceof Error ? err.message : "AI usage failed to load."
+        );
+      });
+  }, []);
+  useEffect(() => {
+    refreshAiUsage();
+  }, [refreshAiUsage]);
 
   // The interval reads the session through a ref so it never works
   // on a stale closure after the trader picks another session.
@@ -1131,6 +1157,27 @@ export default function MonitoringTab() {
             </p>
           </>
         )}
+      </div>
+
+      <div
+        style={{
+          border: "1px solid #ccc",
+          borderRadius: 8,
+          padding: 16,
+          marginBottom: 20,
+        }}
+      >
+        <h3 style={{ marginTop: 0 }}>AI spend today</h3>
+        {aiUsageError && (
+          <p style={{ color: "#b3261e" }}>
+            AI usage unavailable — {aiUsageError}
+          </p>
+        )}
+        {!aiUsage && !aiUsageError && <p>Loading AI usage…</p>}
+        {aiUsage && <p>{aiUsageLabel(aiUsage)}</p>}
+        <button style={buttonStyle} onClick={refreshAiUsage}>
+          Refresh AI spend
+        </button>
       </div>
 
       {!loaded && <p>Loading sessions…</p>}

@@ -14,18 +14,27 @@ calls the images it received are kept on ``last_images`` as
 
 from __future__ import annotations
 
-from vision import VisionImage, VisionParseError
+from vision import VisionImage, VisionParseError, VisionProviderError
 
 
 class MockVisionProvider:
     """A vision provider that returns a canned reading."""
+
+    provider_name = "mock"
+    # Fake model name for tests only — real model names come from
+    # the environment (Step 4), never from code.
+    model = "test-model"
 
     def __init__(
         self,
         reading: dict | None = None,
         *,
         raise_parse_error: bool = False,
+        raise_provider_error: bool = False,
     ) -> None:
+        self.raise_provider_error = raise_provider_error
+        self.calls = 0
+        self.last_call: dict | None = None
         self._reading = reading if reading is not None else {}
         self.raise_parse_error = raise_parse_error
         self.last_prompt: str | None = None
@@ -53,8 +62,19 @@ class MockVisionProvider:
         prompt: str,
         tools: list[dict] | None = None,
     ) -> dict:
+        self.calls += 1
         self.last_prompt = prompt
         self.last_tools = tools
+        self.last_call = {
+            "provider": self.provider_name,
+            "model": self.model,
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "latency_ms": 1,
+            "ok": not (self.raise_parse_error or self.raise_provider_error),
+        }
+        if self.raise_provider_error:
+            raise VisionProviderError("mock provider: provider is down")
         self.last_images = [
             (len(img.image_bytes), img.mime_type, img.label)
             for img in images
