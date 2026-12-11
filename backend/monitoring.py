@@ -60,6 +60,7 @@ from models import (
     TradePlan,
     TradingPlan,
 )
+from news_calendar import NewsGuardResult
 from risk_engine import calculate_trade, pips_between
 from trade_plans import derive_management_rules
 
@@ -305,12 +306,20 @@ def advance(
     plan: TradingPlan,
     obs: TickObservation,
     trade_plan: TradePlan | None = None,
+    news: NewsGuardResult | None = None,
 ) -> MonitoringSession:
     """Advance one session by one tick observation.
 
     Returns the updated session (a copy; the input is not mutated).
     The caller persists the result and, when the linked trade plan's
     status changed, syncs it through the trade plan store.
+
+    ``news`` is the deterministic calendar verdict (Step 3): a
+    blocked result keeps WAITING in WAIT (no CONFIRMATION),
+    downgrades an open CONFIRMATION back to WAITING, and warns
+    (never force-exits) an open trade. It only downgrades.
+    ``news=None`` = caller did not evaluate (unit tests);
+    production callers in main.py always evaluate it.
     """
     session = session.model_copy(deep=True)
     if session.stopped or session.paused or session.state is MonitoringState.IDLE:
@@ -363,18 +372,22 @@ def advance(
             # One observation can carry a fully-formed setup: run the
             # WAITING evaluation in the same tick instead of demanding
             # a second identical observation before confirming.
-            return _advance_waiting(updated, plan, obs, trade_plan)
+            return _advance_waiting(updated, plan, obs, trade_plan, news)
         return updated
     if session.state is MonitoringState.WAITING:
-        return _advance_waiting(session, plan, obs, trade_plan)
+        return _advance_waiting(session, plan, obs, trade_plan, news)
     if session.state is MonitoringState.CONFIRMATION:
-        return _advance_confirmation(session, plan, obs)
+        return _advance_confirmation(session, plan, obs, news)
     if session.state is MonitoringState.IN_TRADE:
         # Entry confirmed; the next tick is management.
         session.state = MonitoringState.MANAGING
-        return _advance_managing(session, plan, obs, trade_plan)
+        return _with_news_warning(
+            _advance_managing(session, plan, obs, trade_plan, news), news
+        )
     if session.state is MonitoringState.MANAGING:
-        return _advance_managing(session, plan, obs, trade_plan)
+        return _with_news_warning(
+            _advance_managing(session, plan, obs, trade_plan, news), news
+        )
     return session
 
 
@@ -441,6 +454,7 @@ def _advance_waiting(
     plan: TradingPlan,
     obs: TickObservation,
     trade_plan: TradePlan | None,
+    news: NewsGuardResult | None = None,
 ) -> MonitoringSession:
     conditions = _conditions_by_rule(session, obs)
     if obs.invalidation is not None:
@@ -578,6 +592,22 @@ def _advance_waiting(
         )
         return session
 
+    # News guard (Step 3): engine approved, but a blackout (or
+    # unavailable calendar data — fail closed) downgrades the
+    # would-be ENTER to WAIT, event and time named. The setup
+    # stays in WAITING; it is not abandoned.
+    if news is not None and news.blocked:
+        session.reasons = [news.block_reason()]
+        session.vetoes = hold + [news.block_reason()]
+        log_instruction(
+            session,
+            f"WAIT — {news.block_reason()}. Setup is otherwise "
+            "confirmed; no entry inside the news blackout.",
+            rule="news blackout guard",
+            reasons=session.reasons,
+        )
+        return session
+
     invalidation = (
         session.invalidation if session.invalidation is not None else stop_loss
     )
@@ -637,8 +667,25 @@ def _advance_waiting(
 
 
 def _advance_confirmation(
-    session: MonitoringSession, plan: TradingPlan, obs: TickObservation
+    session: MonitoringSession,
+    plan: TradingPlan,
+    obs: TickObservation,
+    news: NewsGuardResult | None = None,
 ) -> MonitoringSession:
+    # News guard (Step 3): a blackout opening while CONFIRMATION
+    # is open downgrades ENTER to WAIT (back to WAITING, setup
+    # kept) with the event named.
+    if news is not None and news.blocked:
+        session.state = MonitoringState.WAITING
+        session.reasons = [news.block_reason()]
+        log_instruction(
+            session,
+            f"WAIT — {news.block_reason()}. Confirmation "
+            "withdrawn; no entry inside the news blackout.",
+            rule="news blackout guard",
+            reasons=session.reasons,
+        )
+        return session
     # The entry window can expire: price ran away from the instructed
     # entry by more than one risk distance.
     trade = session.trade or {}
@@ -733,11 +780,32 @@ def _advance_confirmation(
     return session
 
 
+def _with_news_warning(
+    session: MonitoringSession, news: NewsGuardResult | None
+) -> MonitoringSession:
+    """Open trade + blackout/unavailable news = warning only.
+
+    Appends the warning to the latest instruction's reasons.
+    Never changes state, never force-exits (Step 3).
+    """
+    if news is None or not news.blocked or not news.warning:
+        return session
+    if session.state is MonitoringState.EXITED:
+        return session
+    session.reasons = list(session.reasons) + [news.warning]
+    if session.instruction_log:
+        latest = session.instruction_log[-1]
+        if news.warning not in latest.reasons:
+            latest.reasons = list(latest.reasons) + [news.warning]
+    return session
+
+
 def _advance_managing(
     session: MonitoringSession,
     plan: TradingPlan,
     obs: TickObservation,
     trade_plan: TradePlan | None,
+    news: NewsGuardResult | None = None,
 ) -> MonitoringSession:
     trade = session.trade
     if trade is None or session.last_price is None:

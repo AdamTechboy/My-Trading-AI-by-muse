@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from vision import VisionParseError
 
 from models import TradingPlan
+from news_calendar import NewsGuardResult
 from risk_engine import calculate_trade
 from rulebook import build_rulebook_section, fib_levels_for_anchor
 
@@ -813,6 +814,7 @@ def apply_hard_guards(
     daily_net_r: float,
     plan: TradingPlan,
     open_trade: dict | None,
+    news: NewsGuardResult | None = None,
 ) -> tuple[str, list[str]]:
     """Override the model's status wherever a guard fires.
 
@@ -828,6 +830,16 @@ def apply_hard_guards(
     fired guard downgrades an ENTER call to WAIT. Management
     statuses with no open trade are incoherent — WAIT. A status
     the guards do not touch comes back unchanged.
+
+    News guard (Step 3): ``news`` is the deterministic calendar
+    verdict for the instrument. A blocked result (blackout, or
+    calendar data unavailable — fail closed) downgrades ENTER
+    to WAIT with the event named; with an open trade it adds a
+    warning only, never a forced exit. It composes with the
+    other guards and only ever downgrades — a WAIT is never
+    upgraded. ``news=None`` means the caller did not evaluate
+    the calendar (unit tests of the other guards); production
+    callers in main.py always evaluate it.
     """
     reasons: list[str] = []
     final = status
@@ -871,6 +883,22 @@ def apply_hard_guards(
         elif status in (*ENTRY_STATUSES, "GET_READY"):
             reasons.append(f"guard: {detail} — no new entries today")
             final = "WAIT"
+
+    if news is not None and news.blocked:
+        if open_trade is not None:
+            if news.warning:
+                reasons.append(f"guard: {news.warning}")
+        elif status in ENTRY_STATUSES:
+            reasons.append(
+                f"guard: {status} downgraded to WAIT — "
+                f"{news.block_reason()}"
+            )
+            if final in ENTRY_STATUSES:
+                final = "WAIT"
+        elif status == "GET_READY":
+            # Not an entry: keep GET_READY, name the blackout so
+            # the trader knows entry will be blocked.
+            reasons.append(f"guard: {news.block_reason()}")
 
     if final in MANAGEMENT_STATUSES and open_trade is None:
         reasons.append(
@@ -923,6 +951,7 @@ def finalise_structured(
     trades_today: int = 0,
     daily_net_r: float = 0.0,
     open_trade: dict | None = None,
+    news: NewsGuardResult | None = None,
 ) -> dict:
     """Turn a structured answer into the final verdict and numbers.
 
@@ -997,6 +1026,7 @@ def finalise_structured(
         daily_net_r=daily_net_r,
         plan=plan,
         open_trade=open_trade,
+        news=news,
     )
     # Reasons are status-aware: the legacy checklist reasons
     # describe why there is no *new* entry, which is noise when the
@@ -1032,6 +1062,7 @@ def finalise_structured(
             structured.next_check_seconds
         ),
         "fib_levels": compute_fib_levels(structured.fib_anchors),
+        "news": news.to_dict() if news is not None else None,
         "reading": reading,
     }
 

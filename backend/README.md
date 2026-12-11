@@ -95,6 +95,7 @@ python3 -m pytest . -v
 | `GET /backtests/{id}` | One backtest run |
 | `GET /broker/status` | Broker status (read-only): paper available, live configured, safety warning |
 | `GET /broker/positions` | Positions, read-only (`?broker=`, `?open_only=1`) |
+| `GET /news/events?instrument=EUR/USD` | News-calendar status + upcoming events (Step 3; UTC times, UI shows Africa/Lagos) |
 | `GET /broker/account` | Account summary, read-only (paper balances only by default; `?broker=live` needs credentials) |
 
 ### Strategy enforcement
@@ -425,6 +426,23 @@ list is 68 FX pairs (no metals/indices/crypto listed), yet
 index/crypto mappings (US30, NAS100, …) use OANDA's standard
 names but are not verified on this account — if OANDA refuses
 one, the feed surfaces its error instead of guessing.
+
+### News calendar guard (`news_calendar.py`) — Step 3
+
+Blackout guard around high-impact releases: ENTER downgrades to
+WAIT (event + time named), open trades get a warning, never a
+forced exit. Plan fields: `news_filter` (on/off, default on),
+`news_blackout_minutes_before` (30), `news_blackout_minutes_after`
+(15), `news_min_impact` (high). Env: `CALENDAR_PROVIDER=fmp`,
+`CALENDAR_API_KEY`. **No free tier covers the calendar** —
+confirmed 11 Dec 2026: FMP Basic (free, 250 calls/day) excludes
+the Economic Data Releases Calendar; Starter ($29/month,
+300 calls/min) is the cheapest unlock. Finnhub free (60/min)
+also excludes it; Economic-1 is $50/month. Full evidence,
+fail-safe states (unconfigured vs provider_down vs blackout,
+fail closed unless `news_filter=off`), 1-hour cache TTL and the
+live-verification steps: `docs/NEWS_CALENDAR.md`. Live calendar
+data is **Not done** until a paid key is set and verified.
 
 Live screen-sharing (WebRTC frame sampling) is a later phase — this
 loop works from ticks, not from a live screen share, and it never

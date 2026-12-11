@@ -36,6 +36,12 @@ export interface TradingPlan {
   max_daily_loss_r: number;
   sessions: string[];
   instruments: string[];
+  // News-calendar guard (Step 3). Additive; older plans default
+  // to on / 30 / 15 / high on the backend.
+  news_filter: "on" | "off";
+  news_blackout_minutes_before: number;
+  news_blackout_minutes_after: number;
+  news_min_impact: "high" | "medium" | "low";
   // The trader's own notes — bad habits to watch, reminders.
   notes: string;
   active: boolean;
@@ -58,7 +64,57 @@ export interface TradingPlanInput {
   max_daily_loss_r: number;
   sessions: string[];
   instruments: string[];
+  news_filter: "on" | "off";
+  news_blackout_minutes_before: number;
+  news_blackout_minutes_after: number;
+  news_min_impact: "high" | "medium" | "low";
   notes: string;
+}
+
+// ----------------------------------------------------------------------
+// News / economic calendar (Step 3)
+// ----------------------------------------------------------------------
+
+export interface NewsEvent {
+  name: string;
+  currency: string;
+  country: string;
+  impact: "high" | "medium" | "low";
+  starts_at_utc: string;
+  actual: number | null;
+  estimate: number | null;
+  previous: number | null;
+}
+
+export interface NewsEventsResponse {
+  status: "ok" | "blackout" | "unconfigured" | "provider_down" | "unmappable" | "off";
+  blocked: boolean;
+  instrument: string;
+  currencies: string[];
+  detail: string;
+  warning: string | null;
+  block_reason: string | null;
+  blackout_event: NewsEvent | null;
+  blackout_starts_at_utc: string | null;
+  blackout_ends_at_utc: string | null;
+  upcoming_events: NewsEvent[];
+  display_timezone: string;
+  provider: string;
+  plan: {
+    id: string;
+    news_filter: "on" | "off";
+    news_blackout_minutes_before: number;
+    news_blackout_minutes_after: number;
+    news_min_impact: string;
+  };
+}
+
+export async function getNewsEvents(
+  instrument: string
+): Promise<NewsEventsResponse> {
+  return request<NewsEventsResponse>(
+    `/news/events?instrument=${encodeURIComponent(instrument)}`
+  );
 }
 
 export interface RiskCalculation {

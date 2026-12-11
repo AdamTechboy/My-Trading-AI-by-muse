@@ -32,7 +32,11 @@
       "instruments": [
         "EUR/USD"
       ],
-      "notes": ""
+      "notes": "",
+      "news_filter": "on",
+      "news_blackout_minutes_before": 30,
+      "news_blackout_minutes_after": 15,
+      "news_min_impact": "high"
     }
   ],
   "properties": {
@@ -112,7 +116,7 @@
     },
     "notes": {
       "default": "",
-      "description": "The trader's own notes — bad habits to watch, reminders.",
+      "description": "The trader's own notes \u2014 bad habits to watch, reminders.",
       "type": "string"
     },
     "stop_loss_rule": {
@@ -160,6 +164,39 @@
         "Day trading",
         "Swing trading",
         "Position trading"
+      ],
+      "type": "string"
+    },
+    "news_filter": {
+      "default": "on",
+      "description": "News calendar guard (Step 3). 'on' (default): ENTER downgrades to WAIT inside the blackout window and when calendar data is unavailable (fail closed). 'off': guard disabled.",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "news_blackout_minutes_before": {
+      "default": 30,
+      "description": "Minutes before a qualifying release that the blackout starts.",
+      "maximum": 1440,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "news_blackout_minutes_after": {
+      "default": 15,
+      "description": "Minutes after a qualifying release that the blackout ends.",
+      "maximum": 1440,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "news_min_impact": {
+      "default": "high",
+      "description": "Minimum event impact that opens a blackout. High-impact only by default.",
+      "enum": [
+        "high",
+        "medium",
+        "low"
       ],
       "type": "string"
     }

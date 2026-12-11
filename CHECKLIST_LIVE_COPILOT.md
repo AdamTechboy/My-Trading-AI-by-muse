@@ -1593,6 +1593,42 @@ empty afterwards.
   keys), backend 549 passed + 15 skipped (Postgres live-DB tests,
   no `TEST_DATABASE_URL` in that run), frontend 124/124, `tsc`
   clean, `next build` passes.
+- News / economic-calendar guard (audit fix Step 3, approved by
+  Techboy 11 Dec 2026): provider check FIRST, from the providers'
+  own pricing pages 11 Dec 2026 — **neither free tier covers the
+  calendar**: Finnhub free ($0, 60 calls/min) excludes the
+  Economic Calendar (Economic-1 $50/month billed quarterly,
+  150 calls/min, finnhub.io/pricing + /pricing-economic-data-api);
+  FMP Basic free ($0, 250 calls/day) lists "Economic Data
+  Releases Calendar: Not included" (Starter $29/month,
+  $19/month billed yearly, 300 calls/min,
+  site.financialmodelingprep.com/pricing-plans). Shipped:
+  `backend/news_calendar.py` provider interface + real FMP
+  adapter (`stable/economic-calendar`, parsing proven on
+  recorded-shape fixtures, 402 from a free key surfaces as
+  provider_down) + fixture adapter for tests; env
+  `CALENDAR_PROVIDER`/`CALENDAR_API_KEY` (placeholders only);
+  instrument→currency mapping (EURUSD→EUR+USD, XAUUSD→USD,
+  indices, clear failure on unmappable); plan fields
+  `news_filter` (on/off), `news_blackout_minutes_before` (30),
+  `news_blackout_minutes_after` (15), `news_min_impact` (high),
+  persisted via the Postgres store layer, additive in API +
+  `strategy_schema.json`; guard in analysis hard guards +
+  monitoring loop + confirm-entry/took-trade re-check (409):
+  ENTER→WAIT with event name/time (UTC), open trade warning
+  only, only downgrades; fail closed when unconfigured /
+  provider down / unmappable unless `news_filter=off`, states
+  distinct in API/UI; 1-hour cache TTL (~24 calls/day max vs
+  300/min Starter limit); Monitoring "Upcoming events" panel
+  (Africa/Lagos display) + plan-editor fields; docs in
+  `docs/NEWS_CALENDAR.md`. Tests: 47 new backend fixture tests
+  (`test_news_calendar.py`, no live calls) — backend **596
+  passed + 15 skipped** (Postgres live-DB, no
+  `TEST_DATABASE_URL`); frontend **128/128** (124 + 4 new),
+  `tsc` clean, `next build` passes. **Live calendar data NOT
+  done** — needs a paid key (Not done item 10); until then the
+  guard blocks new entries by design unless the plan sets
+  `news_filter=off`.
 - Deterministic core throughout: risk engine, veto-wins — all covered
   by the 455-test backend suite and the 124-test frontend suite; `tsc`
   clean, `next build` passes; every nav tab's API path exercised live
@@ -1717,6 +1753,19 @@ empty afterwards.
     to the former Supabase env vars anywhere in the
     repo. This item is closed; it is kept here as the
     record of the conflict and the decision.
+
+10. **Live news-calendar data (Step 3).** The guard, adapter and
+    fail-safe are built and fixture-tested, but no live calendar
+    call has ever succeeded: both free tiers exclude the
+    calendar (evidence in `docs/NEWS_CALENDAR.md`). Next step
+    (Techboy): subscribe to FMP Starter ($29/month or $19/month
+    billed yearly), set `CALENDAR_PROVIDER=fmp` +
+    `CALENDAR_API_KEY` on Render (and `backend/.env` locally),
+    then verify `GET /news/events?instrument=EUR/USD` returns
+    `ok`/`blackout` with real events and one event time matches
+    the provider. Until then new entries block fail-closed
+    unless the plan sets `news_filter=off` — that is the
+    designed behaviour, not a bug.
 
 ## Decisions log
 

@@ -118,6 +118,11 @@ from models import (
     VoiceTurn,
 )
 from monitoring import TickObservation
+from news_calendar import (
+    NewsCalendarService,
+    evaluate_for_plan,
+    get_news_service,
+)
 from notifications import emit_notification
 from risk_engine import calculate_trade
 from store import (
@@ -380,6 +385,27 @@ def get_vision_provider_dep() -> VisionProvider | None:
         return get_vision_provider()
     except VisionNotConfiguredError:
         return None
+
+
+def get_news_service_dep() -> NewsCalendarService:
+    """The news-calendar service (Step 3).
+
+    Production: env-configured (CALENDAR_PROVIDER /
+    CALENDAR_API_KEY), fail-closed when unconfigured. Tests
+    override this dependency with recorded-fixture services
+    (see conftest.py) — no live calendar calls in tests.
+    """
+    return get_news_service()
+
+
+def _news_block_or_409(plan, instrument: str, news_service) -> None:
+    """Refuse a new entry when the news guard blocks (409)."""
+    result = evaluate_for_plan(plan, instrument, service=news_service)
+    if result.blocked:
+        raise HTTPException(
+            status_code=409,
+            detail=f"WAIT — {result.block_reason()}",
+        )
 
 
 def _out(plan, store: StrategyStore) -> dict:
@@ -835,6 +861,7 @@ async def analyse_screenshot(
     journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
     """Analyse one chart screenshot against a trading plan.
 
@@ -953,6 +980,9 @@ async def analyse_screenshot(
         trades_today=context["trades_today"],
         daily_net_r=context["daily_net_r"],
         open_trade=context["open_trade"],
+        news=evaluate_for_plan(
+            plan, structured.symbol, service=news_service
+        ),
     )
     reading = final["reading"]
     status = final["status"]
@@ -1009,6 +1039,7 @@ async def analyse_screenshot(
             "narrative": structured.narrative,
             "history_count": context["history_count"],
             "open_trade": context["open_trade"] is not None,
+            "news": final["news"],
         }
     )
     # Phase 5: every analysis verdict is a notification (in-app by
@@ -1084,6 +1115,7 @@ async def analyse_screenshot(
         "risk": risk_numbers,
         "vetoes": vetoes,
         "reasons": reasons,
+        "news": final["news"],
         "strategy_enforced": {
             "id": plan.id,
             "name": plan.name,
@@ -1114,6 +1146,7 @@ async def analyse_multi_timeframe(
     journal_store: JournalStore = Depends(get_journal_store),
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
     """Analyse several charts of one instrument, top-down, in one call.
 
@@ -1312,6 +1345,9 @@ async def analyse_multi_timeframe(
         trades_today=context["trades_today"],
         daily_net_r=context["daily_net_r"],
         open_trade=context["open_trade"],
+        news=evaluate_for_plan(
+            plan, structured.symbol, service=news_service
+        ),
     )
     reading = final["reading"]
     status = final["status"]
@@ -1379,6 +1415,7 @@ async def analyse_multi_timeframe(
             "narrative": structured.narrative,
             "history_count": context["history_count"],
             "open_trade": context["open_trade"] is not None,
+            "news": final["news"],
         }
     )
     # Same notification rule as the single-image endpoint.
@@ -1452,6 +1489,7 @@ async def analyse_multi_timeframe(
         "risk": risk_numbers,
         "vetoes": vetoes,
         "reasons": reasons,
+        "news": final["news"],
         "strategy_enforced": {
             "id": plan.id,
             "name": plan.name,
@@ -2088,6 +2126,7 @@ def monitoring_tick(
     notification_store: NotificationStore = Depends(get_notification_store),
     journal_store: JournalStore = Depends(get_journal_store),
     feed: PriceFeed | None = Depends(get_feed_provider_dep),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
     """Feed one observation to a session and advance the loop.
 
@@ -2206,7 +2245,12 @@ def monitoring_tick(
     prev_state = session.state
     prev_trade = dict(session.trade) if session.trade else None
     prev_log_len = len(session.instruction_log)
-    updated = monitoring.advance(session, plan, obs, linked)
+    updated = monitoring.advance(
+        session, plan, obs, linked,
+        news=evaluate_for_plan(
+            plan, session.instrument, service=news_service
+        ),
+    )
     _sync_trade_plan_with_session(
         updated, prev_state, prev_trade, trade_plan_store
     )
@@ -2343,8 +2387,10 @@ def _activate_linked_plan(
 @app.post("/monitoring/sessions/{session_id}/confirm-entry", dependencies=[Depends(require_auth)])
 def confirm_monitoring_entry(
     session_id: str,
+    store: StrategyStore = Depends(get_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
     """Trader confirms the instructed entry: CONFIRMATION -> IN_TRADE.
 
@@ -2357,6 +2403,11 @@ def confirm_monitoring_entry(
     session = _load_session(session_id, monitoring_store)
     if session.stopped:
         raise HTTPException(status_code=409, detail="session is stopped")
+    # News guard (Step 3): re-check at the moment of entry — a
+    # blackout may have opened since CONFIRMATION was issued.
+    plan = store.get(session.strategy_id)
+    if plan is not None:
+        _news_block_or_409(plan, session.instrument, news_service)
     try:
         updated = monitoring.confirm_entry(session)
     except ValueError as exc:
@@ -2371,9 +2422,11 @@ def confirm_monitoring_entry(
 @app.post("/monitoring/sessions/{session_id}/took-trade", dependencies=[Depends(require_auth)])
 def took_trade(
     session_id: str,
+    store: StrategyStore = Depends(get_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
     """Trader took the instructed entry in their broker (Feature 11).
 
@@ -2393,6 +2446,10 @@ def took_trade(
     if session.stopped:
         raise HTTPException(status_code=409, detail="session is stopped")
     if session.state is MonitoringState.CONFIRMATION:
+        # News guard (Step 3): same entry gate as confirm-entry.
+        plan = store.get(session.strategy_id)
+        if plan is not None:
+            _news_block_or_409(plan, session.instrument, news_service)
         try:
             updated = monitoring.confirm_entry(session)
         except ValueError as exc:
@@ -3415,6 +3472,37 @@ def _feed_call(fn, *args, **kwargs):
         raise HTTPException(
             status_code=502, detail=f"OANDA feed failed: {exc}"
         ) from exc
+
+
+@app.get("/news/events", dependencies=[Depends(require_auth)])
+def news_events(
+    instrument: str = Query(default="EUR/USD"),
+    store: StrategyStore = Depends(get_store),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
+) -> dict:
+    """Upcoming economic events + blackout state for an instrument.
+
+    Additive endpoint (Step 3). ``status`` distinguishes ``ok``,
+    ``blackout``, ``unconfigured`` (no CALENDAR_API_KEY),
+    ``provider_down`` (configured but failing, incl. a plan
+    without calendar access) and ``unmappable`` — unavailable
+    data is never presented as an empty calendar. Event times
+    are UTC; the UI renders Africa/Lagos.
+    """
+    plan = store.get_active()
+    if plan is None:
+        raise HTTPException(status_code=404, detail="no active trading plan")
+    result = evaluate_for_plan(plan, instrument, service=news_service)
+    body = result.to_dict()
+    body["provider"] = news_service.provider.name
+    body["plan"] = {
+        "id": plan.id,
+        "news_filter": plan.news_filter,
+        "news_blackout_minutes_before": plan.news_blackout_minutes_before,
+        "news_blackout_minutes_after": plan.news_blackout_minutes_after,
+        "news_min_impact": plan.news_min_impact,
+    }
+    return body
 
 
 @app.get("/feed/status", dependencies=[Depends(require_auth)])

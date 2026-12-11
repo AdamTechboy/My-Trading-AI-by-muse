@@ -34,6 +34,7 @@ import pytest
 
 import main
 from auth import require_auth
+from news_calendar import FixtureCalendarProvider, NewsCalendarService
 
 
 @pytest.fixture(autouse=True)
@@ -42,5 +43,16 @@ def _test_auth_config():
     os.environ.setdefault("APP_PASSWORD", secrets.token_urlsafe(24))
     os.environ.setdefault("APP_COOKIE_SECRET", secrets.token_urlsafe(32))
     main.app.dependency_overrides[require_auth] = lambda: True
+    # News guard (Step 3): default test calendar is a recorded
+    # fixture with no events (status ok, no blackout), so the
+    # pre-Step-3 feature tests exercise their own logic. The
+    # production default is fail-closed when unconfigured;
+    # test_news_calendar.py overrides this dependency with
+    # blackout / unconfigured / provider-down services to prove
+    # the guard. No live calendar calls in tests.
+    main.app.dependency_overrides[main.get_news_service_dep] = lambda: (
+        NewsCalendarService(FixtureCalendarProvider([]))
+    )
     yield
     main.app.dependency_overrides.pop(require_auth, None)
+    main.app.dependency_overrides.pop(main.get_news_service_dep, None)

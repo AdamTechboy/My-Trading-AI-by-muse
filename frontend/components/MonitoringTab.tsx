@@ -11,6 +11,7 @@ import {
   declineMonitoringEntry,
   getActiveStrategy,
   getMonitoringSession,
+  getNewsEvents,
   listAnalyses,
   listJournal,
   listMonitoringSessions,
@@ -25,6 +26,7 @@ import {
   type AnalysisTimeframeBias,
   type JournalEntry,
   type MonitoringSession,
+  type NewsEventsResponse,
   type TradePlan,
   type TradingPlan,
 } from "../lib/api";
@@ -36,6 +38,11 @@ import {
   type TimeframeSnapshot,
 } from "../lib/multi-timeframe";
 import { analysisCandles } from "../lib/analysis-candles";
+import {
+  formatLagosTime,
+  isNewsUnavailable,
+  newsStatusLabel,
+} from "../lib/news-calendar";
 import {
   canvasToJpegFile,
   displayAiStatus,
@@ -96,6 +103,9 @@ export default function MonitoringTab() {
   const [selected, setSelected] = useState<MonitoringSession | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // News-calendar guard (Step 3): upcoming events panel state.
+  const [news, setNews] = useState<NewsEventsResponse | null>(null);
+  const [newsError, setNewsError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
 
   // Start-session form.
@@ -297,6 +307,32 @@ export default function MonitoringTab() {
       ? plan.timeframes
       : [session.timeframe];
   }, []);
+
+  // Upcoming events (Step 3): fetch for the selected session's
+  // instrument, else the start-form instrument. Backend caches
+  // the calendar for an hour; this is a read, never a trade call.
+  const newsInstrument = selected?.instrument ?? instrument;
+  useEffect(() => {
+    let cancelled = false;
+    getNewsEvents(newsInstrument)
+      .then((body) => {
+        if (!cancelled) {
+          setNews(body);
+          setNewsError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setNews(null);
+          setNewsError(
+            err instanceof Error ? err.message : "News events failed to load."
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [newsInstrument]);
 
   // The interval reads the session through a ref so it never works
   // on a stale closure after the trader picks another session.
@@ -1022,6 +1058,80 @@ export default function MonitoringTab() {
         (Broker tab) — never automatically, and never a live order
         from here.
       </p>
+
+      <div
+        style={{
+          border: "1px solid #ccc",
+          borderRadius: 8,
+          padding: 16,
+          marginBottom: 20,
+        }}
+      >
+        <h3 style={{ marginTop: 0 }}>
+          Upcoming events — {newsInstrument}
+        </h3>
+        {newsError && (
+          <p style={{ color: "#b3261e" }}>
+            News data unavailable — {newsError}
+          </p>
+        )}
+        {!news && !newsError && <p>Loading news calendar…</p>}
+        {news && (
+          <>
+            <p
+              style={{
+                color:
+                  news.status === "blackout" || isNewsUnavailable(news.status)
+                    ? "#b3261e"
+                    : undefined,
+                fontWeight:
+                  news.status === "blackout" || isNewsUnavailable(news.status)
+                    ? 600
+                    : undefined,
+              }}
+            >
+              {newsStatusLabel(news.status)}
+            </p>
+            {news.blackout_event && (
+              <p>
+                Blackout: {news.blackout_event.currency}{" "}
+                {news.blackout_event.name} at{" "}
+                {formatLagosTime(news.blackout_event.starts_at_utc)}
+                {news.blackout_ends_at_utc
+                  ? ` — WAIT until ${formatLagosTime(news.blackout_ends_at_utc)}`
+                  : ""}
+                . Open trades get a warning, never a forced exit.
+              </p>
+            )}
+            {news.upcoming_events.length > 0 ? (
+              <ul style={{ margin: 0, paddingLeft: 20 }}>
+                {news.upcoming_events.map((event, i) => (
+                  <li key={`${event.starts_at_utc}-${event.name}-${i}`}>
+                    {formatLagosTime(event.starts_at_utc)} —{" "}
+                    {event.currency} {event.name} ({event.impact} impact)
+                    {event.estimate !== null
+                      ? ` · forecast ${event.estimate}`
+                      : ""}
+                    {event.previous !== null
+                      ? ` · previous ${event.previous}`
+                      : ""}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              news.status === "ok" && (
+                <p>No qualifying events in the next 7 days for this instrument.</p>
+              )
+            )}
+            <p style={{ fontSize: 13, color: "#555" }}>
+              Blackout window: {news.plan.news_blackout_minutes_before} min
+              before to {news.plan.news_blackout_minutes_after} min after,{" "}
+              {news.plan.news_min_impact}-impact and above. Times shown in
+              Africa/Lagos (WAT); the backend guard works in UTC.
+            </p>
+          </>
+        )}
+      </div>
 
       {!loaded && <p>Loading sessions…</p>}
       {error && <p style={{ color: "#b3261e" }}>{error}</p>}

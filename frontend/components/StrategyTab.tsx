@@ -51,6 +51,10 @@ const DEFAULT_FORM: TradingPlanInput = {
   max_daily_loss_r: 2.0,
   sessions: ["London", "New York"],
   instruments: ["EUR/USD"],
+  news_filter: "on",
+  news_blackout_minutes_before: 30,
+  news_blackout_minutes_after: 15,
+  news_min_impact: "high",
   notes: "",
 };
 
@@ -155,6 +159,10 @@ export default function StrategyTab() {
       max_daily_loss_r: plan.max_daily_loss_r ?? 2.0,
       sessions: plan.sessions ?? ["London", "New York"],
       instruments: plan.instruments ?? ["EUR/USD"],
+      news_filter: plan.news_filter ?? "on",
+      news_blackout_minutes_before: plan.news_blackout_minutes_before ?? 30,
+      news_blackout_minutes_after: plan.news_blackout_minutes_after ?? 15,
+      news_min_impact: plan.news_min_impact ?? "high",
       notes: plan.notes ?? "",
     });
     setNotice(null);
@@ -425,6 +433,67 @@ export default function StrategyTab() {
             onChange={(e) => set("instruments", splitList(e.target.value))}
             required
           />
+        </label>
+        <label style={labelStyle}>
+          News blackout guard — inside the window around a
+          high-impact release, ENTER downgrades to WAIT. If news
+          data is unavailable, new entries are blocked (fail
+          closed) unless this is off.
+          <select
+            style={inputStyle}
+            value={form.news_filter}
+            onChange={(e) =>
+              set("news_filter", e.target.value as "on" | "off")
+            }
+          >
+            <option value="on">On — block entries in the blackout</option>
+            <option value="off">Off — no news guard</option>
+          </select>
+        </label>
+        <label style={labelStyle}>
+          Blackout minutes before the release
+          <input
+            style={inputStyle}
+            type="number"
+            min="0"
+            max="1440"
+            value={form.news_blackout_minutes_before}
+            onChange={(e) =>
+              set("news_blackout_minutes_before", Number(e.target.value))
+            }
+            required
+          />
+        </label>
+        <label style={labelStyle}>
+          Blackout minutes after the release
+          <input
+            style={inputStyle}
+            type="number"
+            min="0"
+            max="1440"
+            value={form.news_blackout_minutes_after}
+            onChange={(e) =>
+              set("news_blackout_minutes_after", Number(e.target.value))
+            }
+            required
+          />
+        </label>
+        <label style={labelStyle}>
+          Minimum event impact that opens a blackout
+          <select
+            style={inputStyle}
+            value={form.news_min_impact}
+            onChange={(e) =>
+              set(
+                "news_min_impact",
+                e.target.value as "high" | "medium" | "low"
+              )
+            }
+          >
+            <option value="high">High only (default)</option>
+            <option value="medium">Medium and high</option>
+            <option value="low">Low, medium and high</option>
+          </select>
         </label>
         <label style={labelStyle}>
           Notes — bad habits to watch, reminders to yourself

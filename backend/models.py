@@ -684,6 +684,19 @@ class TradingPlanCreate(BaseModel):
     sessions: list[str] = Field(default=["London", "New York"], min_length=1)
     # Instruments the plan trades, e.g. ["EUR/USD", "GBP/USD"].
     instruments: list[str] = Field(default=["EUR/USD"], min_length=1)
+    # News / economic-calendar guard (audit fix Step 3). Additive
+    # fields with defaults, so plans saved before Step 3 load
+    # unchanged and persist through the same Postgres store layer
+    # (whole-model JSON). Inside the blackout window around a
+    # qualifying release, ENTER downgrades to WAIT; unavailable
+    # calendar data blocks new entries (fail closed) unless
+    # news_filter is "off". High-impact only by default.
+    news_filter: str = Field(default="on", pattern="^(on|off)$")
+    news_blackout_minutes_before: int = Field(default=30, ge=0, le=1440)
+    news_blackout_minutes_after: int = Field(default=15, ge=0, le=1440)
+    news_min_impact: str = Field(
+        default="high", pattern="^(high|medium|low)$"
+    )
     # The trader's own notes — bad habits to watch, reminders.
     notes: str = Field(default="", max_length=2000)
 
