@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 import { useCallback, useEffect, useState } from "react";
 import {
   getBacktest,
@@ -339,15 +341,15 @@ export default function BacktestTab() {
               {selected.trades.map((trade, i) => (
                 <li key={`${trade.entry_bar}-${i}`}>
                   <strong>{trade.direction}</strong> · entry bar{" "}
-                  {trade.entry_bar} ({trade.entry_time}) at {trade.entry} ·
-                  stop loss {trade.stop_loss} · take profit{" "}
-                  {trade.take_profit} · exit bar {trade.exit_bar} at{" "}
-                  {trade.exit_price} ({trade.exit_reason}) ·{" "}
+                  {trade.entry_bar} ({trade.entry_time}) at {formatPrice(trade.entry, selected.instrument)} ·
+                  stop loss {formatPrice(trade.stop_loss, selected.instrument)} · take profit{" "}
+                  {formatPrice(trade.take_profit, selected.instrument)} · exit bar {trade.exit_bar} at{" "}
+                  {formatPrice(trade.exit_price, selected.instrument)} ({trade.exit_reason}) ·{" "}
                   {formatR(trade.outcome_r)}
                   {trade.fill_cost_pips > 0 &&
                     ` · fill cost ${trade.fill_cost_pips} pips`}
                   {trade.partial_taken &&
-                    ` · partial 50% at TP1 (${trade.partial_price}, ${formatR(trade.partial_r)})`}
+                    ` · partial 50% at TP1 (${formatPrice(trade.partial_price, selected.instrument)}, ${formatR(trade.partial_r)})`}
                 </li>
               ))}
             </ul>

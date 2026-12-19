@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 // Scorecard tab (Step 5): measured accuracy of every ENTER call
 // the app presented, taken or not. Loading attempts resolution
 // against OANDA closed candles on the backend; when an MT5 bridge
@@ -260,9 +262,9 @@ export default function ScorecardTab() {
                   {call.instrument} {call.timeframe}
                 </strong>{" "}
                 · {new Date(call.called_at).toLocaleString()} ·{" "}
-                {call.session} · entry {call.entry}, stop {call.stop_loss}
-                , TP1 {call.tp1 ?? "—"}
-                {call.tp2 !== null ? `, TP2 ${call.tp2}` : ""} ·{" "}
+                {call.session} · entry {formatPrice(call.entry, call.instrument)}, stop {formatPrice(call.stop_loss, call.instrument)}
+                , TP1 {formatPrice(call.tp1, call.instrument)}
+                {call.tp2 !== null ? `, TP2 ${formatPrice(call.tp2, call.instrument)}` : ""} ·{" "}
                 {outcomeLabel(call.outcome)}
                 {call.outcome_r !== null
                   ? ` · ${call.outcome_r > 0 ? "+" : ""}${call.outcome_r}R`

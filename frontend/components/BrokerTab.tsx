@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 import { useCallback, useEffect, useState } from "react";
 import {
   getBridgeAccount,
@@ -351,8 +353,8 @@ export default function BrokerTab() {
               {bridgePositions.map((p) => (
                 <li key={p.ticket}>
                   {p.type} {p.symbol} · {p.volume} lots · open{" "}
-                  {p.price_open} → {p.price_current} · SL {p.sl} · TP{" "}
-                  {p.tp} · profit {p.profit}
+                  {formatPrice(p.price_open, p.symbol)} → {formatPrice(p.price_current, p.symbol)} · SL {formatPrice(p.sl, p.symbol)} · TP{" "}
+                  {formatPrice(p.tp, p.symbol)} · profit {p.profit}
                 </li>
               ))}
             </ul>
@@ -383,7 +385,7 @@ export default function BrokerTab() {
             >
               <strong>{p.simulated ? "PAPER" : "LIVE"}</strong> ·{" "}
               {p.direction} {p.instrument} · {p.units_lots} lots · entry{" "}
-              {p.entry_price} · SL {p.stop_loss} · TP {p.take_profit}
+              {formatPrice(p.entry_price, p.instrument)} · SL {formatPrice(p.stop_loss, p.instrument)} · TP {formatPrice(p.take_profit, p.instrument)}
               {p.unrealised_pnl_r !== null &&
                 ` · unrealised ${p.unrealised_pnl_r > 0 ? "+" : ""}${p.unrealised_pnl_r}R`}
             </div>
@@ -399,7 +401,7 @@ export default function BrokerTab() {
                 .map((p) => (
                   <li key={`${p.broker}-${p.id}`}>
                     {p.simulated ? "PAPER" : "LIVE"} · {p.direction}{" "}
-                    {p.instrument} · exit {p.exit_price} ·{" "}
+                    {p.instrument} · exit {formatPrice(p.exit_price, p.instrument)} ·{" "}
                     {p.outcome_r !== null
                       ? `${p.outcome_r > 0 ? "+" : ""}${p.outcome_r}R`
                       : "—"}

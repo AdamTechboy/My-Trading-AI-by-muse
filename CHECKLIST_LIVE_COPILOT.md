@@ -1793,6 +1793,21 @@ no button/input under 40px (checkboxes 21px inside 48px label
 rows). Backend untouched, so the backend suite was not re-run
 (baseline 651 passed + 16 skipped from Step 5).
 
+Price-precision fix (19 Dec 2026, after redesign head eb0c55f6):
+visual verification found the Monitoring banner showing full pip
+precision (1.08500 / 1.08300 / 1.08900) while the levels grid
+dropped trailing zeros (1.085 / 1.083 / 1.089). One shared
+formatter `frontend/lib/price-format.ts` now formats every price
+level shown (Monitoring, Analyse, Trade Plans, Journal, Scorecard,
+Broker, Backtest): FX 5dp, JPY pairs 3dp, metals/indices/crypto
+2dp (small-value crypto more), magnitude fallback for unknown
+instruments — trailing zeros preserved, grid matches banner.
+7 new unit tests; frontend `npm test` 147/147, `tsc --noEmit`
+clean, `next build` passes; backend untouched. Re-screenshotted
+Monitoring session + Analyse + Trade Plans at phone width with the
+mocked-API harness (`redesign-screenshots/after-fix/`, local only):
+levels grid precision matches the banner exactly, no overflow.
+
 ## Not done
 
 1. **Production login (Render env vars).** The login works locally

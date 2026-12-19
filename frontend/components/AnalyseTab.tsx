@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
@@ -396,7 +398,7 @@ export default function AnalyseTab({
                     {zone.label ? ` — ${zone.label}` : ""}
                     {zone.price_low !== null &&
                       zone.price_high !== null &&
-                      ` (${zone.price_low} – ${zone.price_high})`}
+                      ` (${formatPrice(zone.price_low, result.instrument)} – ${formatPrice(zone.price_high, result.instrument)})`}
                   </li>
                 ))}
               </ul>
@@ -409,16 +411,16 @@ export default function AnalyseTab({
               <div className="levels-grid">
                 <div className="stat stat-accent">
                   <span className="stat-label">Entry</span>
-                  <span className="stat-value">{result.levels.entry}</span>
+                  <span className="stat-value">{formatPrice(result.levels.entry, result.instrument)}</span>
                 </div>
                 <div className="stat stat-sell">
                   <span className="stat-label">Stop loss</span>
-                  <span className="stat-value">{result.levels.stop_loss}</span>
+                  <span className="stat-value">{formatPrice(result.levels.stop_loss, result.instrument)}</span>
                   <span className="stat-note">{result.risk.risk_pips} pips risk</span>
                 </div>
                 <div className="stat stat-buy">
                   <span className="stat-label">Take profit</span>
-                  <span className="stat-value">{result.levels.take_profit}</span>
+                  <span className="stat-value">{formatPrice(result.levels.take_profit, result.instrument)}</span>
                   <span className="stat-note">{result.risk.reward_pips} pips reward</span>
                 </div>
                 <div className="stat">

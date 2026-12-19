@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 import { StatusBadge } from "./StatusBanner";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -473,25 +475,25 @@ export default function TradePlansTab({
           <div className="levels-grid">
             <div className="stat stat-accent">
               <span className="stat-label">Entry</span>
-              <span className="stat-value">{selected.entry}</span>
+              <span className="stat-value">{formatPrice(selected.entry, selected.instrument)}</span>
             </div>
             <div className="stat stat-sell">
               <span className="stat-label">Stop loss</span>
-              <span className="stat-value">{selected.stop_loss}</span>
+              <span className="stat-value">{formatPrice(selected.stop_loss, selected.instrument)}</span>
               <span className="stat-note">{selected.risk_pips} pips risk</span>
             </div>
             <div className="stat stat-buy">
               <span className="stat-label">Take profit</span>
-              <span className="stat-value">{selected.take_profit}</span>
+              <span className="stat-value">{formatPrice(selected.take_profit, selected.instrument)}</span>
               <span className="stat-note">
                 {selected.reward_pips} pips reward
                 {selected.take_profit_2 !== null &&
-                  ` · TP2 ${selected.take_profit_2} (RR 1:${selected.risk_reward_ratio_2})`}
+                  ` · TP2 ${formatPrice(selected.take_profit_2, selected.instrument)} (RR 1:${selected.risk_reward_ratio_2})`}
               </span>
             </div>
             <div className="stat">
               <span className="stat-label">Invalidation</span>
-              <span className="stat-value">{selected.invalidation}</span>
+              <span className="stat-value">{formatPrice(selected.invalidation, selected.instrument)}</span>
             </div>
             <div className="stat">
               <span className="stat-label">Risk amount</span>

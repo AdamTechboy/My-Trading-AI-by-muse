@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import NotificationsPanel from "./NotificationsPanel";
 import { StatusBadge, StatusBanner, StickyStatusBar } from "./StatusBanner";
@@ -1221,7 +1223,7 @@ export default function MonitoringTab() {
               <option value="">None — the loop manages from the tick levels</option>
               {tradePlans.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.direction} {p.instrument} @ {p.entry} (RR 1:{p.risk_reward_ratio})
+                  {p.direction} {p.instrument} @ {formatPrice(p.entry, p.instrument)} (RR 1:{p.risk_reward_ratio})
                 </option>
               ))}
             </select>
@@ -1328,7 +1330,7 @@ export default function MonitoringTab() {
           </p>
           <p style={{ fontSize: 14 }}>
             Last price:{" "}
-            {selected.last_price !== null ? selected.last_price : "—"}
+            {formatPrice(selected.last_price, selected.instrument)}
             {selected.last_price !== null &&
               (selected.price_simulated ? " (simulated)" : " (live)")}
             {" · "}Trades today: {selected.trades_today}
@@ -1368,15 +1370,15 @@ export default function MonitoringTab() {
               <div className="levels-grid">
                 <div className="stat stat-accent">
                   <span className="stat-label">Entry</span>
-                  <span className="stat-value">{selected.levels.entry}</span>
+                  <span className="stat-value">{formatPrice(selected.levels.entry, selected.instrument)}</span>
                 </div>
                 <div className="stat stat-sell">
                   <span className="stat-label">Stop loss</span>
-                  <span className="stat-value">{selected.levels.stop_loss}</span>
+                  <span className="stat-value">{formatPrice(selected.levels.stop_loss, selected.instrument)}</span>
                 </div>
                 <div className="stat stat-buy">
                   <span className="stat-label">Take profit</span>
-                  <span className="stat-value">{selected.levels.take_profit}</span>
+                  <span className="stat-value">{formatPrice(selected.levels.take_profit, selected.instrument)}</span>
                 </div>
                 {selected.risk && (
                   <>
@@ -1446,8 +1448,8 @@ export default function MonitoringTab() {
                 <p style={{ fontSize: 14, margin: "0 0 8px" }}>
                   <strong>Trade logged in the journal — open.</strong>{" "}
                   {takenEntry.direction} {takenEntry.instrument} @{" "}
-                  {takenEntry.entry}, stop loss {takenEntry.stop_loss},
-                  take profit {takenEntry.take_profit}
+                  {formatPrice(takenEntry.entry, takenEntry.instrument)}, stop loss {formatPrice(takenEntry.stop_loss, takenEntry.instrument)},
+                  take profit {formatPrice(takenEntry.take_profit, takenEntry.instrument)}
                   {takenEntry.lots != null &&
                     `, ${takenEntry.lots} lots`}
                   . The monitor now runs on the fast 8s cadence and the

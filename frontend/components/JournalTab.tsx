@@ -1,5 +1,7 @@
 "use client";
 
+import { formatPrice } from "../lib/price-format";
+
 import { StatusBadge } from "./StatusBanner";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -192,9 +194,9 @@ export default function JournalTab() {
 
           <h4>Levels</h4>
           <ul>
-            <li>Entry: {selected.entry ?? "—"}</li>
-            <li>Stop loss: {selected.stop_loss ?? "—"}</li>
-            <li>Take profit: {selected.take_profit ?? "—"}</li>
+            <li>Entry: {formatPrice(selected.entry, selected.instrument)}</li>
+            <li>Stop loss: {formatPrice(selected.stop_loss, selected.instrument)}</li>
+            <li>Take profit: {formatPrice(selected.take_profit, selected.instrument)}</li>
           </ul>
 
           <p>
