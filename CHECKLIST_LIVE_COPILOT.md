@@ -1808,6 +1808,43 @@ Monitoring session + Analyse + Trade Plans at phone width with the
 mocked-API harness (`redesign-screenshots/after-fix/`, local only):
 levels grid precision matches the banner exactly, no overflow.
 
+## Installable PWA ✅ done 19 Dec 2026 (frontend only)
+
+Techboy: "Let's make it PWA so I can install the app on my phone."
+Manifest (`app/manifest.ts`, fields in `lib/pwa.ts`): name
+"Muse AI — Trading Intelligence" (as the UI already calls itself),
+short_name "Muse AI", start_url/scope `/`, display standalone,
+background/theme `#04070d`, icons 192 + 512 (any) + 512 maskable.
+Icons are real PNGs generated at request time by
+`app/icons/[variant]/route.tsx` (Next.js ImageResponse, the header
+"M" mark on deep navy) because the snapshot-push mechanism cannot
+push binary files — verified served at exactly 192/512/512/180px.
+Service worker (`public/sw.js`): static shell assets only
+(`/_next/static` cache-first; icons/manifest/fonts
+stale-while-revalidate); API, prices, instructions, scorecard,
+journal and broker data are network-only, never cached; navigations
+network-first with an honest offline page ("You're offline —
+instructions and prices may be stale, do not trade on this
+screen"); no background sync/replay; update prompt before a new
+worker takes over. Install UI (`components/PwaManager.tsx`):
+native `beforeinstallprompt` where available, manual Chrome/iOS
+steps otherwise, dismissible for 14 days, hidden when standalone;
+offline banner while the app is open. Auth cookie flow unchanged;
+nothing authenticated is cached. Evidence: frontend `npm test`
+154/154 (7 new PWA tests: manifest shape, network-only cache rules
+mirrored in `sw.js`, install-state logic), `tsc --noEmit` clean,
+`next build` passes (routes `/manifest.webmanifest`,
+`/icons/[variant]`); production build run locally and verified in
+headless Chromium at 390px — manifest fetched, icons resolve at
+declared sizes, worker registered/activated/controlling, cache
+contents contain only static assets (zero API paths), offline
+reload (page + worker targets offline) shows the offline page,
+back-online reload works; screenshots in `pwa-screenshots/`
+(local only). Backend untouched (baseline 651 passed + 16 skipped
+stands). Not proven: the real Chrome install prompt and
+home-screen launch on Techboy's phone against the deployed HTTPS
+site (Not done item 14).
+
 ## Not done
 
 1. **Production login (Render env vars).** The login works locally
@@ -1934,6 +1971,18 @@ levels grid precision matches the banner exactly, no overflow.
     live session (sticky instruction bar), the mobile menu + Log
     out, and one Analyse verdict; report anything that overlaps
     or is hard to read.
+
+14. **Real-phone PWA install check.** The PWA was verified against
+    a local production build in headless Chromium, not installed
+    from the deployed HTTPS site on Techboy's phone. Next step:
+    after this head deploys to Vercel, open the deployed frontend
+    in Android Chrome, tap "Install app" (or Chrome menu ⋮ →
+    "Install app" / "Add to Home screen"), launch it from the home
+    screen, log in once inside the installed app, and confirm the
+    workspace opens full-screen. Note: if Vercel Deployment
+    Protection is still on for the frontend, Chrome may not offer
+    install until he is signed in to Vercel or protection is
+    relaxed for the production deployment.
 
 ## Decisions log
 

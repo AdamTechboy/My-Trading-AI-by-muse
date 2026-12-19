@@ -100,6 +100,31 @@ in this frontend — API keys stay on the server.
   figures of its own.
 - `app/layout.tsx` — root layout.
 
+## Installable PWA
+
+The frontend is an installable PWA ("Muse AI — Trading
+Intelligence", standalone display, deep-navy theme). Open the
+deployed HTTPS site in Android Chrome and tap **Install app** (or
+Chrome menu ⋮ → "Install app" / "Add to Home screen"); on iOS
+Safari use Share → "Add to Home Screen". Log in once inside the
+installed app; the session cookie then works as usual.
+
+- `app/manifest.ts` + `lib/pwa.ts` — manifest fields and the pure
+  install/cache-rule logic (unit-tested in `lib/pwa.test.ts`).
+- `app/icons/[variant]/route.tsx` — 192/512/maskable-512/180 PNG
+  icons generated at request time from a text source (the repo push
+  mechanism cannot carry binary icon files).
+- `public/sw.js` — service worker. **Hard safety rule:** static
+  shell assets only are cached; API calls, prices, instructions,
+  scorecard, journal and broker data are network-only, never served
+  from cache. Offline navigations show `public/offline.html`
+  ("do not trade on this screen"), never a stale instruction.
+  No background sync or request replay. A new version prompts
+  before taking over.
+- `components/PwaManager.tsx` — registration, update prompt,
+  offline banner, install action (native prompt where available,
+  manual steps otherwise, dismissible, hidden when standalone).
+
 ## What is not here yet
 
 - The Journal and Performance tabs (Phase 6).
