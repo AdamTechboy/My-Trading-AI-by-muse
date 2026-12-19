@@ -42,7 +42,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -64,6 +64,7 @@ from analysis import (
     MultiTimeframeFrame,
     build_multitimeframe_prompt,
     build_vision_prompt,
+    daily_loss_status,
     day_totals,
     finalise_structured,
     format_history_context,
@@ -105,9 +106,19 @@ from feed import (
     oanda_granularity,
     oanda_instrument,
 )
+from hardening import (
+    DOCS_PATHS,
+    analysis_rate_limit,
+    docs_enabled,
+    health_report,
+    kill_switch_reason,
+    kill_switch_status,
+    voice_rate_limit,
+)
 from models import (
     BacktestCreateRequest,
     CloseTradeRequest,
+    KillSwitchRequest,
     MonitoringSession,
     MonitoringSessionCreate,
     MonitoringState,
@@ -145,6 +156,7 @@ from store import (
     JournalStore,
     MonitoringSessionStore,
     NotificationStore,
+    SafetyStore,
     ScorecardStore,
     StrategyStore,
     TradePlanStore,
@@ -220,6 +232,19 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def _docs_gate(request: Request, call_next):
+    """Step 6: API docs blocked in production (404, not a hint).
+
+    ``API_DOCS_ENABLED=true|false`` overrides; unset = dev on,
+    production off. Checked per request so the env flag is the
+    documented switch, not a rebuild.
+    """
+    if request.url.path in DOCS_PATHS and not docs_enabled():
+        return Response(status_code=404)
+    return await call_next(request)
+
+
 # ---------------------------------------------------------------- store
 
 _store: StrategyStore | None = None
@@ -233,6 +258,7 @@ _backtest_store: BacktestStore | None = None
 _broker_store: BrokerStore | None = None
 _ai_usage_store: AiUsageStore | None = None
 _scorecard_store: ScorecardStore | None = None
+_safety_store: SafetyStore | None = None
 
 
 def get_store() -> StrategyStore:
@@ -332,6 +358,40 @@ def get_scorecard_store() -> ScorecardStore:
     if _scorecard_store is None:
         _scorecard_store = ScorecardStore()
     return _scorecard_store
+
+
+def get_safety_store() -> SafetyStore:
+    """Kill-switch UI toggle + login lockout (Step 6).
+
+    Persisted through the repository layer (Postgres ``app_meta``
+    when DATABASE_URL is set), so a restart neither re-enables
+    trading nor resets the login lockout.
+    """
+    global _safety_store
+    if _safety_store is None:
+        _safety_store = SafetyStore()
+    return _safety_store
+
+
+def _kill_switch(safety_store: SafetyStore) -> dict:
+    return kill_switch_status(safety_store.kill_switch_ui())
+
+
+def _entry_block_reason(
+    plan, journal_store: JournalStore, safety_store: SafetyStore
+) -> str | None:
+    """Kill-switch / daily-loss reason blocking a NEW entry."""
+    status = _kill_switch(safety_store)
+    if status["kill_switch"]:
+        return kill_switch_reason(status)
+    if plan is not None:
+        _, daily_net_r = day_totals(
+            journal_store.list(limit=200), plan.name
+        )
+        loss = daily_loss_status(plan, daily_net_r)
+        if loss["breached"]:
+            return loss["reason"]
+    return None
 
 
 def get_oanda_broker_dep() -> OandaBroker | None:
@@ -474,8 +534,20 @@ def _out(plan, store: StrategyStore) -> dict:
 # ---------------------------------------------------------------- health
 
 @app.get("/health")
-def health() -> dict:
-    return {"status": "ok", "service": "trading-ai-backend", "version": "0.8.0"}
+def health(
+    safety_store: SafetyStore = Depends(get_safety_store),
+) -> dict:
+    """Public health: component statuses, never secret values.
+
+    DB / feed / calendar / AI provider configured-or-not, auth,
+    kill switch. Degraded (optional provider missing, DB down)
+    still returns 200 — see hardening.health_report.
+    """
+    try:
+        kill_on = _kill_switch(safety_store)["kill_switch"]
+    except Exception:
+        kill_on = False
+    return health_report(auth_ok=auth_configured(), kill_switch_on=kill_on)
 
 
 # ---------------------------------------------------------------- auth
@@ -490,7 +562,11 @@ def health() -> dict:
 # password can never be "logged in" around.
 
 @app.post("/auth/login")
-def login(req: LoginRequest, response: Response) -> dict:
+def login(
+    req: LoginRequest,
+    response: Response,
+    safety_store: SafetyStore = Depends(get_safety_store),
+) -> dict:
     """Log in with the server password and receive the session cookie.
 
     The password is verified and discarded — it is never logged and
@@ -505,8 +581,33 @@ def login(req: LoginRequest, response: Response) -> dict:
                 "(APP_PASSWORD and APP_COOKIE_SECRET must be set)."
             ),
         )
+    # Login lockout (Step 6): 5 failures -> 15 minutes, persisted
+    # so a restart does not reset it. Single-user, so the lock is
+    # global; the message reveals nothing about the password.
+    import time as _time
+
+    max_failures = int(os.environ.get("LOGIN_MAX_FAILED_ATTEMPTS", "5"))
+    lockout_minutes = float(os.environ.get("LOGIN_LOCKOUT_MINUTES", "15"))
+    lock = safety_store.login_lockout()
+    locked_until = lock.get("locked_until")
+    if locked_until and _time.time() < float(locked_until):
+        retry = int(float(locked_until) - _time.time()) + 1
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Too many failed login attempts — login is locked. "
+                f"Retry in {retry} seconds."
+            ),
+            headers={"Retry-After": str(retry)},
+        )
     if not verify_password(req.password):
+        safety_store.record_login_failure(
+            max_failures=max_failures,
+            lockout_seconds=lockout_minutes * 60,
+            now_epoch=_time.time(),
+        )
         raise HTTPException(status_code=401, detail="Wrong password.")
+    safety_store.clear_login_failures()
     params = session_cookie_params()
     response.set_cookie(
         key="trading_ai_session",
@@ -540,6 +641,27 @@ def auth_me() -> dict:
     """Ask "am I logged in?" — 200 with a valid session cookie, 401
     without one. The frontend shell calls this on mount."""
     return {"authenticated": True}
+
+
+# ---------------------------------------------------------------- safety
+# Step 6 kill switch: env (TRADING_KILL_SWITCH) forces STOP_TRADING
+# regardless of the UI; the UI toggle persists in app_meta. Both
+# block new entries only — open-trade management always works.
+
+@app.get("/safety/status", dependencies=[Depends(require_auth)])
+def safety_status(
+    safety_store: SafetyStore = Depends(get_safety_store),
+) -> dict:
+    return _kill_switch(safety_store)
+
+
+@app.post("/safety/kill-switch", dependencies=[Depends(require_auth)])
+def set_kill_switch(
+    req: KillSwitchRequest,
+    safety_store: SafetyStore = Depends(get_safety_store),
+) -> dict:
+    safety_store.set_kill_switch_ui(req.enabled)
+    return _kill_switch(safety_store)
 
 
 # ---------------------------------------------------------------- risk
@@ -1375,7 +1497,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg"}
 
 
-@app.post("/analysis/screenshot", dependencies=[Depends(require_auth)])
+@app.post("/analysis/screenshot", dependencies=[Depends(require_auth), Depends(analysis_rate_limit)])
 async def analyse_screenshot(
     file: UploadFile = File(...),
     strategy_id: str | None = Form(default=None),
@@ -1397,6 +1519,7 @@ async def analyse_screenshot(
     scorecard_store: ScorecardStore = Depends(get_scorecard_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
+    safety_store: SafetyStore = Depends(get_safety_store),
 ) -> dict:
     """Analyse one chart screenshot against a trading plan.
 
@@ -1523,6 +1646,10 @@ async def analyse_screenshot(
         open_trade=context["open_trade"],
         news=evaluate_for_plan(
             plan, structured.symbol, service=news_service
+        ),
+        kill_switch_reason=(
+            kill_switch_reason(_kill_switch(safety_store))
+            if _kill_switch(safety_store)["kill_switch"] else None
         ),
     )
     reading = final["reading"]
@@ -1718,7 +1845,7 @@ async def analyse_screenshot(
     }
 
 
-@app.post("/analysis/multi-timeframe", dependencies=[Depends(require_auth)])
+@app.post("/analysis/multi-timeframe", dependencies=[Depends(require_auth), Depends(analysis_rate_limit)])
 async def analyse_multi_timeframe(
     files: list[UploadFile] = File(...),
     timeframes: list[str] = Form(...),
@@ -1743,6 +1870,7 @@ async def analyse_multi_timeframe(
     scorecard_store: ScorecardStore = Depends(get_scorecard_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
+    safety_store: SafetyStore = Depends(get_safety_store),
 ) -> dict:
     """Analyse several charts of one instrument, top-down, in one call.
 
@@ -1949,6 +2077,10 @@ async def analyse_multi_timeframe(
         open_trade=context["open_trade"],
         news=evaluate_for_plan(
             plan, structured.symbol, service=news_service
+        ),
+        kill_switch_reason=(
+            kill_switch_reason(_kill_switch(safety_store))
+            if _kill_switch(safety_store)["kill_switch"] else None
         ),
     )
     reading = final["reading"]
@@ -2796,6 +2928,7 @@ def monitoring_tick(
     news_service: NewsCalendarService = Depends(get_news_service_dep),
     scorecard_store: ScorecardStore = Depends(get_scorecard_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+    safety_store: SafetyStore = Depends(get_safety_store),
 ) -> dict:
     """Feed one observation to a session and advance the loop.
 
@@ -2897,6 +3030,39 @@ def monitoring_tick(
                 ) from exc
             price = quote.price
 
+    # Step 6 trailing candles: bridge payload wins, else OANDA
+    # server-side (closed candles only), else none — the monitor
+    # keeps the stop and says trailing is unavailable.
+    tick_candles = None
+    candle_source = None
+    if req.candles_json:
+        try:
+            parsed = parse_candles_json(req.candles_json)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if parsed and parsed["candles"]:
+            tick_candles = [
+                c for c in parsed["candles"] if c.complete is not False
+            ]
+            candle_source = "MT5 bridge candles"
+    if (
+        tick_candles is None
+        and oanda_feed is not None
+        and session.state in (
+            MonitoringState.IN_TRADE, MonitoringState.MANAGING
+        )
+        and (session.trade or {}).get("partial_taken")
+    ):
+        try:
+            fetched = oanda_feed.recent_candles(
+                session.instrument, session.timeframe, limit=100
+            )
+            if fetched:
+                tick_candles = fetched
+                candle_source = "OANDA candles"
+        except Exception:
+            tick_candles = None  # honest unavailable, never invented
+
     obs = TickObservation(
         price=price,
         conditions=conditions,
@@ -2909,16 +3075,25 @@ def monitoring_tick(
         vision_conflicts_feed=req.vision_conflicts_feed,
         instrument_identifiable=req.instrument_identifiable,
         invalidation=invalidation,
+        candles=tick_candles,
+        candle_source=candle_source,
     )
 
     prev_state = session.state
     prev_trade = dict(session.trade) if session.trade else None
     prev_log_len = len(session.instruction_log)
+    kill = _kill_switch(safety_store)
+    _, daily_net_r = day_totals(journal_store.list(limit=200), plan.name)
+    loss = daily_loss_status(plan, daily_net_r)
     updated = monitoring.advance(
         session, plan, obs, linked,
         news=evaluate_for_plan(
             plan, session.instrument, service=news_service
         ),
+        kill_switch_reason=(
+            kill_switch_reason(kill) if kill["kill_switch"] else None
+        ),
+        daily_loss_reason=loss["reason"] if loss["breached"] else None,
     )
     _sync_trade_plan_with_session(
         updated, prev_state, prev_trade, trade_plan_store
@@ -3073,7 +3248,9 @@ def confirm_monitoring_entry(
     store: StrategyStore = Depends(get_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    journal_store: JournalStore = Depends(get_journal_store),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
+    safety_store: SafetyStore = Depends(get_safety_store),
 ) -> dict:
     """Trader confirms the instructed entry: CONFIRMATION -> IN_TRADE.
 
@@ -3091,6 +3268,10 @@ def confirm_monitoring_entry(
     plan = store.get(session.strategy_id)
     if plan is not None:
         _news_block_or_409(plan, session.instrument, news_service)
+    # Step 6: kill switch / daily loss re-checked at entry moment.
+    block = _entry_block_reason(plan, journal_store, safety_store)
+    if block:
+        raise HTTPException(status_code=409, detail=block)
     try:
         updated = monitoring.confirm_entry(session)
     except ValueError as exc:
@@ -3110,6 +3291,7 @@ def took_trade(
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
     journal_store: JournalStore = Depends(get_journal_store),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
+    safety_store: SafetyStore = Depends(get_safety_store),
 ) -> dict:
     """Trader took the instructed entry in their broker (Feature 11).
 
@@ -3133,6 +3315,9 @@ def took_trade(
         plan = store.get(session.strategy_id)
         if plan is not None:
             _news_block_or_409(plan, session.instrument, news_service)
+        block = _entry_block_reason(plan, journal_store, safety_store)
+        if block:
+            raise HTTPException(status_code=409, detail=block)
         try:
             updated = monitoring.confirm_entry(session)
         except ValueError as exc:
@@ -3674,7 +3859,7 @@ def get_voice_session(
     return _load_voice_session(session_id, voice_store).model_dump(mode="json")
 
 
-@app.post("/voice/sessions/{session_id}/turns", dependencies=[Depends(require_auth)])
+@app.post("/voice/sessions/{session_id}/turns", dependencies=[Depends(require_auth), Depends(voice_rate_limit)])
 async def voice_turn(
     session_id: str,
     file: UploadFile = File(...),
@@ -3747,7 +3932,7 @@ async def voice_turn(
     )
 
 
-@app.post("/voice/sessions/{session_id}/commands", dependencies=[Depends(require_auth)])
+@app.post("/voice/sessions/{session_id}/commands", dependencies=[Depends(require_auth), Depends(voice_rate_limit)])
 async def voice_text_command(
     session_id: str,
     req: VoiceCommandRequest,
@@ -3816,7 +4001,7 @@ def delete_voice_session(
     journal_store.clear_voice_link(session_id)
 
 
-@app.post("/voice/speak", dependencies=[Depends(require_auth)])
+@app.post("/voice/speak", dependencies=[Depends(require_auth), Depends(voice_rate_limit)])
 async def speak_instruction(
     req: SpeakRequest,
     provider: VoiceProvider | None = Depends(get_voice_provider_dep),

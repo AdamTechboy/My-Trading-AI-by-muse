@@ -32,11 +32,15 @@ Resolution rules (exactly as implemented in :func:`resolve_call`)
   or whose bar has not closed by ``now``, is excluded.
 * **Management** mirrors the app's own rules (backtest + monitoring
   loop): 50% partial at TP1 with the stop moved to breakeven
-  (effective from the bar *after* the partial), remainder to TP2
-  or the breakeven stop. With only one target, TP1 is the full
-  exit. ``first_hit`` records which of TP1 / TP2 / SL was reached
-  first (TP2 in the same bar as TP1 still records TP1 first — price
-  crossed TP1 to get there).
+  (effective from the bar *after* the partial), then the Step 6
+  trailing stop behind confirmed LTF swings
+  (``trailing.trailed_stop``, the same shared rule; updated at a
+  bar's close, effective the next bar), remainder to TP2 or the
+  trailed stop. With only one target, TP1 is the full exit.
+  ``first_hit`` records which of TP1 / TP2 / SL was reached first
+  (TP2 in the same bar as TP1 still records TP1 first — price
+  crossed TP1 to get there). The stop path is recorded on the
+  resolved call (``stop_path``).
 * **Same-bar ambiguity is pessimistic.** A bar touching both the
   stop and a target resolves as the stop first (``sl`` before any
   partial, ``tp1_then_stop`` after one). Intrabar order is
@@ -49,7 +53,8 @@ Resolution rules (exactly as implemented in :func:`resolve_call`)
   time, so the gap is scored by where it lands against stop/target.
 * **R** is measured against the planned risk distance
   ``|entry - stop_loss|``: a plain stop-out is exactly -1.0R,
-  TP1-then-breakeven is ``0.5 * R(TP1)``, TP2 is
+  TP1-then-breakeven is ``0.5 * R(TP1)`` (TP1-then-trailed-stop
+  adds ``0.5 * R(trailed stop)``), TP2 is
   ``0.5 * R(TP1) + 0.5 * R(TP2)`` (single-target TP1 is ``R(TP1)``).
 * **Expiry.** A call that has not finally resolved within
   ``expiry_bars`` eligible closed bars (default
@@ -80,6 +85,8 @@ from datetime import datetime, timedelta, timezone
 
 from feed import Candle
 from performance import session_for_time
+from risk_engine import pip_size_for_symbol
+from trailing import trailed_stop
 
 #: Bars a call gets to resolve before it expires (entry timeframe).
 DEFAULT_EXPIRY_BARS = 100
@@ -362,6 +369,10 @@ def resolve_call(
     partial_taken = False
     partial_r = 0.0
     first_hit: str | None = None
+    # Stop in force, updated at bar closes after TP1 (breakeven,
+    # then trailing). stop_path records every move (Step 6).
+    current_stop = stop_f
+    stop_path: list[dict] = []
 
     def finish(
         outcome: str,
@@ -388,6 +399,8 @@ def resolve_call(
                     (resolved_at - called_at).total_seconds()
                 ),
                 "resolution_source": source,
+                "stop_path": stop_path,
+                "final_stop_loss": current_stop,
                 "unresolved_reason": None,
                 "last_resolution_attempt_at": now.isoformat(),
                 "last_resolution_attempt_source": source,
@@ -397,8 +410,9 @@ def resolve_call(
 
     for index, (opened, bar) in enumerate(eligible[:expiry]):
         # The stop in force this bar: original SL before the TP1
-        # partial, breakeven (entry) from the bar after it.
-        stop = entry_f if partial_taken else stop_f
+        # partial; breakeven then trailed stop from the bar after
+        # it (moves happen at bar closes, below).
+        stop = current_stop
         stop_touched = (
             bar.low <= stop if direction == "BUY" else bar.high >= stop
         )
@@ -470,7 +484,33 @@ def resolve_call(
                 direction, entry_f, risk_distance, tp1_fill
             )
             # Breakeven stop applies from the next bar (see module
-            # docstring); this bar cannot also stop the remainder.
+            # docstring); this bar cannot also stop the remainder,
+            # and trailing starts the bar after that.
+            current_stop = entry_f
+            stop_path.append(
+                {"bar": index, "stop": entry_f,
+                 "reason": "breakeven at TP1 partial"}
+            )
+            continue
+        if partial_taken:
+            # Trailing update at this bar's close, effective next
+            # bar — shared rule, swings from eligible candles so
+            # far (no lookahead, no pre-call bars credited).
+            proposal = trailed_stop(
+                direction=direction,
+                current_stop=current_stop,
+                candles=[c for _, c in eligible[: index + 1]],
+                pip_size=pip_size_for_symbol(
+                    str(updated.get("instrument") or "")
+                ),
+            )
+            if proposal is not None:
+                current_stop = proposal.stop
+                stop_path.append(
+                    {"bar": index, "stop": proposal.stop,
+                     "reason": "trailing behind LTF swing "
+                               f"{proposal.swing_price}"}
+                )
 
     scanned = min(len(eligible), expiry)
     if len(eligible) >= expiry:
@@ -481,6 +521,8 @@ def resolve_call(
                 "first_hit": first_hit,
                 "hit_tp1": partial_taken,
                 "realised_partial_r": round(float(partial_r), 4),
+                "stop_path": stop_path,
+                "final_stop_loss": current_stop,
                 "bars_scanned": scanned,
                 "resolution_source": source,
                 "unresolved_reason": None,

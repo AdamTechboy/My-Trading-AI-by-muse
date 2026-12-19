@@ -760,6 +760,8 @@ export interface MonitoringSession {
     direction: string;
     entry: number;
     stop_loss: number;
+    original_stop_loss?: number;
+    trailing_stop?: number;
     take_profit: number;
     take_profit_2: number | null;
     invalidation: number;
@@ -826,6 +828,8 @@ export interface MonitoringTickInput {
   instrument_identifiable?: boolean;
   invalidation?: number | null;
   screenshot_analysis_id?: string | null;
+  // MT5 bridge candles for the Step 6 trailing stop.
+  candles_json?: string | null;
 }
 
 export async function createMonitoringSession(
@@ -1474,3 +1478,27 @@ export async function listBrokerPositions(
   return body.positions;
 }
 
+
+// ----------------------------------------------------------------------
+// Safety / kill switch (Step 6)
+// ----------------------------------------------------------------------
+
+export interface SafetyStatus {
+  kill_switch: boolean;
+  kill_switch_source: "env" | "ui" | null;
+  kill_switch_env_forced: boolean;
+  kill_switch_ui: boolean;
+}
+
+export async function getSafetyStatus(): Promise<SafetyStatus> {
+  return request<SafetyStatus>("/safety/status");
+}
+
+export async function setKillSwitch(
+  enabled: boolean
+): Promise<SafetyStatus> {
+  return request<SafetyStatus>("/safety/kill-switch", {
+    method: "POST",
+    body: JSON.stringify({ enabled }),
+  });
+}

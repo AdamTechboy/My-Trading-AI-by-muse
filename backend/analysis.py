@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -126,6 +127,8 @@ ANALYSIS_STATUSES = (
 )
 
 #: Statuses that propose a new entry.
+LAGOS_TZ = ZoneInfo("Africa/Lagos")
+
 ENTRY_STATUSES = ("ENTER_BUY", "ENTER_SELL")
 
 #: Statuses that manage an open trade (never a new entry).
@@ -477,12 +480,17 @@ def day_totals(
     """(closed trades today, net R today) for one strategy.
 
     From journal entries: only ``status == "closed"`` entries whose
-    ``closed_at`` (falling back to ``created_at``) falls on today's
-    UTC date, matching ``strategy_name`` exactly. Net R is the sum
-    of ``outcome_r`` — a losing day nets negative. This is what the
+    ``closed_at`` (falling back to ``created_at``) falls on today,
+    matching ``strategy_name`` exactly. Net R is the sum of
+    ``outcome_r`` — a losing day nets negative. This is what the
     hard guards compare against the plan's daily limits.
+
+    The day boundary is **Africa/Lagos** (Step 6): the trader's
+    day, not UTC's. A trade closed at 23:30 UTC is 00:30 Lagos
+    the next day and counts tomorrow. Naive timestamps are read
+    as UTC (that is how the journal writes them).
     """
-    day = today or datetime.now(timezone.utc).date()
+    day = today or datetime.now(LAGOS_TZ).date()
     trades = 0
     net_r = 0.0
     for entry in entries:
@@ -495,7 +503,9 @@ def day_totals(
             when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
         except ValueError:
             continue
-        if when.date() != day:
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if when.astimezone(LAGOS_TZ).date() != day:
             continue
         trades += 1
         outcome = entry.get("outcome_r")
@@ -504,6 +514,30 @@ def day_totals(
         ):
             net_r += float(outcome)
     return trades, round(net_r, 2)
+
+def daily_loss_status(
+    plan: TradingPlan, daily_net_r: float
+) -> dict:
+    """Daily loss limit verdict (Step 6), deterministic.
+
+    The limit is the plan's existing ``max_daily_loss_r``
+    (default 2.0R, trader-configured on the plan editor — never
+    silently invented here). Breached when today's net realised
+    R (Africa/Lagos day, closed journal trades) is at or beyond
+    ``-max_daily_loss_r``: exactly at the limit blocks.
+    """
+    breached = daily_net_r <= -plan.max_daily_loss_r
+    return {
+        "breached": breached,
+        "daily_net_r": daily_net_r,
+        "max_daily_loss_r": plan.max_daily_loss_r,
+        "reason": (
+            f"daily loss limit reached: net {daily_net_r:+.2f}R "
+            f"today vs -{plan.max_daily_loss_r}R limit "
+            "(Africa/Lagos day) — no new entries today"
+            if breached else None
+        ),
+    }
 
 
 # ----------------------------------------------------------------------
@@ -815,6 +849,7 @@ def apply_hard_guards(
     plan: TradingPlan,
     open_trade: dict | None,
     news: NewsGuardResult | None = None,
+    kill_switch_reason: str | None = None,
 ) -> tuple[str, list[str]]:
     """Override the model's status wherever a guard fires.
 
@@ -843,6 +878,13 @@ def apply_hard_guards(
     """
     reasons: list[str] = []
     final = status
+
+    # Kill switch (Step 6): blocks ENTER and GET_READY outright as
+    # STOP_TRADING. Management statuses for an open trade are
+    # untouched — the switch never abandons a live position.
+    if kill_switch_reason and status in (*ENTRY_STATUSES, "GET_READY"):
+        reasons.append(f"guard: {kill_switch_reason}")
+        final = "STOP_TRADING"
 
     if direction in ("BUY", "SELL") and _htf_conflicts(
         direction, highest_bias
@@ -881,8 +923,11 @@ def apply_hard_guards(
                 )
                 final = "STOP_TRADING"
         elif status in (*ENTRY_STATUSES, "GET_READY"):
+            # GET_READY is downgraded too (documented Step 6): at
+            # the daily limit there is nothing to get ready for.
             reasons.append(f"guard: {detail} — no new entries today")
-            final = "WAIT"
+            if final != "STOP_TRADING":
+                final = "WAIT"
 
     if news is not None and news.blocked:
         if open_trade is not None:
@@ -907,6 +952,7 @@ def apply_hard_guards(
         final = "WAIT"
 
     if reasons and final == status and status in ENTRY_STATUSES:
+        # (final == status excludes the kill-switch STOP_TRADING)
         # A guard fired (HTF conflict) but nothing above moved the
         # status yet: an ENTER call against the higher timeframe is
         # WAIT, not an entry.
@@ -952,6 +998,7 @@ def finalise_structured(
     daily_net_r: float = 0.0,
     open_trade: dict | None = None,
     news: NewsGuardResult | None = None,
+    kill_switch_reason: str | None = None,
 ) -> dict:
     """Turn a structured answer into the final verdict and numbers.
 
@@ -1027,6 +1074,7 @@ def finalise_structured(
         plan=plan,
         open_trade=open_trade,
         news=news,
+        kill_switch_reason=kill_switch_reason,
     )
     # Reasons are status-aware: the legacy checklist reasons
     # describe why there is no *new* entry, which is noise when the

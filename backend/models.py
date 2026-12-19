@@ -458,6 +458,17 @@ class MonitoringTickRequest(BaseModel):
     instrument_identifiable: bool = True
     invalidation: float | None = None
     screenshot_analysis_id: str | None = None
+    # MT5 bridge candles (Step 6 trailing stop): same payload shape
+    # analysis calls accept. When absent, the backend tries OANDA
+    # candles server-side; with neither, the stop is kept and the
+    # instruction says trailing is unavailable.
+    candles_json: str | None = None
+
+
+class KillSwitchRequest(BaseModel):
+    """UI kill-switch toggle (Step 6). Env forcing overrides it."""
+
+    enabled: bool
 
 
 class CloseTradeRequest(BaseModel):

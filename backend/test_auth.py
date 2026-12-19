@@ -129,7 +129,8 @@ def _protected_routes() -> list:
             if (method, route.path) in _PUBLIC:
                 continue
             routes.append((method, route.path))
-    assert len(routes) == 58, f"expected 58 protected routes, got {len(routes)}"
+    # 58 before Step 6 + GET /safety/status + POST /safety/kill-switch
+    assert len(routes) == 60, f"expected 60 protected routes, got {len(routes)}"
     return routes
 
 
@@ -143,7 +144,12 @@ def _request(client, method, path):
 def test_health_stays_public(client):
     resp = client.get("/health")
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "ok"
+    # Step 6 health: ok/degraded with component checks, always 200
+    # (optional providers unconfigured in tests = degraded, not down).
+    body = resp.json()
+    assert body["status"] in ("ok", "degraded")
+    assert body["checks"]["auth"] == "configured"
+    assert "kill_switch" in body["checks"]
 
 
 def test_login_success_sets_cookie(client):

@@ -43,9 +43,12 @@ in dev. One record per analysis; re-capture never double-counts.
   at or after the call timestamp. The bar already forming at
   call time is excluded — it contains pre-call price action.
 - **Management** mirrors the app: 50% partial at TP1, stop to
-  breakeven from the next bar, remainder to TP2 or the breakeven
-  stop. One target only → TP1 is the full exit. `first_hit`
-  records which of TP1 / TP2 / SL came first.
+  breakeven from the next bar, then the Step 6 trailing stop
+  behind confirmed LTF swings (shared `trailing.trailed_stop`,
+  updated at bar close, effective next bar; `stop_path`
+  recorded), remainder to TP2 or the trailed stop. One target
+  only → TP1 is the full exit. `first_hit` records which of
+  TP1 / TP2 / SL came first. See docs/HARDENING.md.
 - **Same-bar ambiguity is pessimistic:** a bar touching both the
   stop and a target resolves stop-first (`sl`, or
   `tp1_then_stop` after a partial).
@@ -53,7 +56,7 @@ in dev. One record per analysis; re-capture never double-counts.
   the open (worse than −1R); opening beyond a target fills that
   target at the open.
 - **R** is against planned risk `|entry − stop|`: plain
-  stop-out −1.0R; TP1-then-breakeven `0.5 × R(TP1)`;
+  stop-out −1.0R; TP1-then-breakeven `0.5 × R(TP1)` (trailed: + `0.5 × R(trailed stop)`);
   TP2 `0.5 × R(TP1) + 0.5 × R(TP2)`; single-target TP1 `R(TP1)`.
   Time to resolution is recorded in bars and seconds (to the
   resolving bar's close).

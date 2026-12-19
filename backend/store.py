@@ -319,6 +319,114 @@ class AiUsageStore:
 
 
 # ----------------------------------------------------------------------
+# Safety state (Step 6): kill-switch UI toggle + login lockout
+# ----------------------------------------------------------------------
+
+
+class SafetyStore:
+    """Persisted safety state, so restarts keep it.
+
+    Two documents in ``app_meta`` (Postgres when ``DATABASE_URL``
+    is set): ``kill_switch`` (the UI toggle — a restart must never
+    silently re-enable trading) and ``login_lockout`` (failed-login
+    count + lock expiry — a restart must not reset the lockout).
+    Legacy JSON-file mode mirrors the other stores for tests.
+    """
+
+    KILL_META_KEY = "kill_switch"
+    LOCKOUT_META_KEY = "login_lockout"
+
+    def __init__(
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
+    ) -> None:
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else _BACKEND_DIR / "data" / "runtime" / "safety.json"
+        )
+        self._kill: dict = {}
+        self._lockout: dict = {}
+        self._load()
+
+    def _load(self) -> None:
+        if self._repo is not None:
+            kill = self._repo.get_meta(self.KILL_META_KEY)
+            if isinstance(kill, dict):
+                self._kill = kill
+            lockout = self._repo.get_meta(self.LOCKOUT_META_KEY)
+            if isinstance(lockout, dict):
+                self._lockout = lockout
+            return
+        document = _read_json_document(self.runtime_path)
+        if document is not None:
+            if isinstance(document.get("kill_switch"), dict):
+                self._kill = document["kill_switch"]
+            if isinstance(document.get("login_lockout"), dict):
+                self._lockout = document["login_lockout"]
+
+    def _save(self) -> None:
+        if self._repo is not None:
+            self._repo.set_meta(self.KILL_META_KEY, self._kill)
+            self._repo.set_meta(self.LOCKOUT_META_KEY, self._lockout)
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {
+                "kill_switch": self._kill,
+                "login_lockout": self._lockout,
+            },
+            prefix="safety-",
+        )
+
+    # -- kill switch (UI toggle; env forcing lives in hardening) --
+    def kill_switch_ui(self) -> bool:
+        return bool(self._kill.get("enabled"))
+
+    def set_kill_switch_ui(self, enabled: bool) -> dict:
+        from datetime import datetime, timezone
+
+        self._kill = {
+            "enabled": bool(enabled),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._save()
+        return dict(self._kill)
+
+    # -- login lockout ---------------------------------------------
+    def login_lockout(self) -> dict:
+        """{failures, locked_until (epoch seconds or None)}."""
+        return {
+            "failures": int(self._lockout.get("failures") or 0),
+            "locked_until": self._lockout.get("locked_until"),
+        }
+
+    def record_login_failure(
+        self, *, max_failures: int, lockout_seconds: float,
+        now_epoch: float,
+    ) -> dict:
+        """Count a failure; lock when the limit is reached."""
+        failures = int(self._lockout.get("failures") or 0) + 1
+        locked_until = self._lockout.get("locked_until")
+        if failures >= max_failures:
+            locked_until = now_epoch + lockout_seconds
+            failures = 0  # fresh count after the lock expires
+        self._lockout = {
+            "failures": failures,
+            "locked_until": locked_until,
+        }
+        self._save()
+        return self.login_lockout()
+
+    def clear_login_failures(self) -> None:
+        self._lockout = {"failures": 0, "locked_until": None}
+        self._save()
+
+
+# ----------------------------------------------------------------------
 # Trade plans (Phase 3)
 # ----------------------------------------------------------------------
 

@@ -846,6 +846,12 @@ no service-role key and no anon key anywhere in the backend.
 | `ANTHROPIC_API_KEY` | — (required for Anthropic) | Anthropic API key |
 | `ANTHROPIC_MODEL` | — (required for Anthropic) | Anthropic vision model name, env only |
 | `AI_DAILY_COST_CAP` | — (unset = no cap) | Hard daily AI cost cap (USD estimate), checked before each call |
+| `TRADING_KILL_SWITCH` | — (unset = off) | `true` forces STOP_TRADING for new entries regardless of the UI toggle (Step 6, docs/HARDENING.md) |
+| `ANALYSIS_RATE_LIMIT_PER_MINUTE` | `30` | Analysis endpoint rate limit per client (429 + Retry-After) |
+| `VOICE_RATE_LIMIT_PER_MINUTE` | `60` | Voice endpoint rate limit per client |
+| `LOGIN_MAX_FAILED_ATTEMPTS` | `5` | Failed logins before lockout (persisted) |
+| `LOGIN_LOCKOUT_MINUTES` | `15` | Login lockout duration |
+| `API_DOCS_ENABLED` | — (dev on, prod off) | `true`/`false` override for /docs + /openapi.json |
 | `VOICE_STT_MODEL` | `whisper-1` | Speech-to-text model (shares `OPENAI_API_KEY`) |
 | `VOICE_TTS_MODEL` | `tts-1` | Text-to-speech model |
 | `VOICE_TTS_VOICE` | `alloy` | Text-to-speech voice |

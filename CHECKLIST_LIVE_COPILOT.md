@@ -1714,8 +1714,8 @@ empty afterwards.
   screenshots; all real-browser checks; all real-MT5-candle checks.
   (D2 was decided (a) 10 Dec 2026 and the live-OANDA-close journal
   item was removed with it — neither is open any more.)
-- Phase 1 remainder still open (kill-switch, rate limiting, docs
-  lockdown). The storage migration is DONE (Postgres step,
+- Phase 1 remainder DONE in Step 6 (kill-switch, daily loss limit,
+  rate limiting, docs lockdown, /health). The storage migration is DONE (Postgres step,
   pushed 10 Dec 2026, head e631c2f1); the Phase 1 plan's
   auth approach was superseded by D1.
 - Live screen-sharing/WebRTC frame sampling from the deployed app
@@ -1738,8 +1738,9 @@ empty afterwards.
 - The MT5 bridge is local-only (Windows PC + terminal); the
   deployed app cannot reach it and falls back to server-fetched
   OANDA candles for structure (Step 2), then screenshots.
-- The trailing stop is text-only: no code moves the stop after TP1
-  (audit finding, still open).
+- The trailing stop needs a confirmed pullback swing: a straight
+  run after TP1 with no pullback keeps the breakeven stop (Step 6
+  rule, docs/HARDENING.md).
 - The strategy registry / killzones / premium-discount evaluation
   are docs-only in places (rulebook text, not engine-enforced),
   except where the structure engine measures them from candles.
@@ -1845,6 +1846,56 @@ stands). Not proven: the real Chrome install prompt and
 home-screen launch on Techboy's phone against the deployed HTTPS
 site (Not done item 14).
 
+## Step 6 — Trailing stop + hardening ✅ done 19 Dec 2026
+
+Approved by Techboy 19 Dec 2026 ~20:44 WAT. Docs: `docs/HARDENING.md`.
+
+- Trailing stop: one shared deterministic rule
+  (`backend/trailing.py:trailed_stop`) in monitor + backtest +
+  scorecard. TP1 partial → breakeven exactly at entry; from the
+  next bar/tick trail 2 pips beyond the latest confirmed LTF swing
+  (existing structure engine, 2-bar lookback, no lookahead),
+  favour-only, no candles = keep stop and say so. Monitor emits
+  MOVE_SL with exact price (frontend formatter precision), never
+  an order; candle source bridge `candles_json` on tick (frontend
+  live loop sends it) else OANDA closed candles. Backtest records
+  `stop_path`/`final_stop_loss`, gap-through-stop exits at open
+  (scorecard parity); scorecard R now TP1-then-trailed-stop with
+  `stop_path` recorded. Monitor outcome R fixed to original risk
+  distance after breakeven/trailing moves.
+- Kill switch: `TRADING_KILL_SWITCH` env forces STOP_TRADING
+  regardless of UI; UI toggle (Monitoring tab, STOP TRADING banner)
+  persists in Postgres `app_meta` via `SafetyStore`. Blocks
+  ENTER/GET_READY (analysis, monitoring setups, confirm/took 409);
+  open-trade management never blocked. `GET /safety/status`,
+  `POST /safety/kill-switch`.
+- Daily loss limit: existing plan `max_daily_loss_r` (default 2.0R,
+  plan editor) enforced at guard; day boundary fixed UTC →
+  Africa/Lagos; at-limit blocks, GET_READY downgraded too
+  (documented); confirm/took re-check 409; management unaffected.
+- Rate limiting: analysis 30/min, voice 60/min per client
+  (`ANALYSIS_RATE_LIMIT_PER_MINUTE` / `VOICE_RATE_LIMIT_PER_MINUTE`),
+  429 + Retry-After; monitor cadence max ~7.5/min so 4x headroom;
+  ticks not limited. Login lockout 5 failures → 15 min
+  (`LOGIN_MAX_FAILED_ATTEMPTS` / `LOGIN_LOCKOUT_MINUTES`),
+  persisted, correct password refused during lock.
+- Docs lockdown: /docs, /redoc, /openapi.json 404 in production;
+  `API_DOCS_ENABLED` override, dev on by default.
+- /health: database/auth/feed/calendar/ai_primary/ai_second/
+  kill_switch statuses only, no secrets/model names, cached DB
+  ping, degraded still 200.
+- Evidence: backend **674 passed + 16 skipped** (651 baseline + 23
+  new `test_step6_hardening.py`: trailing BUY/SELL/never-loosens/
+  no-candles, monitor MOVE_SL exact price, backtest parity + gap,
+  scorecard trailing R + same-bar pessimism, kill env>UI/persist/
+  blocks-entry-not-management, daily-loss Lagos boundary/at-limit,
+  rate 429s + login lockout persist, docs prod/dev, health
+  no-secrets); frontend **156/156** (154 + 2 safety), `tsc` clean,
+  `next build` passes. Auth route inventory updated 58 → 60.
+- Not proven live: production behaviour without Render env
+  (DATABASE_URL/OANDA/model keys still open, Not done item 12);
+  real-phone kill-switch toggle + MOVE_SL on a live trade.
+
 ## Not done
 
 1. **Production login (Render env vars).** The login works locally
@@ -1884,11 +1935,9 @@ site (Not done item 14).
    hand-checked chart (Feature 8); backtest on real MT5 candles
    (Feature 12). Next step: Techboy's Windows PC + MT5 terminal +
    bridge running; pull candles via the bridge and compare by eye.
-6. **Trailing stop is text-only.** No code moves the stop after
-   TP1, in the monitor or the backtest (audit finding). Next step:
-   decide the trailing rule (behind LTF structure, per the
-   rulebook) and implement it in the monitoring loop + backtest
-   with tests, or explicitly document it as out of scope.
+6. ~~**Trailing stop is text-only.**~~ **DONE 19 Dec 2026
+   (Step 6).** Shared trailing rule in monitor + backtest +
+   scorecard, MOVE_SL exact price, docs/HARDENING.md.
 7. ~~**OANDA feed adapter not wired.**~~ **DONE 11 Dec 2026
     (Step 2).** `backend/feed.py` now has the OANDA v20
     read-only provider (pricing/instruments/candles only);

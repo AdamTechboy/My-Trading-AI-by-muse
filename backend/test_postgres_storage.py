@@ -308,7 +308,9 @@ def test_app_starts_in_dev_without_database_url():
     with TestClient(main.app) as client:
         resp = client.get("/health")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "ok"
+    # Step 6 health: degraded (optional providers unconfigured)
+    # is still a successful start, always HTTP 200.
+    assert resp.json()["status"] in ("ok", "degraded")
 
 
 # ----------------------------------------------------------------------

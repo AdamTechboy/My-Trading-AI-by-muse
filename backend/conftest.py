@@ -36,7 +36,8 @@ import main
 from auth import require_auth
 from news_calendar import FixtureCalendarProvider, NewsCalendarService
 from repositories import MemoryRepository
-from store import AiUsageStore, ScorecardStore
+from hardening import reset_rate_limiters
+from store import AiUsageStore, SafetyStore, ScorecardStore
 
 
 @pytest.fixture(autouse=True)
@@ -74,8 +75,21 @@ def _test_auth_config():
     main.app.dependency_overrides[main.get_scorecard_store] = lambda: (
         scorecard_store
     )
+    # Step 6 hardening: fresh safety state (kill switch off, no
+    # login lockout) and clear rate windows per test, so env or a
+    # previous test cannot leak a block into unrelated tests.
+    # Step 6 tests set the env / toggle explicitly.
+    os.environ.pop("TRADING_KILL_SWITCH", None)
+    os.environ.pop("API_DOCS_ENABLED", None)
+    safety_store = SafetyStore(repo=MemoryRepository())
+    main.app.dependency_overrides[main.get_safety_store] = lambda: (
+        safety_store
+    )
+    reset_rate_limiters()
     yield
     main.app.dependency_overrides.pop(require_auth, None)
     main.app.dependency_overrides.pop(main.get_news_service_dep, None)
     main.app.dependency_overrides.pop(main.get_ai_usage_store, None)
     main.app.dependency_overrides.pop(main.get_scorecard_store, None)
+    main.app.dependency_overrides.pop(main.get_safety_store, None)
+    reset_rate_limiters()

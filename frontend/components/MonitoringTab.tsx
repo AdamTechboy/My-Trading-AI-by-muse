@@ -16,6 +16,8 @@ import {
   getAiUsageToday,
   getMonitoringSession,
   getNewsEvents,
+  getSafetyStatus,
+  setKillSwitch,
   listAnalyses,
   listJournal,
   listMonitoringSessions,
@@ -44,6 +46,11 @@ import {
 } from "../lib/multi-timeframe";
 import { analysisCandles } from "../lib/analysis-candles";
 import { aiUsageLabel } from "../lib/ai-usage";
+import {
+  killSwitchBanner,
+  killSwitchToggleLabel,
+  type SafetyStatus,
+} from "../lib/safety";
 import {
   formatLagosTime,
   isNewsUnavailable,
@@ -105,6 +112,9 @@ export default function MonitoringTab() {
   // AI spend counter (Step 4): today's estimated cost + daily cap.
   const [aiUsage, setAiUsage] = useState<AiUsageToday | null>(null);
   const [aiUsageError, setAiUsageError] = useState<string | null>(null);
+  // Kill switch (Step 6): backend is source of truth.
+  const [safety, setSafety] = useState<SafetyStatus | null>(null);
+  const [safetyError, setSafetyError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
 
   // Start-session form.
@@ -353,6 +363,36 @@ export default function MonitoringTab() {
     refreshAiUsage();
   }, [refreshAiUsage]);
 
+  const refreshSafety = useCallback(() => {
+    getSafetyStatus()
+      .then((body) => {
+        setSafety(body);
+        setSafetyError(null);
+      })
+      .catch((err) => {
+        setSafetyError(
+          err instanceof Error ? err.message : "Safety status failed."
+        );
+      });
+  }, []);
+  useEffect(() => {
+    refreshSafety();
+  }, [refreshSafety]);
+
+  const toggleKillSwitch = () => {
+    if (!safety || safety.kill_switch_env_forced) return;
+    setKillSwitch(!safety.kill_switch_ui)
+      .then((body) => {
+        setSafety(body);
+        setSafetyError(null);
+      })
+      .catch((err) => {
+        setSafetyError(
+          err instanceof Error ? err.message : "Kill switch failed."
+        );
+      });
+  };
+
   // The interval reads the session through a ref so it never works
   // on a stale closure after the trader picks another session.
   useEffect(() => {
@@ -572,6 +612,7 @@ export default function MonitoringTab() {
             });
       const updated = await monitoringTick(session.id, {
         screenshot_analysis_id: result.id,
+        candles_json: candlesJson,
       });
       setSelected(updated);
       setSessions((prev) =>
@@ -1150,6 +1191,39 @@ export default function MonitoringTab() {
       </div>
 
       <div className="card">
+        <h3 style={{ marginTop: 0 }}>Kill switch</h3>
+        {killSwitchBanner(safety) && (
+          <StatusBanner
+            status="STOP_TRADING"
+            instruction={killSwitchBanner(safety) ?? ""}
+          />
+        )}
+        {safetyError && (
+          <p className="alert alert-error" role="alert">
+            Safety status unavailable — {safetyError}
+          </p>
+        )}
+        {!safety && !safetyError && <p>Loading safety status…</p>}
+        {safety && (
+          <>
+            <p style={{ fontSize: 14 }}>
+              {safety.kill_switch
+                ? "New entries are blocked. Open-trade management still works."
+                : "New entries allowed (all other guards still apply)."}
+            </p>
+            <button
+              type="button"
+              style={buttonStyle}
+              disabled={safety.kill_switch_env_forced}
+              onClick={toggleKillSwitch}
+            >
+              {killSwitchToggleLabel(safety)}
+            </button>
+          </>
+        )}
+      </div>
+
+      <div className="card">
         <h3 style={{ marginTop: 0 }}>AI spend today</h3>
         {aiUsageError && (
           <p style={{ color: "#b3261e" }}>
@@ -1373,8 +1447,12 @@ export default function MonitoringTab() {
                   <span className="stat-value">{formatPrice(selected.levels.entry, selected.instrument)}</span>
                 </div>
                 <div className="stat stat-sell">
-                  <span className="stat-label">Stop loss</span>
-                  <span className="stat-value">{formatPrice(selected.levels.stop_loss, selected.instrument)}</span>
+                  <span className="stat-label">
+                    {selected.trade?.trailing_stop
+                      ? "Stop loss (trailed)"
+                      : "Stop loss"}
+                  </span>
+                  <span className="stat-value">{formatPrice(selected.trade?.stop_loss ?? selected.levels.stop_loss, selected.instrument)}</span>
                 </div>
                 <div className="stat stat-buy">
                   <span className="stat-label">Take profit</span>

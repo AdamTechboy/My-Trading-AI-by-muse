@@ -31,8 +31,13 @@ How it works
 4. **Management** follows the Phase 3 rules exactly as the live
    monitoring loop applies them (``monitoring._advance_managing``):
    breakeven at +1R, a 50% partial at TP1 (which moves the stop loss
-   to entry), exit at the stop loss, at TP2 (not used here — the
-   backtest has one target), or on a close beyond invalidation.
+   to entry), then the Step 6 trailing stop behind confirmed LTF
+   swings (``trailing.trailed_stop`` — the same shared rule the
+   live monitor and scorecard use; a trailed stop applies from
+   the NEXT bar), exit at the stop loss, at TP2 (not used here —
+   the backtest has one target), or on a close beyond
+   invalidation. A gap through the stop exits at the bar open,
+   worse than the stop, exactly as scorecard resolution does.
    One difference, documented: the loop checks triggers against the
    tick price (a close); the backtest checks them against each bar's
    high/low (a wick through the stop really does stop you out), and
@@ -83,6 +88,7 @@ from structure import (
     StructureState,
     _detect_bar,
 )
+from trailing import trailed_stop
 
 # Conditions the engine knows how to detect from candles. Any other
 # condition key in a plan is reported as unevaluated — it can never
@@ -275,6 +281,9 @@ class _OpenTrade:
     partial_price: float | None = None
     breakeven_moved: bool = False
     current_stop_loss: float = 0.0
+    # Every stop move, in order: {bar, stop, reason}. Additive
+    # record field so a run shows exactly how the stop trailed.
+    stop_path: list[dict] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.current_stop_loss == 0.0:
@@ -287,6 +296,7 @@ def _manage_bar(
     bar_index: int,
     pip_size: float,
     slippage_pips: float = 0.0,
+    history: list[Candle] | None = None,
 ) -> tuple[str | None, float | None]:
     """Apply the Phase 3 management rules to one bar.
 
@@ -301,7 +311,17 @@ def _manage_bar(
     sign = 1 if trade.direction == "BUY" else -1
     sl = trade.current_stop_loss
 
+    # Gap through the stop: the bar opens beyond it, exit at the
+    # open (worse than the stop) — same as scorecard resolution.
+    if (trade.direction == "BUY" and bar.open < sl) or (
+        trade.direction == "SELL" and bar.open > sl
+    ):
+        return "stop_loss", _adverse_exit(
+            trade.direction, bar.open, slippage_pips, pip_size
+        )
     # Stop loss hit (wick through it counts — it really stops you out).
+    # Checked before TP1: same-bar stop+target is pessimistic,
+    # stop first, consistent with scorecard resolution.
     if (trade.direction == "BUY" and bar.low <= sl) or (
         trade.direction == "SELL" and bar.high >= sl
     ):
@@ -326,7 +346,32 @@ def _manage_bar(
         trade.partial_price = trade.take_profit
         trade.breakeven_moved = True
         trade.current_stop_loss = trade.entry
+        trade.stop_path.append(
+            {"bar": bar_index, "stop": trade.entry,
+             "reason": "breakeven at TP1 partial"}
+        )
+        # Trailing starts from the NEXT bar — this bar cannot both
+        # take the partial and trail (scorecard parity).
         return None, None
+
+    # Trailing stop (Step 6, shared rule): after TP1, trail behind
+    # the latest confirmed swing in the history up to this bar.
+    # The new stop applies from the next bar.
+    if trade.partial_taken and history:
+        proposal = trailed_stop(
+            direction=trade.direction,
+            current_stop=trade.current_stop_loss,
+            candles=history,
+            pip_size=pip_size,
+        )
+        if proposal is not None:
+            trade.current_stop_loss = proposal.stop
+            trade.stop_path.append(
+                {"bar": bar_index, "stop": proposal.stop,
+                 "reason": "trailing behind LTF swing "
+                           f"{proposal.swing_price}"}
+            )
+            return None, None
 
     # Breakeven trigger: +1R in the trade's favour.
     breakeven_trigger = trade.entry + sign * trade.risk_pips * pip_size
@@ -336,6 +381,10 @@ def _manage_bar(
     if be_hit and not trade.breakeven_moved:
         trade.breakeven_moved = True
         trade.current_stop_loss = trade.entry
+        trade.stop_path.append(
+            {"bar": bar_index, "stop": trade.entry,
+             "reason": "breakeven at +1R"}
+        )
         return None, None
 
     return None, None
@@ -385,6 +434,8 @@ def _close_trade(
         "risk_amount": trade.risk_amount,
         "position_size_lots": trade.position_size_lots,
         "partial_taken": trade.partial_taken,
+        "final_stop_loss": trade.current_stop_loss,
+        "stop_path": list(trade.stop_path),
         "partial_price": trade.partial_price,
         "partial_r": partial_r,
         "fill_cost_pips": trade.fill_cost_pips,
@@ -494,7 +545,8 @@ def run_backtest(
         # --- Manage the open trade on this bar ----------------------
         if open_trade is not None:
             reason, exit_price = _manage_bar(
-                open_trade, bar, i, pip_size, slippage_pips
+                open_trade, bar, i, pip_size, slippage_pips,
+                history=candles[: i + 1],
             )
             if reason is not None and exit_price is not None:
                 trades.append(

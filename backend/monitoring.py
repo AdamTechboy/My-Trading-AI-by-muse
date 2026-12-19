@@ -60,9 +60,11 @@ from models import (
     TradePlan,
     TradingPlan,
 )
+from feed import Candle
 from news_calendar import NewsGuardResult
 from risk_engine import calculate_trade, pips_between
 from trade_plans import derive_management_rules
+from trailing import format_price, trailed_stop
 
 
 # Rules whose instructions are worth a notification (Phase 5):
@@ -73,6 +75,7 @@ MANAGEMENT_ALERT_RULES = frozenset(
     {
         "partial at first target (TP1)",
         "breakeven at +1R",
+        "trailing stop behind LTF structure (Step 6)",
         "stop loss hit",
         "invalidation hit",
         "second target (TP2) reached",
@@ -105,6 +108,12 @@ class TickObservation:
     vision_conflicts_feed: bool = False
     instrument_identifiable: bool = True
     invalidation: float | None = None
+    # Closed lower-timeframe candles for the trailing stop
+    # (Step 6), oldest first, from the MT5 bridge or OANDA.
+    # None = unavailable: the stop is kept and the instruction
+    # says so — a swing is never fabricated.
+    candles: list[Candle] | None = None
+    candle_source: str | None = None
 
 
 # ----------------------------------------------------------------------
@@ -275,6 +284,18 @@ def check_vetoes(
     return fatal, hold
 
 
+def _original_stop(trade: dict, pip_size: float) -> float:
+    """Planned stop for outcome-R maths (pre-breakeven/trailing)."""
+    original = trade.get("original_stop_loss")
+    if original is not None:
+        return float(original)
+    # Sessions stored before Step 6: reconstruct from risk pips.
+    sign = 1 if trade.get("direction") == "BUY" else -1
+    return float(trade["entry"]) - sign * float(
+        trade.get("risk_pips") or 0
+    ) * pip_size
+
+
 def outcome_in_r(
     direction: str,
     entry: float,
@@ -307,6 +328,8 @@ def advance(
     obs: TickObservation,
     trade_plan: TradePlan | None = None,
     news: NewsGuardResult | None = None,
+    kill_switch_reason: str | None = None,
+    daily_loss_reason: str | None = None,
 ) -> MonitoringSession:
     """Advance one session by one tick observation.
 
@@ -332,6 +355,31 @@ def advance(
     if obs.price is not None:
         session.last_price = obs.price
         session.price_simulated = session.feed_mode.value == "simulated"
+
+    # Kill switch / daily loss limit (Step 6): block NEW setups
+    # only. IN_TRADE / MANAGING fall through untouched — HOLD,
+    # MOVE_SL and EXIT management must keep working.
+    block_reason = kill_switch_reason or daily_loss_reason
+    if block_reason and session.state in (
+        MonitoringState.WATCHING,
+        MonitoringState.WAITING,
+        MonitoringState.CONFIRMATION,
+    ):
+        session.state = MonitoringState.WATCHING
+        _clear_setup(session)
+        session.reasons = [block_reason]
+        log_instruction(
+            session,
+            block_reason
+            if block_reason.startswith("STOP TRADING")
+            else f"STOP TRADING — {block_reason}",
+            rule=(
+                "kill switch" if kill_switch_reason
+                else "daily loss limit"
+            ),
+            reasons=[block_reason],
+        )
+        return session
 
     # Daily trade limit: blocks new setups, never abandons an open trade.
     limit_reached = session.trades_today >= plan.max_trades_per_day
@@ -639,6 +687,9 @@ def _advance_waiting(
         "direction": result.direction,
         "entry": result.entry,
         "stop_loss": result.stop_loss,
+        # Original stop: outcome R is always against the planned
+        # risk, even after breakeven/trailing moves stop_loss.
+        "original_stop_loss": result.stop_loss,
         "take_profit": result.take_profit,
         "take_profit_2": take_profit_2,
         "invalidation": invalidation,
@@ -828,7 +879,8 @@ def _advance_managing(
 
     def _exit(reason: str, rule: str) -> MonitoringSession:
         outcome = outcome_in_r(
-            direction, entry, stop_loss, price, session.pip_size
+            direction, entry, _original_stop(trade, session.pip_size),
+            price, session.pip_size,
         )
         session.state = MonitoringState.EXITED
         session.outcome_r = outcome
@@ -898,6 +950,59 @@ def _advance_managing(
             f"at TP1 ({take_profit}), and move the stop loss to "
             f"breakeven (entry {entry}).",
             rule="partial at first target (TP1)",
+        )
+        return session
+
+    # Trailing stop (Step 6): after the TP1 partial, trail behind
+    # the latest confirmed LTF swing (shared rule in trailing.py,
+    # same as backtest + scorecard). MOVE_SL is an instruction to
+    # the human with the exact price — never an order.
+    if trade.get("partial_taken"):
+        if obs.candles:
+            proposal = trailed_stop(
+                direction=direction,
+                current_stop=float(trade["stop_loss"]),
+                candles=obs.candles,
+                pip_size=session.pip_size,
+            )
+            if proposal is not None:
+                trade["stop_loss"] = proposal.stop
+                trade["trailing_stop"] = proposal.stop
+                trade["trailing_swing"] = proposal.swing_price
+                session.trade = trade
+                log_instruction(
+                    session,
+                    f"MOVE_SL — move the stop loss to "
+                    f"{format_price(proposal.stop, session.instrument)} "
+                    f"(trailing behind the latest "
+                    f"{'swing low' if direction == 'BUY' else 'swing high'} "
+                    f"at {format_price(proposal.swing_price, session.instrument)}"
+                    f"{', ' + obs.candle_source if obs.candle_source else ''}). "
+                    "The app never moves it for you — set it in "
+                    "your broker.",
+                    rule="trailing stop behind LTF structure (Step 6)",
+                    reasons=[
+                        f"trailed stop {proposal.stop} behind swing "
+                        f"{proposal.swing_price}"
+                    ],
+                )
+                return session
+            log_instruction(
+                session,
+                "Hold — trailing stop checked: no confirmed swing "
+                "improves on the current stop "
+                f"({format_price(float(trade['stop_loss']), session.instrument)}); "
+                "keeping it.",
+                rule="hold: no management rule triggered",
+            )
+            return session
+        log_instruction(
+            session,
+            "Hold — trailing stop unavailable: no lower-timeframe "
+            "candles this tick (bridge/OANDA), keeping the stop at "
+            f"{format_price(float(trade['stop_loss']), session.instrument)}. "
+            "No swing is invented without candles.",
+            rule="hold: no management rule triggered",
         )
         return session
 
@@ -1004,7 +1109,7 @@ def close_trade_by_trader(
     outcome = outcome_in_r(
         str(trade["direction"]),
         float(trade["entry"]),
-        float(trade["stop_loss"]),
+        _original_stop(trade, session.pip_size),
         exit_price,
         session.pip_size,
     )
