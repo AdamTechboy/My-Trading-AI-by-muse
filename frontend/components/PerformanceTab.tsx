@@ -122,29 +122,15 @@ export default function PerformanceTab() {
       </p>
 
       {error && (
-        <div
-          style={{
-            background: "#fde8e8",
-            border: "1px solid #e57373",
-            padding: 12,
-            borderRadius: 6,
-            marginBottom: 12,
-          }}
-        >
+        <div className="alert alert-error" role="alert">
           <strong>Could not load performance:</strong> {error}
         </div>
       )}
 
-      {!loaded && <p>Loading…</p>}
+      {!loaded && <p className="loading-note">Loading performance…</p>}
 
       {loaded && summary && summary.total_trades === 0 && !error && (
-        <div
-          style={{
-            border: "1px solid #ccc",
-            borderRadius: 8,
-            padding: 16,
-          }}
-        >
+        <div className="empty-state">
           <h3 style={{ marginTop: 0 }}>No trades logged yet</h3>
           <p>{summary.note}</p>
           <p style={{ fontSize: 14, color: "#555" }}>
@@ -157,14 +143,7 @@ export default function PerformanceTab() {
 
       {loaded && summary && summary.total_trades > 0 && (
         <div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
-              gap: 12,
-              marginBottom: 20,
-            }}
-          >
+          <div className="stat-grid">
             {[
               { label: "Trades", value: String(summary.total_trades) },
               { label: "Wins / Losses", value: `${summary.wins} / ${summary.losses}` },
@@ -180,24 +159,20 @@ export default function PerformanceTab() {
               },
               { label: "Open trades", value: String(summary.open_trades) },
             ].map((stat) => (
-              <div
-                key={stat.label}
-                style={{
-                  border: "1px solid #ccc",
-                  borderRadius: 8,
-                  padding: 12,
-                }}
-              >
-                <div style={{ fontSize: 12, color: "#555" }}>{stat.label}</div>
-                <div style={{ fontSize: 20, fontWeight: 700 }}>{stat.value}</div>
+              <div key={stat.label} className="stat">
+                <span className="stat-label">{stat.label}</span>
+                <span className="stat-value">{stat.value}</span>
               </div>
             ))}
           </div>
 
+          <div className="card card-quiet">
           <h3>Cumulative R</h3>
           <CumulativeRChart points={summary.cumulative_r} />
           <p style={{ fontSize: 13, color: "#555" }}>{summary.note}</p>
 
+          </div>
+          <div className="card card-quiet">
           <h3>By strategy</h3>
           {Object.keys(summary.by_strategy).length === 0 ? (
             <p style={{ fontSize: 14, color: "#555" }}>No breakdown yet.</p>
@@ -213,6 +188,8 @@ export default function PerformanceTab() {
             </ul>
           )}
 
+          </div>
+          <div className="card card-quiet">
           <h3>By instrument</h3>
           {Object.keys(summary.by_instrument).length === 0 ? (
             <p style={{ fontSize: 14, color: "#555" }}>No breakdown yet.</p>
@@ -228,6 +205,8 @@ export default function PerformanceTab() {
             </ul>
           )}
 
+          </div>
+          <div className="card card-quiet">
           <h3>By session</h3>
           <p style={{ fontSize: 13, color: "#555" }}>
             The trading session in effect when each trade was logged
@@ -248,6 +227,7 @@ export default function PerformanceTab() {
               ))}
             </ul>
           )}
+          </div>
         </div>
       )}
     </div>

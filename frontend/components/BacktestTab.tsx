@@ -260,13 +260,13 @@ export default function BacktestTab() {
       </p>
 
       {runError && (
-        <p style={{ color: "#d93025" }}>
+        <p className="alert alert-error" role="alert">
           <strong>Could not run the backtest:</strong> {runError}
         </p>
       )}
       <button
         type="button"
-        style={buttonStyle}
+        className="btn-primary btn-block"
         disabled={running}
         onClick={handleRun}
       >
@@ -274,14 +274,7 @@ export default function BacktestTab() {
       </button>
 
       {selected && (
-        <div
-          style={{
-            marginTop: 20,
-            border: "1px solid #ccc",
-            borderRadius: 8,
-            padding: 16,
-          }}
-        >
+        <div className="card">
           <h3 style={{ marginTop: 0 }}>
             Backtest: {selected.strategy_name} · {selected.instrument}{" "}
             {selected.timeframe}
@@ -382,17 +375,17 @@ export default function BacktestTab() {
       )}
 
       <div style={{ marginTop: 24 }}>
-        <h3>Past backtests</h3>
+        <details className="details-card">
+          <summary>Past backtests</summary>
+          <div className="details-body">
         {runsError && (
           <p style={{ color: "#d93025" }}>
             <strong>Could not load past backtests:</strong> {runsError}
           </p>
         )}
-        {!runsLoaded && <p>Loading…</p>}
+        {!runsLoaded && <p className="loading-note">Loading past backtests…</p>}
         {runsLoaded && runs.length === 0 && !runsError && (
-          <p style={{ fontSize: 14, color: "#555" }}>
-            No backtests yet. Run one above.
-          </p>
+          <p className="empty-state">No backtests yet. Run one above.</p>
         )}
         {runs.length > 0 && (
           <ul style={{ listStyle: "none", padding: 0 }}>
@@ -401,13 +394,8 @@ export default function BacktestTab() {
                 <button
                   type="button"
                   onClick={() => handleSelect(run)}
-                  style={{
-                    ...buttonStyle,
-                    width: "100%",
-                    textAlign: "left",
-                    background:
-                      selected?.id === run.id ? "#f1f3f4" : "#fff",
-                  }}
+                  aria-pressed={selected?.id === run.id}
+                  style={{ width: "100%", textAlign: "left", justifyContent: "flex-start" }}
                 >
                   <strong>{run.strategy_name}</strong> · {run.instrument}{" "}
                   {run.timeframe} · {run.candle_count} candles ·{" "}
@@ -419,6 +407,8 @@ export default function BacktestTab() {
             ))}
           </ul>
         )}
+          </div>
+        </details>
       </div>
     </div>
   );

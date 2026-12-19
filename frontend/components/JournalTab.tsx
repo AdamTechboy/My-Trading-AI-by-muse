@@ -1,5 +1,6 @@
 "use client";
 
+import { StatusBadge } from "./StatusBanner";
 import { useCallback, useEffect, useState } from "react";
 import {
   deleteJournalEntry,
@@ -100,15 +101,7 @@ export default function JournalTab() {
       </p>
 
       {error && (
-        <div
-          style={{
-            background: "#fde8e8",
-            border: "1px solid #e57373",
-            padding: 12,
-            borderRadius: 6,
-            marginBottom: 12,
-          }}
-        >
+        <div className="alert alert-error" role="alert">
           <strong>Could not load the journal:</strong> {error}
         </div>
       )}
@@ -136,9 +129,9 @@ export default function JournalTab() {
 
       <div style={{ marginTop: 8 }}>
         <h3>Logged trades</h3>
-        {!loaded && <p>Loading…</p>}
+        {!loaded && <p className="loading-note">Loading journal…</p>}
         {loaded && entries.length === 0 && !error && (
-          <p style={{ fontSize: 14, color: "#555" }}>
+          <p className="empty-state">
             No journal entries yet. Close a trade plan, let a
             monitoring session exit, log a trade by voice, or take
             a trade the AI called — it will appear here.
@@ -153,15 +146,10 @@ export default function JournalTab() {
                   onClick={() =>
                     setSelected(selected?.id === entry.id ? null : entry)
                   }
-                  style={{
-                    ...buttonStyle,
-                    width: "100%",
-                    textAlign: "left",
-                    background:
-                      selected?.id === entry.id ? "#f1f3f4" : "#fff",
-                  }}
+                  aria-pressed={selected?.id === entry.id}
+                  style={{ width: "100%", textAlign: "left", justifyContent: "flex-start" }}
                 >
-                  <strong>{entry.direction}</strong> {entry.instrument} ·{" "}
+                  <StatusBadge status={entry.direction} /> {entry.instrument} ·{" "}
                   {entry.timeframe ?? "—"} · {sourceLabel(entry)} ·{" "}
                   {entry.status === "closed" && entry.outcome_r !== null
                     ? `${entry.outcome_r > 0 ? "+" : ""}${entry.outcome_r}R`

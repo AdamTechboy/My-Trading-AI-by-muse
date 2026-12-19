@@ -13,6 +13,7 @@ import {
   type TradingPlan,
 } from "../lib/api";
 import { analysisCandles } from "../lib/analysis-candles";
+import { StatusBanner } from "./StatusBanner";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -36,11 +37,6 @@ const buttonStyle: React.CSSProperties = {
 const ACCEPTED_TYPES = ["image/png", "image/jpeg"];
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
-const VERDICT_STYLE: Record<string, React.CSSProperties> = {
-  BUY: { border: "2px solid #188038", background: "#e6f4ea" },
-  SELL: { border: "2px solid #d93025", background: "#fce8e6" },
-  "NO TRADE": { border: "2px solid #f9ab00", background: "#fef7e0" },
-};
 
 export default function AnalyseTab({
   onPlanCreated,
@@ -188,14 +184,7 @@ export default function AnalyseTab({
       </p>
 
       {planLoaded && activePlan && (
-        <p
-          style={{
-            background: "#e8f0fe",
-            border: "1px solid #1a73e8",
-            padding: 12,
-            borderRadius: 6,
-          }}
-        >
+        <p className="alert alert-info">
           <strong>Using active plan: {activePlan.name}</strong> —{" "}
           {activePlan.strategy}, minimum risk-to-reward 1:
           {activePlan.minimum_rr}, maximum account risk{" "}
@@ -204,14 +193,7 @@ export default function AnalyseTab({
         </p>
       )}
       {planLoaded && !activePlan && (
-        <p
-          style={{
-            background: "#fef7e0",
-            border: "1px solid #f9ab00",
-            padding: 12,
-            borderRadius: 6,
-          }}
-        >
+        <p className="alert alert-warning" role="alert">
           No active plan. Activate a plan on the Strategy tab first — the
           analysis checks the chart against your rules, and without a
           plan there is nothing to check against.
@@ -219,15 +201,7 @@ export default function AnalyseTab({
       )}
 
       {error && (
-        <div
-          style={{
-            background: "#fde8e8",
-            border: "1px solid #e57373",
-            padding: 12,
-            borderRadius: 6,
-            marginBottom: 12,
-          }}
-        >
+        <div className="alert alert-error" role="alert">
           <strong>
             {errorStatus === 503
               ? "Vision provider not configured:"
@@ -257,14 +231,15 @@ export default function AnalyseTab({
           pickFile(e.dataTransfer.files?.[0]);
         }}
         onClick={() => fileInputRef.current?.click()}
-        style={{
-          border: dragOver ? "2px dashed #1a73e8" : "2px dashed #999",
-          borderRadius: 8,
-          padding: 24,
-          textAlign: "center",
-          cursor: "pointer",
-          background: dragOver ? "#e8f0fe" : "#fafafa",
-          marginBottom: 12,
+        className={"dropzone" + (dragOver ? " is-drag-over" : "")}
+        role="button"
+        tabIndex={0}
+        aria-label="Choose a chart screenshot to analyse"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            fileInputRef.current?.click();
+          }
         }}
       >
         <input
@@ -284,7 +259,7 @@ export default function AnalyseTab({
           <p style={{ margin: 0 }}>
             Drag a chart screenshot here, or click to choose a file.
             <br />
-            <span style={{ fontSize: 13, color: "#555" }}>
+            <span className="dropzone-note">
               PNG or JPEG, max 10 MB. The image is sent to the backend for
               one analysis and is never stored.
             </span>
@@ -339,7 +314,7 @@ export default function AnalyseTab({
 
       <button
         type="button"
-        style={buttonStyle}
+        className="btn-primary btn-block"
         disabled={!file || analysing || !activePlan}
         onClick={handleAnalyse}
       >
@@ -352,30 +327,28 @@ export default function AnalyseTab({
       )}
 
       {result && (
-        <div
-          style={{
-            marginTop: 20,
-            borderRadius: 8,
-            padding: 16,
-            ...VERDICT_STYLE[result.verdict],
-          }}
-        >
-          <h3 style={{ marginTop: 0 }}>
-            Verdict: {result.verdict}
-            {result.verdict !== "NO TRADE" && ` ${result.direction}`}
-            {result.status ? ` — ${result.status}` : ""}
-          </h3>
+        <div className="card" style={{ display: "grid", gap: 14 }}>
+          <StatusBanner
+            status={
+              result.status ??
+              (result.verdict === "NO TRADE"
+                ? "WAIT"
+                : result.direction === "SELL"
+                  ? "ENTER_SELL"
+                  : "ENTER_BUY")
+            }
+            instruction={
+              result.spoken_instruction
+                ? `“${result.spoken_instruction}”`
+                : `Verdict: ${result.verdict}${result.verdict !== "NO TRADE" ? ` ${result.direction}` : ""}`
+            }
+          />
           <p>
             <strong>
               {result.instrument} · {result.timeframe}
             </strong>{" "}
             — {result.market_structure}
           </p>
-          {result.spoken_instruction && (
-            <p>
-              <strong>Say:</strong> “{result.spoken_instruction}”
-            </p>
-          )}
           {result.confidence_note && <p>{result.confidence_note}</p>}
           {result.structure ? (
             <p>
@@ -433,18 +406,35 @@ export default function AnalyseTab({
           {result.levels && result.risk ? (
             <>
               <h4>Levels (validated by the risk engine)</h4>
-              <ul>
-                <li>Entry: {result.levels.entry}</li>
-                <li>Stop loss: {result.levels.stop_loss}</li>
-                <li>Take profit: {result.levels.take_profit}</li>
-                <li>
-                  Risk: {result.risk.risk_pips} pips · Reward:{" "}
-                  {result.risk.reward_pips} pips
-                </li>
-                <li>Risk-to-reward: 1:{result.risk.risk_reward_ratio}</li>
-                <li>Risk amount: ${result.risk.risk_amount}</li>
-                <li>Position size: {result.risk.position_size_lots} lots</li>
-              </ul>
+              <div className="levels-grid">
+                <div className="stat stat-accent">
+                  <span className="stat-label">Entry</span>
+                  <span className="stat-value">{result.levels.entry}</span>
+                </div>
+                <div className="stat stat-sell">
+                  <span className="stat-label">Stop loss</span>
+                  <span className="stat-value">{result.levels.stop_loss}</span>
+                  <span className="stat-note">{result.risk.risk_pips} pips risk</span>
+                </div>
+                <div className="stat stat-buy">
+                  <span className="stat-label">Take profit</span>
+                  <span className="stat-value">{result.levels.take_profit}</span>
+                  <span className="stat-note">{result.risk.reward_pips} pips reward</span>
+                </div>
+                <div className="stat">
+                  <span className="stat-label">Risk-to-reward</span>
+                  <span className="stat-value">1:{result.risk.risk_reward_ratio}</span>
+                </div>
+                <div className="stat">
+                  <span className="stat-label">Risk amount</span>
+                  <span className="stat-value">${result.risk.risk_amount}</span>
+                </div>
+                <div className="stat stat-accent">
+                  <span className="stat-label">Position size</span>
+                  <span className="stat-value">{result.risk.position_size_lots}</span>
+                  <span className="stat-note">lots</span>
+                </div>
+              </div>
             </>
           ) : (
             <p>
@@ -457,7 +447,7 @@ export default function AnalyseTab({
             <div style={{ marginTop: 12 }}>
               <button
                 type="button"
-                style={buttonStyle}
+                className="btn-primary"
                 disabled={creatingPlan || createdPlan !== null}
                 onClick={handleCreatePlan}
               >

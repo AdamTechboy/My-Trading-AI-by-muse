@@ -1747,6 +1747,52 @@ empty afterwards.
   past performance is not a promise of future results; no win-rate
   guarantee anywhere.
 
+
+## Frontend complete style redesign ✅ done 19 Dec 2026 (visual/UX only)
+
+Authorised by Techboy 19 Dec 2026 after Step 5 landed. No backend,
+API-shape, trading-logic, guard or risk-number change; no Step 6/7
+work. Design system in `frontend/app/globals.css` (tokens: deep
+navy/black, electric blue/cyan accent, white text, orange/amber
+warnings only; shared card/button/input/badge/stat/table/alert/
+empty/loading styles; legacy inline colours harmonised onto the
+tokens) plus `frontend/components/StatusBanner.tsx` (one semantic
+mapping, colour never alone — BUY green, SELL red, WAIT amber,
+GET READY blue, STOP TRADING full-width red banner, HOLD neutral,
+MOVE STOP violet, TAKE PARTIAL orange, EXIT red, all text-labelled).
+Phone-first 360–430px: 48px tap targets, no horizontal scroll,
+sticky status/instruction bar on Monitoring, collapsible mobile
+menu with Log out reachable inside it, current tab shown in the
+header, tab count corrected to /11. Large tabular numerals for
+entry/stop/target/R/lots/AI spend; body text pairs checked WCAG AA
+(lowest 4.82:1). One primary action per screen; long intros,
+instruction log, past voice sessions and past backtests collapsed
+into `<details>` (text preserved, nothing deleted); notifications
+on their own card surface with labelled type badges. Every screen
+redesigned: login, Analyse (verdict banner + spoken instruction +
+levels grid), Monitoring (sticky bar, Upcoming events, AI spend
+stats), Strategy, Trade Plans, Risk (Approved/Vetoed banner +
+numbers grid, rate-needed warning kept), Journal, Performance,
+Backtest, Broker (read-only banner first, still no order UI),
+Voice (72px hold-to-talk), Scorecard (too-few-to-judge warning
+banner, unresolved badges), Notifications. Honest 503/unconfigured/
+fail-closed messages kept and restyled, never hidden. No predicted
+win-rate, no hard-coded model names, no keys in the client.
+
+Evidence: frontend `npm test` **140/140** (baseline preserved, no
+test changed), `npx tsc --noEmit` clean, `next build` passes.
+Visual verification with a mocked-API headless-Chromium harness
+(seeded plan/session/journal/scorecard/notifications): before
+screenshots of login + all 11 tabs at 390px and 3 desktop views;
+after screenshots of the same plus menu-open, selected Monitoring
+session (sticky GET READY bar + levels), notifications, risk
+result, trade-plan and journal detail — 15 before + 21 after in
+`redesign-screenshots/` (local only, not pushed). Layout audit on
+every shot: no horizontal overflow (scrollWidth == clientWidth);
+no button/input under 40px (checkboxes 21px inside 48px label
+rows). Backend untouched, so the backend suite was not re-run
+(baseline 651 passed + 16 skipped from Step 5).
+
 ## Not done
 
 1. **Production login (Render env vars).** The login works locally
@@ -1865,6 +1911,14 @@ empty afterwards.
     closed candles, and confirm it resolves on the Scorecard tab
     with the right outcome/R. Until then every captured call
     honestly shows unresolved with its reason.
+
+13. **Real-device redesign check.** The redesign was verified in
+    headless Chromium at 390px and 1280px with a mocked API, not
+    on Techboy's phone against the deployed app. Next step: open
+    the deployed frontend on the phone, check Monitoring under a
+    live session (sticky instruction bar), the mobile menu + Log
+    out, and one Analyse verdict; report anything that overlaps
+    or is hard to read.
 
 ## Decisions log
 

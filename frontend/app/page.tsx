@@ -189,7 +189,7 @@ export default function Home() {
       <div className="app-shell">
         <div className="main-column">
           <main className="page-container">
-            <p>Checking your session…</p>
+            <p className="loading-note" role="status">Checking your session…</p>
           </main>
         </div>
       </div>
@@ -216,7 +216,7 @@ export default function Home() {
           <span className="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 40 40" width="29" height="29" fill="none">
               <path d="M7 29V11h5l8 10 8-10h5v18h-5V19l-8 9-8-9v10H7Z" fill="currentColor" />
-              <path d="M29 8h5" stroke="#72E2BB" strokeWidth="2.5" strokeLinecap="round" />
+              <path d="M29 8h5" stroke="#22D3EE" strokeWidth="2.5" strokeLinecap="round" />
             </svg>
           </span>
           <span className="brand-copy">
@@ -224,6 +224,7 @@ export default function Home() {
             <small>TRADING INTELLIGENCE</small>
           </span>
         </a>
+        <span className="mobile-current-tab" aria-hidden="true">{activeTab}</span>
         <button
           className="mobile-menu-toggle"
           type="button"
@@ -333,7 +334,7 @@ export default function Home() {
             </div>
             <div className="page-index">
               <span>WORKSPACE VIEW</span>
-              <strong>{tabNumber}<i> / 10</i></strong>
+              <strong>{tabNumber}<i> / {TABS.length}</i></strong>
             </div>
           </section>
 

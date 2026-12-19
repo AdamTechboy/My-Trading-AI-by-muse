@@ -307,17 +307,20 @@ export default function RiskCalcTab() {
       </form>
 
       {result && (
-        <div
-          style={{
-            marginTop: 20,
-            border: result.approved ? "2px solid #188038" : "2px solid #d93025",
-            borderRadius: 8,
-            padding: 16,
-          }}
-        >
-          <h3 style={{ marginTop: 0 }}>
-            {result.approved ? "Approved — setup passes the plan" : "Vetoed — do not take this trade"}
-          </h3>
+        <div className="card" style={{ display: "grid", gap: 14 }}>
+          <div
+            className={`status-banner ${result.approved ? "status-buy" : "status-exit"}`}
+            role="status"
+          >
+            <span className="status-label">
+              {result.approved ? "Approved" : "Vetoed"}
+            </span>
+            <span className="status-instruction">
+              {result.approved
+                ? "Setup passes the plan."
+                : "Do not take this trade."}
+            </span>
+          </div>
           {result.strategy_enforced && (
             <p>
               Enforced by plan <strong>{result.strategy_enforced.name}</strong>{" "}
@@ -325,36 +328,52 @@ export default function RiskCalcTab() {
               {result.strategy_enforced.max_account_risk_percent}%).
             </p>
           )}
-          <ul>
-            <li>
-              Risk: {result.risk_pips} pips · Reward: {result.reward_pips} pips
-            </li>
-            <li>Risk-to-reward: 1:{result.risk_reward_ratio}</li>
-            <li>Risk amount: ${result.risk_amount}</li>
-            <li>Pip size used: {result.pip_size}</li>
-            <li>
-              Pip value per lot:{" "}
-              {result.pip_value_per_lot === null
-                ? "not determined"
-                : `$${result.pip_value_per_lot}`}
-            </li>
-            <li>
-              Position size:{" "}
-              {result.rate_needed
-                ? "cannot be calculated yet — see below"
-                : `${result.position_size_lots} lots (rounded down)`}
-            </li>
-          </ul>
+          <div className="levels-grid">
+            <div className="stat stat-accent">
+              <span className="stat-label">Position size</span>
+              <span className="stat-value">
+                {result.rate_needed ? "—" : result.position_size_lots}
+              </span>
+              <span className="stat-note">
+                {result.rate_needed
+                  ? "cannot be calculated yet — see below"
+                  : "lots (rounded down)"}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">Risk amount</span>
+              <span className="stat-value">${result.risk_amount}</span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">Risk-to-reward</span>
+              <span className="stat-value">1:{result.risk_reward_ratio}</span>
+            </div>
+            <div className="stat stat-sell">
+              <span className="stat-label">Risk</span>
+              <span className="stat-value">{result.risk_pips}</span>
+              <span className="stat-note">pips</span>
+            </div>
+            <div className="stat stat-buy">
+              <span className="stat-label">Reward</span>
+              <span className="stat-value">{result.reward_pips}</span>
+              <span className="stat-note">pips</span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">Pip value / lot</span>
+              <span className="stat-value">
+                {result.pip_value_per_lot === null
+                  ? "—"
+                  : `$${result.pip_value_per_lot}`}
+              </span>
+              <span className="stat-note">
+                {result.pip_value_per_lot === null
+                  ? "not determined"
+                  : `pip size ${result.pip_size}`}
+              </span>
+            </div>
+          </div>
           {result.rate_needed && (
-            <div
-              style={{
-                background: "#fef7e0",
-                border: "1px solid #f9ab00",
-                padding: 12,
-                borderRadius: 6,
-                marginTop: 12,
-              }}
-            >
+            <div className="alert alert-warning" role="alert">
               <strong>Rate needed — no lot size was guessed.</strong>
               <p style={{ margin: "8px 0 0" }}>
                 {result.rate_needed_reason} Fill in the missing value

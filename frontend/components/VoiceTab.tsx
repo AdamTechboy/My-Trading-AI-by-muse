@@ -417,7 +417,9 @@ export default function VoiceTab() {
 
   return (
     <div>
-      <h2>Voice</h2>
+      <details className="details-card">
+        <summary>How voice works</summary>
+        <div className="details-body">
       <p>
         Talk to the loop while you watch the market: hold the button,
         ask what it is seeing, and it answers out loud. The answer
@@ -431,18 +433,13 @@ export default function VoiceTab() {
         in the browser — say “check now” for an immediate status
         check.
       </p>
+        </div>
+      </details>
 
-      {!loaded && <p>Loading…</p>}
-      {error && <p style={{ color: "#b3261e" }}>{error}</p>}
+      {!loaded && <p className="loading-note">Loading voice…</p>}
+      {error && <p className="alert alert-error" role="alert">{error}</p>}
 
-      <div
-        style={{
-          border: "1px solid #ccc",
-          borderRadius: 8,
-          padding: 16,
-          marginBottom: 20,
-        }}
-      >
+      <div className="card">
         <h3 style={{ marginTop: 0 }}>Hands-free voice</h3>
         {handsFreeSupported ? (
           <>
@@ -534,7 +531,7 @@ export default function VoiceTab() {
             always kept, audio files are stored only when this is on.
             Audio files are local files; the transcript lives in Postgres.
           </label>
-          <button style={buttonStyle} onClick={startSession} disabled={starting}>
+          <button type="button" className="btn-primary" onClick={startSession} disabled={starting}>
             {starting ? "Starting…" : "Start voice session"}
           </button>
         </div>
@@ -592,16 +589,8 @@ export default function VoiceTab() {
           {active && (
             <>
               <button
-                style={{
-                  ...buttonStyle,
-                  padding: "14px 20px",
-                  fontSize: 16,
-                  fontWeight: 700,
-                  background: recording ? "#b3261e" : "#111",
-                  color: "#fff",
-                  border: "1px solid #111",
-                  borderRadius: 8,
-                }}
+                className={recording ? "btn-danger btn-block" : "btn-primary btn-block"}
+                style={{ minHeight: 72, fontSize: 18 }}
                 onMouseDown={startRecording}
                 onMouseUp={stopRecording}
                 onMouseLeave={stopRecording}
@@ -725,7 +714,7 @@ export default function VoiceTab() {
                 End session
               </button>
             )}
-            <button style={buttonStyle} onClick={removeSession}>
+            <button type="button" className="btn-danger" onClick={removeSession}>
               Delete session
             </button>
           </div>
@@ -734,7 +723,9 @@ export default function VoiceTab() {
 
       {pastSessions.length > 0 && (
         <div>
-          <h3>Past voice sessions</h3>
+          <details className="details-card">
+            <summary>Past voice sessions</summary>
+            <div className="details-body">
           {pastSessions
             .filter((s) => s.id !== session?.id)
             .map((s) => (
@@ -751,6 +742,8 @@ export default function VoiceTab() {
                 turns)
               </button>
             ))}
+            </div>
+          </details>
         </div>
       )}
     </div>

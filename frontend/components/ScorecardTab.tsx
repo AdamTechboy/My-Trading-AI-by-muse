@@ -24,6 +24,7 @@ import {
   normalizeBridgeSymbol,
 } from "../lib/analysis-candles";
 import { getBridgeCandles, getBridgeUrl } from "../lib/mt5-bridge";
+import { StatusBadge } from "./StatusBanner";
 import {
   bridgeTimeframe,
   formatExpectancy,
@@ -63,11 +64,11 @@ function SliceSection({
 }) {
   const entries = Object.entries(groups);
   return (
-    <div>
+    <div className="card card-quiet">
       <h3>{title}</h3>
       {note && <p style={{ fontSize: 13, color: "#555" }}>{note}</p>}
       {entries.length === 0 ? (
-        <p style={{ fontSize: 14, color: "#555" }}>No calls yet.</p>
+        <p className="empty-state">No calls yet.</p>
       ) : (
         <ul>
           {entries.map(([name, group]) => (
@@ -160,32 +161,22 @@ export default function ScorecardTab() {
         sample size, is the only probability this app displays;
         there is no predicted win rate.
       </p>
-      <button type="button" onClick={() => void load()} disabled={resolving}>
+      <button type="button" className="btn-primary" onClick={() => void load()} disabled={resolving}>
         {resolving ? "Resolving…" : "Refresh / resolve now"}
       </button>
 
       {error && (
-        <div
-          style={{
-            background: "#fde8e8",
-            border: "1px solid #e57373",
-            padding: 12,
-            borderRadius: 6,
-            margin: "12px 0",
-          }}
-        >
+        <div className="alert alert-error" role="alert">
           <strong>Could not load scorecard:</strong> {error}
         </div>
       )}
       {bridgeNote && (
         <p style={{ fontSize: 13, color: "#555" }}>{bridgeNote}</p>
       )}
-      {!loaded && <p>Loading…</p>}
+      {!loaded && <p className="loading-note">Loading scorecard…</p>}
 
       {loaded && summary && overall && overall.calls === 0 && !error && (
-        <div
-          style={{ border: "1px solid #ccc", borderRadius: 8, padding: 16 }}
-        >
+        <div className="empty-state">
           <h3 style={{ marginTop: 0 }}>No ENTER calls captured yet</h3>
           <p>
             The next final ENTER_BUY / ENTER_SELL call — from Analyse
@@ -199,14 +190,7 @@ export default function ScorecardTab() {
 
       {loaded && summary && overall && overall.calls > 0 && (
         <div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
-              gap: 12,
-              margin: "16px 0",
-            }}
-          >
+          <div className="stat-grid">
             {[
               { label: "ENTER calls captured", value: String(overall.calls) },
               { label: "Resolved", value: String(overall.resolved) },
@@ -215,20 +199,16 @@ export default function ScorecardTab() {
               { label: "Expired", value: String(overall.expired) },
               { label: "Unresolved", value: String(overall.unresolved) },
             ].map((stat) => (
-              <div
-                key={stat.label}
-                style={{
-                  border: "1px solid #ccc",
-                  borderRadius: 8,
-                  padding: 12,
-                }}
-              >
-                <div style={{ fontSize: 12, color: "#555" }}>{stat.label}</div>
-                <div style={{ fontSize: 18, fontWeight: 700 }}>{stat.value}</div>
+              <div key={stat.label} className="stat">
+                <span className="stat-label">{stat.label}</span>
+                <span className="stat-value">{stat.value}</span>
               </div>
             ))}
           </div>
-          <p style={{ fontSize: 14 }}>
+          <p
+            className={overall.too_few_to_judge ? "alert alert-warning" : "alert alert-info"}
+            role={overall.too_few_to_judge ? "alert" : undefined}
+          >
             <strong>{sampleBadge(overall)}</strong>
             {formatHitRateInterval(overall)
               ? ` · hit-rate ${formatHitRateInterval(overall)}`
@@ -275,8 +255,9 @@ export default function ScorecardTab() {
           <ul>
             {summary.calls.map((call) => (
               <li key={call.id}>
+                <StatusBadge status={call.status} />{" "}
                 <strong>
-                  {call.status} {call.instrument} {call.timeframe}
+                  {call.instrument} {call.timeframe}
                 </strong>{" "}
                 · {new Date(call.called_at).toLocaleString()} ·{" "}
                 {call.session} · entry {call.entry}, stop {call.stop_loss}
@@ -292,10 +273,15 @@ export default function ScorecardTab() {
                 {call.resolution_source
                   ? ` · via ${call.resolution_source}`
                   : ""}
-                {call.resolution_status === "unresolved" &&
-                call.unresolved_reason
-                  ? ` · ${call.unresolved_reason}`
-                  : ""}
+                {call.resolution_status === "unresolved" && (
+                  <>
+                    {" "}
+                    <span className="badge badge-wait">Unresolved</span>
+                    {call.unresolved_reason
+                      ? ` ${call.unresolved_reason}`
+                      : ""}
+                  </>
+                )}
               </li>
             ))}
           </ul>

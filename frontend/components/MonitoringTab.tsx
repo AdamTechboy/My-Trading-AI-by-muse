@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import NotificationsPanel from "./NotificationsPanel";
+import { StatusBadge, StatusBanner, StickyStatusBar } from "./StatusBanner";
 import {
   analyseMultiTimeframe,
   analyseScreenshot,
@@ -48,7 +49,6 @@ import {
 } from "../lib/news-calendar";
 import {
   canvasToJpegFile,
-  displayAiStatus,
   displayStatusForState,
   drawVideoFrame,
   hasChanged,
@@ -91,15 +91,6 @@ const buttonStyle: React.CSSProperties = {
   cursor: "pointer",
 };
 
-const STATE_STYLE: Record<string, React.CSSProperties> = {
-  IDLE: { background: "#f1f3f4", border: "1px solid #5f6368" },
-  WATCHING: { background: "#e8f0fe", border: "1px solid #1a73e8" },
-  WAITING: { background: "#fef7e0", border: "1px solid #f9ab00" },
-  CONFIRMATION: { background: "#e6f4ea", border: "1px solid #188038" },
-  IN_TRADE: { background: "#e6f4ea", border: "1px solid #188038" },
-  MANAGING: { background: "#fef7e0", border: "1px solid #f9ab00" },
-  EXITED: { background: "#fce8e6", border: "1px solid #d93025" },
-};
 
 export default function MonitoringTab() {
   const [sessions, setSessions] = useState<MonitoringSession[]>([]);
@@ -1071,7 +1062,9 @@ export default function MonitoringTab() {
 
   return (
     <div>
-      <h2>Monitoring</h2>
+      <details className="details-card">
+        <summary>How monitoring works</summary>
+        <div className="details-body">
       <p>
         The loop watches one instrument against one plan, continuously:
         WATCHING → WAITING → CONFIRMATION → IN_TRADE → MANAGING →
@@ -1084,15 +1077,10 @@ export default function MonitoringTab() {
         (Broker tab) — never automatically, and never a live order
         from here.
       </p>
+        </div>
+      </details>
 
-      <div
-        style={{
-          border: "1px solid #ccc",
-          borderRadius: 8,
-          padding: 16,
-          marginBottom: 20,
-        }}
-      >
+      <div className="card">
         <h3 style={{ marginTop: 0 }}>
           Upcoming events — {newsInstrument}
         </h3>
@@ -1159,14 +1147,7 @@ export default function MonitoringTab() {
         )}
       </div>
 
-      <div
-        style={{
-          border: "1px solid #ccc",
-          borderRadius: 8,
-          padding: 16,
-          marginBottom: 20,
-        }}
-      >
+      <div className="card">
         <h3 style={{ marginTop: 0 }}>AI spend today</h3>
         {aiUsageError && (
           <p style={{ color: "#b3261e" }}>
@@ -1174,17 +1155,37 @@ export default function MonitoringTab() {
           </p>
         )}
         {!aiUsage && !aiUsageError && <p>Loading AI usage…</p>}
-        {aiUsage && <p>{aiUsageLabel(aiUsage)}</p>}
+        {aiUsage && (
+          <div className="stat-grid">
+            <div className="stat stat-accent">
+              <span className="stat-label">Estimated spend today</span>
+              <span className="stat-value">
+                ${aiUsage.estimated_cost_usd.toFixed(2)}
+              </span>
+              <span className="stat-note">{aiUsageLabel(aiUsage)}</span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">AI calls</span>
+              <span className="stat-value">{aiUsage.calls}</span>
+              <span className="stat-note">
+                {aiUsage.daily_cap_usd !== null
+                  ? `Daily cap $${aiUsage.daily_cap_usd.toFixed(2)}`
+                  : "No daily cap set"}
+              </span>
+            </div>
+          </div>
+        )}
         <button style={buttonStyle} onClick={refreshAiUsage}>
           Refresh AI spend
         </button>
       </div>
 
-      {!loaded && <p>Loading sessions…</p>}
-      {error && <p style={{ color: "#b3261e" }}>{error}</p>}
+      {!loaded && <p className="loading-note">Loading sessions…</p>}
+      {error && <p className="alert alert-error" role="alert">{error}</p>}
 
       <button
-        style={{ ...buttonStyle, marginBottom: 16 }}
+        type="button"
+        className={showForm ? undefined : "btn-primary"}
         onClick={() => setShowForm((v) => !v)}
       >
         {showForm ? "Hide start form" : "Start a session"}
@@ -1284,6 +1285,8 @@ export default function MonitoringTab() {
           {sessions.map((s) => (
             <button
               key={s.id}
+              type="button"
+              aria-pressed={selected?.id === s.id}
               onClick={() => {
                 if (liveActive && s.id !== selected?.id) stopLiveShare();
                 setSelected(s);
@@ -1308,32 +1311,20 @@ export default function MonitoringTab() {
       )}
 
       {selected && (
-        <div
-          style={{
-            border: "1px solid #ccc",
-            borderRadius: 8,
-            padding: 16,
-            marginBottom: 20,
-          }}
-        >
+        <div className="card" style={{ display: "grid", gap: 14 }}>
+          <StickyStatusBar
+            status={liveStatus ?? selected.state}
+            text={
+              liveSpoken ??
+              (latest ? latest.instruction : selected.feed_label)
+            }
+          />
           <h3 style={{ marginTop: 0 }}>
             {selected.instrument} {selected.timeframe} — {selected.strategy_name}
           </h3>
           <p>
-            <span
-              style={{
-                ...STATE_STYLE[selected.state],
-                padding: "2px 8px",
-                borderRadius: 4,
-                fontSize: 13,
-                fontWeight: 600,
-              }}
-            >
-              {selected.state}
-            </span>{" "}
-            <span style={{ fontSize: 13, color: "#555" }}>
-              {selected.feed_label}
-            </span>
+            <StatusBadge status={selected.state} />{" "}
+            <span className="muted-note">{selected.feed_label}</span>
           </p>
           <p style={{ fontSize: 14 }}>
             Last price:{" "}
@@ -1346,30 +1337,11 @@ export default function MonitoringTab() {
           </p>
 
           {latest && (
-            <div
-              style={{
-                background: "#f8f9fa",
-                border: "1px solid #ddd",
-                borderRadius: 6,
-                padding: 12,
-                marginBottom: 12,
-              }}
-            >
-              <strong>Now: {latest.instruction}</strong>
-              <p style={{ fontSize: 13, margin: "6px 0 0" }}>
-                Rule: {latest.rule}
-                {latest.reasons.length > 0 && (
-                  <>
-                    <br />
-                    {latest.reasons.map((r) => (
-                      <span key={r} style={{ display: "block" }}>
-                        • {r}
-                      </span>
-                    ))}
-                  </>
-                )}
-              </p>
-            </div>
+            <StatusBanner
+              status={latest.state}
+              instruction={latest.instruction}
+              reasons={[`Rule: ${latest.rule}`, ...latest.reasons]}
+            />
           )}
 
           {selected.state === "WAITING" && (
@@ -1391,36 +1363,62 @@ export default function MonitoringTab() {
           )}
 
           {selected.levels && (
-            <div style={{ marginBottom: 12, fontSize: 14 }}>
-              <strong>Levels:</strong> entry {selected.levels.entry}, stop
-              loss {selected.levels.stop_loss}, take profit{" "}
-              {selected.levels.take_profit}
-              {selected.risk && (
-                <>
-                  {" · "}RR 1:{selected.risk.risk_reward_ratio}, risk $
-                  {selected.risk.risk_amount},{" "}
-                  {selected.risk.position_size_lots} lots
-                </>
-              )}
+            <div>
+              <strong>Levels</strong>
+              <div className="levels-grid">
+                <div className="stat stat-accent">
+                  <span className="stat-label">Entry</span>
+                  <span className="stat-value">{selected.levels.entry}</span>
+                </div>
+                <div className="stat stat-sell">
+                  <span className="stat-label">Stop loss</span>
+                  <span className="stat-value">{selected.levels.stop_loss}</span>
+                </div>
+                <div className="stat stat-buy">
+                  <span className="stat-label">Take profit</span>
+                  <span className="stat-value">{selected.levels.take_profit}</span>
+                </div>
+                {selected.risk && (
+                  <>
+                    <div className="stat">
+                      <span className="stat-label">Risk-to-reward</span>
+                      <span className="stat-value">
+                        1:{selected.risk.risk_reward_ratio}
+                      </span>
+                    </div>
+                    <div className="stat">
+                      <span className="stat-label">Risk amount</span>
+                      <span className="stat-value">
+                        ${selected.risk.risk_amount}
+                      </span>
+                    </div>
+                    <div className="stat stat-accent">
+                      <span className="stat-label">Position size</span>
+                      <span className="stat-value">
+                        {selected.risk.position_size_lots}
+                      </span>
+                      <span className="stat-note">lots</span>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           )}
 
           {selected.state === "CONFIRMATION" && (
             <div style={{ marginBottom: 12 }}>
               <button
-                style={{ ...buttonStyle, marginRight: 8 }}
+                type="button"
+                className="btn-primary"
+                style={{ marginRight: 8 }}
                 disabled={acting}
                 onClick={confirmEntry}
               >
                 Confirm entry
               </button>
               <button
-                style={{
-                  ...buttonStyle,
-                  marginRight: 8,
-                  background: "#188038",
-                  color: "#fff",
-                }}
+                className="btn-buy"
+                style={{ marginRight: 8 }}
                 disabled={acting}
                 onClick={takeTrade}
               >
@@ -1602,7 +1600,8 @@ export default function MonitoringTab() {
             </div>
             {!liveActive && (
               <button
-                style={buttonStyle}
+                type="button"
+                className="btn-primary"
                 onClick={() => void startLiveShare()}
               >
                 Start screen share
@@ -1714,27 +1713,19 @@ export default function MonitoringTab() {
             <canvas ref={canvasRef} style={{ display: "none" }} />
             {liveActive && (
               <div style={{ marginTop: 12 }}>
-                <div style={{ fontSize: 28, fontWeight: 700 }}>
-                  {liveStatus
-                    ? displayAiStatus(liveStatus)
-                    : displayStatusForState(selected.state)}
-                </div>
-                {liveStatus === "STOP_TRADING" && liveReasons && (
-                  <p style={{ fontSize: 14, margin: "6px 0", color: "#b3261e" }}>
-                    {liveReasons.map((r) => (
-                      <span key={r} style={{ display: "block" }}>
-                        • {r}
-                      </span>
-                    ))}
-                  </p>
-                )}
-                <p style={{ fontSize: 14, margin: "6px 0" }}>
-                  {liveSpoken ??
+                <StatusBanner
+                  status={liveStatus ?? selected.state}
+                  instruction={
+                    liveSpoken ??
                     (latest
                       ? latest.instruction
-                      : "Watching your shared chart…")}
-                </p>
-                <p style={{ fontSize: 13, color: "#555", margin: "4px 0" }}>
+                      : "Watching your shared chart…")
+                  }
+                  reasons={
+                    liveStatus === "STOP_TRADING" ? liveReasons : null
+                  }
+                />
+                <p className="muted-note" style={{ margin: "10px 0 4px" }}>
                   Confidence: {liveConfidence ?? "—"}
                   {" · "}R:R 1:{liveRr ?? "—"}
                   {" · "}AI calls: {liveAiCalls}
@@ -2013,8 +2004,11 @@ export default function MonitoringTab() {
             </div>
           )}
 
-          <div style={{ borderTop: "1px solid #ddd", marginTop: 16, paddingTop: 12 }}>
-            <h4 style={{ marginTop: 0 }}>Instruction log</h4>
+          <details className="details-card">
+            <summary>
+              Instruction log ({selected.instruction_log.length})
+            </summary>
+            <div className="details-body">
             {selected.instruction_log.length === 0 && (
               <p style={{ fontSize: 14 }}>No instructions yet.</p>
             )}
@@ -2031,12 +2025,13 @@ export default function MonitoringTab() {
                 </li>
               ))}
             </ul>
-          </div>
+            </div>
+          </details>
         </div>
       )}
 
       {loaded && sessions.length === 0 && !selected && (
-        <p>No monitoring sessions yet. Start one above.</p>
+        <p className="empty-state">No monitoring sessions yet. Start one above.</p>
       )}
 
       <NotificationsPanel />

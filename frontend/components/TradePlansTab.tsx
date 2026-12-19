@@ -1,5 +1,6 @@
 "use client";
 
+import { StatusBadge } from "./StatusBanner";
 import { useCallback, useEffect, useState } from "react";
 import {
   createTradePlan,
@@ -29,13 +30,6 @@ const buttonStyle: React.CSSProperties = {
   padding: "8px 14px",
   fontSize: 14,
   cursor: "pointer",
-};
-
-const STATUS_STYLE: Record<string, React.CSSProperties> = {
-  planned: { background: "#e8f0fe", border: "1px solid #1a73e8" },
-  active: { background: "#e6f4ea", border: "1px solid #188038" },
-  managed: { background: "#fef7e0", border: "1px solid #f9ab00" },
-  closed: { background: "#f1f3f4", border: "1px solid #5f6368" },
 };
 
 const NEXT_STATUS: Record<string, { label: string; status: "active" | "managed" } | null> = {
@@ -426,9 +420,9 @@ export default function TradePlansTab({
 
       <div style={{ marginTop: 24 }}>
         <h3>Saved trade plans</h3>
-        {!loaded && <p>Loading…</p>}
+        {!loaded && <p className="loading-note">Loading trade plans…</p>}
         {loaded && plans.length === 0 && !error && (
-          <p style={{ fontSize: 14, color: "#555" }}>
+          <p className="empty-state">
             No trade plans yet. Create one from an approved analysis on
             the Analyse tab, or manually above.
           </p>
@@ -442,25 +436,13 @@ export default function TradePlansTab({
                   onClick={() =>
                     setSelected(selected?.id === plan.id ? null : plan)
                   }
-                  style={{
-                    ...buttonStyle,
-                    width: "100%",
-                    textAlign: "left",
-                    background:
-                      selected?.id === plan.id ? "#f1f3f4" : "#fff",
-                  }}
+                  aria-pressed={selected?.id === plan.id}
+                  style={{ width: "100%", textAlign: "left", justifyContent: "flex-start" }}
                 >
-                  <strong>{plan.direction}</strong> {plan.instrument} ·{" "}
+                  <StatusBadge status={plan.direction} /> {plan.instrument} ·{" "}
                   {plan.timeframe} · RR 1:{plan.risk_reward_ratio} ·{" "}
                   {plan.position_size_lots} lots ·{" "}
-                  <span
-                    style={{
-                      ...STATUS_STYLE[plan.status],
-                      padding: "2px 8px",
-                      borderRadius: 10,
-                      fontSize: 12,
-                    }}
-                  >
+                  <span className="badge">
                     {plan.status}
                     {plan.status === "closed" && plan.outcome_r !== null
                       ? ` (${plan.outcome_r > 0 ? "+" : ""}${plan.outcome_r}R)`
@@ -474,14 +456,7 @@ export default function TradePlansTab({
       </div>
 
       {selected && (
-        <div
-          style={{
-            marginTop: 20,
-            borderRadius: 8,
-            padding: 16,
-            ...STATUS_STYLE[selected.status],
-          }}
-        >
+        <div className="card">
           <h3 style={{ marginTop: 0 }}>
             {selected.direction} {selected.instrument} · {selected.timeframe}{" "}
             — {selected.status}
@@ -495,26 +470,42 @@ export default function TradePlansTab({
           </p>
 
           <h4>Levels (validated by the risk engine)</h4>
-          <ul>
-            <li>Entry: {selected.entry}</li>
-            <li>Stop loss: {selected.stop_loss}</li>
-            <li>
-              Take profit: {selected.take_profit}
-              {selected.take_profit_2 !== null &&
-                ` · TP2: ${selected.take_profit_2} (RR 1:${selected.risk_reward_ratio_2})`}
-            </li>
-            <li>Invalidation: {selected.invalidation}</li>
-            <li>
-              Risk: {selected.risk_pips} pips · Reward:{" "}
-              {selected.reward_pips} pips
-            </li>
-            <li>Risk-to-reward: 1:{selected.risk_reward_ratio}</li>
-            <li>
-              Risk amount: ${selected.risk_amount} (
-              {selected.risk_percent}% of ${selected.account_balance})
-            </li>
-            <li>Position size: {selected.position_size_lots} lots</li>
-          </ul>
+          <div className="levels-grid">
+            <div className="stat stat-accent">
+              <span className="stat-label">Entry</span>
+              <span className="stat-value">{selected.entry}</span>
+            </div>
+            <div className="stat stat-sell">
+              <span className="stat-label">Stop loss</span>
+              <span className="stat-value">{selected.stop_loss}</span>
+              <span className="stat-note">{selected.risk_pips} pips risk</span>
+            </div>
+            <div className="stat stat-buy">
+              <span className="stat-label">Take profit</span>
+              <span className="stat-value">{selected.take_profit}</span>
+              <span className="stat-note">
+                {selected.reward_pips} pips reward
+                {selected.take_profit_2 !== null &&
+                  ` · TP2 ${selected.take_profit_2} (RR 1:${selected.risk_reward_ratio_2})`}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">Invalidation</span>
+              <span className="stat-value">{selected.invalidation}</span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">Risk amount</span>
+              <span className="stat-value">${selected.risk_amount}</span>
+              <span className="stat-note">
+                {selected.risk_percent}% of ${selected.account_balance}
+              </span>
+            </div>
+            <div className="stat stat-accent">
+              <span className="stat-label">Position size</span>
+              <span className="stat-value">{selected.position_size_lots}</span>
+              <span className="stat-note">lots</span>
+            </div>
+          </div>
 
           <h4>Management rules</h4>
           <ul>

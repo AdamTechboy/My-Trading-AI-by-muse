@@ -227,14 +227,7 @@ export default function StrategyTab() {
         </p>
       )}
       {notice && (
-        <p
-          style={{
-            background: "#e6f4ea",
-            border: "1px solid #81c995",
-            padding: 12,
-            borderRadius: 6,
-          }}
-        >
+        <p className="alert alert-success" role="status">
           {notice}
         </p>
       )}
@@ -522,32 +515,21 @@ export default function StrategyTab() {
       </form>
 
       <h3>Saved plans</h3>
-      {loading && <p>Loading plans…</p>}
-      {!loading && plans.length === 0 && <p>No plans saved yet.</p>}
+      {loading && <p className="loading-note">Loading plans…</p>}
+      {!loading && plans.length === 0 && <p className="empty-state">No plans saved yet.</p>}
       <ul style={{ listStyle: "none", padding: 0 }}>
         {plans.map((plan) => (
           <li
             key={plan.id}
+            className="card"
             style={{
-              border: plan.active ? "2px solid #1a73e8" : "1px solid #ccc",
-              borderRadius: 8,
-              padding: 16,
+              borderColor: plan.active ? "var(--accent)" : undefined,
               marginBottom: 12,
             }}
           >
             <strong>{plan.name}</strong>{" "}
             {plan.active && (
-              <span
-                style={{
-                  background: "#1a73e8",
-                  color: "#fff",
-                  padding: "2px 8px",
-                  borderRadius: 12,
-                  fontSize: 12,
-                }}
-              >
-                ACTIVE
-              </span>
+              <span className="badge badge-ready">ACTIVE</span>
             )}
             <p style={{ margin: "8px 0" }}>
               {plan.trading_style} · {plan.market} · {plan.timeframes.join(" → ")}

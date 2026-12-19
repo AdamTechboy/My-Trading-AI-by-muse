@@ -8,17 +8,11 @@ import {
   type Notification,
 } from "../lib/api";
 
-const buttonStyle: React.CSSProperties = {
-  padding: "6px 10px",
-  fontSize: 13,
-  cursor: "pointer",
-};
-
-const TYPE_STYLE: Record<string, React.CSSProperties> = {
-  confirmation: { background: "#e6f4ea", border: "1px solid #188038" },
-  management: { background: "#fef7e0", border: "1px solid #f9ab00" },
-  exit: { background: "#fce8e6", border: "1px solid #d93025" },
-  analysis: { background: "#e8f0fe", border: "1px solid #1a73e8" },
+const TYPE_LABEL: Record<string, string> = {
+  confirmation: "Confirmation",
+  management: "Management",
+  exit: "Exit",
+  analysis: "Analysis",
 };
 
 export default function NotificationsPanel() {
@@ -71,35 +65,39 @@ export default function NotificationsPanel() {
   const unreadCount = items.filter((n) => !n.read).length;
 
   return (
-    <div
-      style={{
-        borderTop: "1px solid #ddd",
-        marginTop: 16,
-        paddingTop: 12,
-      }}
-    >
-      <h4 style={{ marginTop: 0 }}>
-        Notifications
-        {unreadCount > 0 && ` (${unreadCount} unread)`}
-      </h4>
-      <p style={{ fontSize: 13, color: "#555" }}>
-        Confirmations, management instructions, exits and analysis
-        verdicts — newest first. A plain “hold” tick is not a
-        notification.
-      </p>
+    <section className="card notifications-surface" aria-label="Notifications">
+      <div>
+        <h3 style={{ marginTop: 0 }}>
+          Notifications
+          {unreadCount > 0 && (
+            <>
+              {" "}
+              <span className="badge badge-ready">
+                {unreadCount} unread
+              </span>
+            </>
+          )}
+        </h3>
+        <p className="muted-note">
+          Confirmations, management instructions, exits and analysis
+          verdicts — newest first. A plain “hold” tick is not a
+          notification.
+        </p>
+      </div>
 
-      <div style={{ marginBottom: 12, display: "flex", gap: 8 }}>
+      <div className="btn-row">
         <button
-          style={buttonStyle}
+          type="button"
+          aria-pressed={unreadOnly}
           onClick={() => setUnreadOnly((v) => !v)}
         >
           {unreadOnly ? "Show all" : "Unread only"}
         </button>
-        <button style={buttonStyle} onClick={load} disabled={acting}>
+        <button type="button" onClick={load} disabled={acting}>
           Refresh
         </button>
         <button
-          style={buttonStyle}
+          type="button"
           onClick={markAllRead}
           disabled={acting || unreadCount === 0}
         >
@@ -107,33 +105,31 @@ export default function NotificationsPanel() {
         </button>
       </div>
 
-      {!loaded && <p style={{ fontSize: 14 }}>Loading notifications…</p>}
-      {error && <p style={{ color: "#b3261e" }}>{error}</p>}
+      {!loaded && <p className="loading-note">Loading notifications…</p>}
+      {error && (
+        <p className="alert alert-error" role="alert">
+          {error}
+        </p>
+      )}
       {loaded && items.length === 0 && (
-        <p style={{ fontSize: 14 }}>No notifications yet.</p>
+        <p className="empty-state">No notifications yet.</p>
       )}
 
-      <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+      <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 10 }}>
         {items.map((n) => (
           <li
             key={n.id}
-            style={{
-              ...TYPE_STYLE[n.type],
-              borderRadius: 6,
-              padding: 12,
-              marginBottom: 8,
-              opacity: n.read ? 0.75 : 1,
-            }}
+            className={`notif-item notif-${n.type} ${n.read ? "is-read" : "is-unread"}`}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <strong style={{ fontSize: 14 }}>{n.title}</strong>
-              <span style={{ fontSize: 12, color: "#555", whiteSpace: "nowrap" }}>
-                {n.type}
+            <div className="notif-head">
+              <strong className="notif-title">{n.title}</strong>
+              <span className="badge">
+                {TYPE_LABEL[n.type] ?? n.type}
                 {n.read ? " · read" : " · unread"}
               </span>
             </div>
-            <p style={{ fontSize: 13, margin: "6px 0" }}>{n.body}</p>
-            <p style={{ fontSize: 12, color: "#555", margin: "0 0 8px" }}>
+            <p className="notif-body">{n.body}</p>
+            <p className="notif-meta">
               {n.created_at.slice(0, 16).replace("T", " ")}
               {n.monitoring_session_id &&
                 ` · Session: ${n.monitoring_session_id}`}
@@ -142,7 +138,7 @@ export default function NotificationsPanel() {
             </p>
             {!n.read && (
               <button
-                style={buttonStyle}
+                type="button"
                 onClick={() => markRead(n.id)}
                 disabled={acting}
               >
@@ -152,6 +148,6 @@ export default function NotificationsPanel() {
           </li>
         ))}
       </ul>
-    </div>
+    </section>
   );
 }

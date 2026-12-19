@@ -151,7 +151,13 @@ export default function BrokerTab() {
 
   return (
     <div>
-      <h2>Broker</h2>
+      <div className="alert alert-info" role="status">
+        <strong>Read-only.</strong> The app never places, modifies or
+        cancels orders — there is no order form on this screen.
+      </div>
+      <details className="details-card">
+        <summary>What this desk shows</summary>
+        <div className="details-body">
       <p>
         Read-only broker desk. <strong>The app never places, modifies
         or cancels orders</strong> — take any trade in your own broker
@@ -161,53 +167,23 @@ export default function BrokerTab() {
         MT5 terminal through the local bridge, and the OANDA practice
         account when it is configured.
       </p>
+        </div>
+      </details>
 
-      {!loaded && <p>Loading broker…</p>}
+      {!loaded && <p className="loading-note">Loading broker…</p>}
       {error && (
-        <div
-          style={{
-            background: "#fde8e8",
-            border: "1px solid #e57373",
-            padding: 12,
-            borderRadius: 6,
-            marginBottom: 12,
-          }}
-        >
+        <div className="alert alert-error" role="alert">
           <strong>Could not load the broker:</strong> {error}
         </div>
       )}
 
       {status && (
-        <div
-          style={{
-            border: "1px solid #ccc",
-            borderRadius: 8,
-            padding: 16,
-            marginBottom: 20,
-          }}
-        >
+        <div className="card">
           <h3 style={{ marginTop: 0 }}>Broker status</h3>
           <p style={{ fontSize: 14 }}>
-            <span
-              style={{
-                ...PAPER_STYLE,
-                padding: "2px 8px",
-                borderRadius: 4,
-                fontWeight: 600,
-              }}
-            >
-              PAPER — default
-            </span>{" "}
+            <span className="badge badge-wait">PAPER — default</span>{" "}
             Simulated account, always available.{" "}
-            <span
-              style={{
-                ...(liveConfigured ? LIVE_STYLE : {}),
-                padding: "2px 8px",
-                borderRadius: 4,
-                fontWeight: 600,
-                border: "1px solid #ccc",
-              }}
-            >
+            <span className={liveConfigured ? "badge badge-ready" : "badge"}>
               LIVE (OANDA practice):{" "}
               {liveConfigured ? "connected" : "not configured"}
             </span>
@@ -226,37 +202,28 @@ export default function BrokerTab() {
       )}
 
       {account && (
-        <div
-          style={{
-            ...PAPER_STYLE,
-            borderRadius: 8,
-            padding: 16,
-            marginBottom: 20,
-          }}
-        >
+        <div className="card">
           <h3 style={{ marginTop: 0 }}>
             Paper account — simulated, not real money
           </h3>
-          <p style={{ fontSize: 14 }}>
-            Balance:{" "}
-            <strong>
-              {account.currency} {account.balance}
-            </strong>{" "}
-            · Open positions: {account.open_positions}
-          </p>
+          <div className="stat-grid">
+            <div className="stat stat-accent">
+              <span className="stat-label">Balance (paper)</span>
+              <span className="stat-value">
+                {account.currency} {account.balance}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="stat-label">Open positions</span>
+              <span className="stat-value">{account.open_positions}</span>
+            </div>
+          </div>
           <p style={{ fontSize: 13 }}>{account.note}</p>
         </div>
       )}
 
       {liveAccount && (
-        <div
-          style={{
-            ...LIVE_STYLE,
-            borderRadius: 8,
-            padding: 16,
-            marginBottom: 20,
-          }}
-        >
+        <div className="card">
           <h3 style={{ marginTop: 0 }}>
             OANDA practice account — read-only
           </h3>
@@ -288,14 +255,7 @@ export default function BrokerTab() {
         </div>
       )}
 
-      <div
-        style={{
-          border: "1px solid #ccc",
-          borderRadius: 8,
-          padding: 16,
-          marginBottom: 20,
-        }}
-      >
+      <div className="card">
         <h3 style={{ marginTop: 0 }}>MT5 bridge — read-only</h3>
         <p style={{ fontSize: 13, color: "#555" }}>
           A small service on your own machine that reads candles,
