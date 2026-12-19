@@ -65,6 +65,7 @@ ALL_COLLECTIONS = [
     "journal_entries",
     "backtest_runs",
     "broker_positions",
+    "scorecard_calls",
 ]
 
 
@@ -206,6 +207,7 @@ def test_migrations_apply_and_are_idempotent(pg_clean):
         assert collection in tables
     assert "app_meta" in tables
     assert "001_initial" in versions
+    assert "002_scorecard" in versions
 
 
 def test_migrate_cli_lists_applied_then_up_to_date(pg_clean, capsys):

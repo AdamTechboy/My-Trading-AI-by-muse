@@ -129,7 +129,7 @@ def _protected_routes() -> list:
             if (method, route.path) in _PUBLIC:
                 continue
             routes.append((method, route.path))
-    assert len(routes) == 56, f"expected 56 protected routes, got {len(routes)}"
+    assert len(routes) == 58, f"expected 58 protected routes, got {len(routes)}"
     return routes
 
 

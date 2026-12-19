@@ -696,6 +696,22 @@ class OandaFeed:
             f"/v3/instruments/{name}/candles",
             {"granularity": granularity, "count": count, "price": "M"},
         )
+        candles = self._parse_candles(data, include_incomplete)
+        candles = candles[-limit:]
+        if not candles:
+            raise FeedError(
+                f"OANDA returned no completed {granularity} candles "
+                f"for {name}"
+            )
+        with self._cache_lock:
+            self._cache[cache_key] = (self._clock(), list(candles))
+        return candles
+
+    @staticmethod
+    def _parse_candles(
+        data: dict, include_incomplete: bool = False
+    ) -> list[Candle]:
+        """Parse an OANDA candles payload; unreadable = FeedError."""
         raw = data.get("candles")
         if not isinstance(raw, list):
             raise FeedError(
@@ -726,15 +742,40 @@ class OandaFeed:
                     "OANDA returned a candle that could not be read"
                 ) from exc
             candles.append(candle)
-        candles = candles[-limit:]
-        if not candles:
-            raise FeedError(
-                f"OANDA returned no completed {granularity} candles "
-                f"for {name}"
-            )
-        with self._cache_lock:
-            self._cache[cache_key] = (self._clock(), list(candles))
         return candles
+
+    def candles_from(
+        self,
+        instrument: str,
+        timeframe: str,
+        from_time: str,
+        count: int = 500,
+    ) -> list[Candle]:
+        """Completed mid candles from ``from_time`` (RFC3339), oldest first.
+
+        Step 5 Scorecard resolution needs the bars *after a past
+        call*, however old — ``recent_candles`` cannot reach them
+        once the call is older than its window. OANDA's ``from`` +
+        ``count`` returns the series starting at that time, so the
+        caller knows the history is complete from the call. An
+        empty list is a real answer (weekend / call too recent),
+        not an error — unlike ``recent_candles`` this never raises
+        for "no bars yet". Read-only GET, like every feed call.
+        """
+        if count < 1:
+            raise FeedError(f"candle count must be at least 1, got {count}")
+        name = oanda_instrument(instrument)
+        granularity = oanda_granularity(timeframe)
+        data = self._get(
+            f"/v3/instruments/{name}/candles",
+            {
+                "granularity": granularity,
+                "price": "M",
+                "from": from_time,
+                "count": min(count, 5000),
+            },
+        )
+        return self._parse_candles(data)
 
     def historical_candles(
         self, instrument: str, timeframe: str, limit: int = 100

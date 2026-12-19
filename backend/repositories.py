@@ -63,6 +63,7 @@ COLLECTIONS = {
     "journal_entries": "journal_entries",
     "backtest_runs": "backtest_runs",
     "broker_positions": "broker_positions",
+    "scorecard_calls": "scorecard_calls",
 }
 
 

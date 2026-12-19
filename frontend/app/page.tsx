@@ -10,6 +10,7 @@ import JournalTab from "../components/JournalTab";
 import MonitoringTab from "../components/MonitoringTab";
 import PerformanceTab from "../components/PerformanceTab";
 import RiskCalcTab from "../components/RiskCalcTab";
+import ScorecardTab from "../components/ScorecardTab";
 import StrategyTab from "../components/StrategyTab";
 import TradePlansTab from "../components/TradePlansTab";
 import VoiceTab from "../components/VoiceTab";
@@ -24,6 +25,7 @@ const TABS = [
   "Voice",
   "Journal",
   "Performance",
+  "Scorecard",
   "Backtest",
 ] as const;
 
@@ -32,7 +34,7 @@ type Tab = (typeof TABS)[number];
 const NAV_GROUPS: { label: string; items: Tab[] }[] = [
   { label: "DECISION TOOLS", items: ["Analyse", "Strategy", "Risk calc", "Trade plans"] },
   { label: "LIVE WORKSPACE", items: ["Monitoring", "Broker", "Voice"] },
-  { label: "REVIEW & LEARN", items: ["Journal", "Performance", "Backtest"] },
+  { label: "REVIEW & LEARN", items: ["Journal", "Performance", "Scorecard", "Backtest"] },
 ];
 
 const PAGE_META: Record<Tab, { title: string; eyebrow: string; note: string }> = {
@@ -81,6 +83,11 @@ const PAGE_META: Record<Tab, { title: string; eyebrow: string; note: string }> =
     eyebrow: "MEASURE THE PROCESS",
     note: "Use recorded outcomes to understand consistency, not to predict the next trade.",
   },
+  Scorecard: {
+    title: "Scorecard",
+    eyebrow: "MEASURED ACCURACY",
+    note: "Every ENTER call measured against the candles that followed — the only probability this app displays.",
+  },
   Backtest: {
     title: "Strategy backtest",
     eyebrow: "HISTORICAL VALIDATION",
@@ -98,6 +105,7 @@ const ICON_PATHS: Record<Tab, string> = {
   Voice: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Zm-6 8v1a6 6 0 0 0 12 0v-1m-6 7v3m-4 0h8",
   Journal: "M6 3h9l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm8 1v4h4M8 12h8m-8 4h8",
   Performance: "M4 19V5m0 14h17M7 15l4-5 3 2 5-7",
+  Scorecard: "M5 4h14v16H5zM9 9l2 2 4-4M9 15h6",
   Backtest: "M4 7V3m0 4h4M4 7a9 9 0 1 1-1 8m9-10v5l3 2",
 };
 
@@ -139,6 +147,8 @@ function renderTab(tab: Tab, focusPlanId: string | null, onPlanCreated: (id: str
       return <JournalTab />;
     case "Performance":
       return <PerformanceTab />;
+    case "Scorecard":
+      return <ScorecardTab />;
     case "Backtest":
       return <BacktestTab />;
   }

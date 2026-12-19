@@ -1081,6 +1081,120 @@ class BacktestStore:
 
 
 # ----------------------------------------------------------------------
+# Scorecard calls (audit fix Step 5)
+# ----------------------------------------------------------------------
+
+DEFAULT_SCORECARD_FILE = Path(
+    os.environ.get(
+        "TRADING_AI_SCORECARD_FILE",
+        _BACKEND_DIR / "data" / "runtime" / "scorecard_calls.json",
+    )
+)
+
+
+class ScorecardStore:
+    """Captured ENTER calls and their measured outcomes (Step 5).
+
+    Each record is one ``scorecard.build_call`` document: the call
+    as presented (strategy, session, instrument, models, second-
+    model agreement, HTF/LTF alignment, levels, timestamp) plus
+    its deterministic resolution against subsequent closed candles
+    once that runs. Calls are captured whether or not the trader
+    took them; resolution never invents candles or outcomes.
+
+    Persistence is the ``scorecard_calls`` collection of the
+    store's repository (Postgres table ``scorecard_calls``,
+    migration 002, when ``DATABASE_URL`` is set; in-memory fake in
+    dev). An explicit ``runtime_path`` keeps the legacy JSON file
+    (tests only).
+    """
+
+    def __init__(
+        self,
+        runtime_path: Path | str | None = None,
+        *,
+        repo: Repository | None = None,
+    ) -> None:
+        self._repo = _resolve_repo(repo, runtime_path)
+        self.runtime_path = (
+            Path(runtime_path)
+            if runtime_path is not None
+            else DEFAULT_SCORECARD_FILE
+        )
+        self._calls: dict[str, dict] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if self._repo is not None:
+            for raw in self._repo.load_collection("scorecard_calls"):
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._calls[raw["id"]] = raw
+            return
+        records = _read_store_list(self.runtime_path, "calls")
+        if records is not None:
+            for raw in records:
+                if isinstance(raw, dict) and raw.get("id"):
+                    self._calls[raw["id"]] = raw
+
+    def _save(self) -> None:
+        if self._repo is not None:
+            self._repo.save_collection(
+                "scorecard_calls", list(self._calls.values())
+            )
+            return
+        _atomic_write_json(
+            self.runtime_path,
+            {"calls": list(self._calls.values())},
+            prefix="scorecard-",
+        )
+
+    def record(self, call: dict) -> dict:
+        """Capture one ENTER call; adds an id. One per analysis.
+
+        A second capture for the same ``analysis_id`` returns the
+        existing record instead of double-counting the call.
+        """
+        analysis_id = call.get("analysis_id")
+        if analysis_id:
+            for existing in self._calls.values():
+                if existing.get("analysis_id") == analysis_id:
+                    return existing
+        stored = {"id": _new_id(), **call}
+        self._calls[stored["id"]] = stored
+        self._save()
+        return stored
+
+    def get(self, call_id: str) -> dict | None:
+        return self._calls.get(call_id)
+
+    def list(self, limit: int = 1000) -> list[dict]:
+        """Most recent calls first."""
+        ordered = sorted(
+            self._calls.values(),
+            key=lambda c: c.get("called_at", ""),
+            reverse=True,
+        )
+        return ordered[:limit]
+
+    def unresolved(self) -> list[dict]:
+        """Calls still waiting for a resolution, oldest first."""
+        return [
+            call
+            for call in sorted(
+                self._calls.values(),
+                key=lambda c: c.get("called_at", ""),
+            )
+            if call.get("resolution_status") == "unresolved"
+        ]
+
+    def update(self, call: dict) -> dict:
+        """Persist a resolved/expired/attempted call document."""
+        self._calls[call["id"]] = call
+        self._save()
+        return call
+
+
+# ----------------------------------------------------------------------
 # Broker orders + positions (Phase 7)
 # ----------------------------------------------------------------------
 

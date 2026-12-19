@@ -527,7 +527,7 @@ _STRUCTURED_RULES = """ANSWER WITH ONE TOOL CALL
 - `trade`: the proposed trade, or null when no trade is proposed. Give entry, stop_loss and take_profit ONLY when the status is ENTER_BUY or ENTER_SELL (or the updated levels for a management status). Read the prices from the chart axes. If a level cannot be read clearly, the status must be WAIT — never guess a price.
 - `management`: what to do with an open trade, in plain words. Empty when no trade is open.
 - `spoken_instruction`: ONE short sentence the trader hears, e.g. "Wait — the sweep has not happened yet." or "Buy EUR/USD now at 1.08500, stop 1.08300, target 1.08900."
-- `confidence`: 0–100 — how sure you are of the status, given what is actually visible.
+- `confidence`: 0–100 — how sure you are of the status, given what is actually visible. It is NOT a win probability: never state a predicted win rate, success percentage or probability that a trade will win, in any field. Measured accuracy comes only from the app's scorecard of past calls.
 - `next_check_seconds`: how many seconds until the next check (5–900). Short (5–30) while waiting for a trigger or managing a trade; longer (60–900) when nothing is happening.
 - `warnings`: anything uncertain, unreadable or risky about this read. Empty when there is nothing to warn about.
 - `waiting_for`: the concrete events still needed before an entry (empty when entering or managing).

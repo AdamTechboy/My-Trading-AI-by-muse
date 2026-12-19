@@ -644,6 +644,28 @@ candles:
   only — past performance is not a promise — and are stored in
   their own table (`backtest_runs`), never in the journal and never counted in `GET /performance`.
 
+### Scorecard (`GET /scorecard`, `POST /scorecard/resolve`) — Step 5
+
+Every final ENTER_BUY / ENTER_SELL call — after guards, news and
+the ensemble — is captured automatically, taken or not, into the
+`scorecard_calls` Postgres collection (migration 002), with
+strategy, session, instrument, models, second-model agreement,
+HTF/LTF alignment, levels and timestamp. Resolution is
+deterministic code (`scorecard.py`) against subsequent **closed**
+candles on the entry timeframe: 50% partial at TP1, breakeven
+stop, remainder to TP2; same-bar stop+target resolves
+pessimistically (stop first); gaps fill at the open; expiry after
+`SCORECARD_EXPIRY_BARS` bars (default 100). It runs on Scorecard
+load and monitoring tick (OANDA `candles_from`), and via
+`POST /scorecard/resolve` with MT5 bridge `candles_json` from the
+browser. No candles = unresolved with the reason recorded, never
+an invented outcome. Hit rate / expectancy denominators are
+finally-resolved calls only; expired/unresolved are counted
+separately; slices under 30 resolved are "too few to judge" with
+a Wilson 95% interval. This measured rate is the only probability
+the app displays — no predicted win rate anywhere. Full rules:
+`docs/SCORECARD.md`.
+
 ### CORS
 
 The frontend runs on `http://localhost:3000` in dev and calls this

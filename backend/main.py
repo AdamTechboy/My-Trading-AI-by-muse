@@ -48,6 +48,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import monitoring
 import notifications
+import scorecard
 import voice_commands
 from db import database_url, default_repository, ensure_storage_configured
 from ai_usage import (
@@ -113,6 +114,7 @@ from models import (
     MonitoringTickRequest,
     NotificationType,
     RiskRequest,
+    ScorecardResolveRequest,
     SpeakRequest,
     StructureAnalyseRequest,
     TradePlan,
@@ -134,6 +136,7 @@ from news_calendar import (
 )
 from notifications import emit_notification
 from risk_engine import calculate_trade
+from rulebook import selected_strategy_keys
 from store import (
     AiUsageStore,
     AnalysisStore,
@@ -142,6 +145,7 @@ from store import (
     JournalStore,
     MonitoringSessionStore,
     NotificationStore,
+    ScorecardStore,
     StrategyStore,
     TradePlanStore,
     VoiceSessionStore,
@@ -228,6 +232,7 @@ _journal_store: JournalStore | None = None
 _backtest_store: BacktestStore | None = None
 _broker_store: BrokerStore | None = None
 _ai_usage_store: AiUsageStore | None = None
+_scorecard_store: ScorecardStore | None = None
 
 
 def get_store() -> StrategyStore:
@@ -313,6 +318,20 @@ def get_ai_usage_store() -> AiUsageStore:
     if _ai_usage_store is None:
         _ai_usage_store = AiUsageStore()
     return _ai_usage_store
+
+
+def get_scorecard_store() -> ScorecardStore:
+    """Process-wide scorecard store (Step 5, overridable in tests).
+
+    Persisted through the repository layer (Postgres
+    ``scorecard_calls`` when DATABASE_URL is set), so captured
+    ENTER calls survive restarts and resolve whenever candles
+    next reach the backend.
+    """
+    global _scorecard_store
+    if _scorecard_store is None:
+        _scorecard_store = ScorecardStore()
+    return _scorecard_store
 
 
 def get_oanda_broker_dep() -> OandaBroker | None:
@@ -1077,6 +1096,276 @@ def _apply_ensemble_downgrade(
     return status, verdict, levels, risk_numbers, reasons
 
 
+# ------------------------------------------------- scorecard (Step 5)
+# Every final ENTER_BUY / ENTER_SELL call — after guards, news and
+# the ensemble — is captured whether or not the trader took it, and
+# resolved later against subsequent closed candles (OANDA fetched
+# server-side on Scorecard load / monitoring tick, or MT5 bridge
+# candles the browser sends to POST /scorecard/resolve). Resolution
+# is deterministic code (scorecard.resolve_call), never AI judgement
+# and never fabricated candles: with no candles a call stays
+# unresolved with the reason recorded. This measured scorecard is
+# the only "probability" the app displays. See docs/SCORECARD.md.
+
+
+def _bias_for(structured, timeframe: str | None) -> str | None:
+    """The model's bias for one timeframe, or None when not given."""
+    if timeframe is None:
+        return None
+    for item in structured.timeframe_bias:
+        if item.timeframe == timeframe:
+            return item.bias
+    return None
+
+
+def _capture_scorecard_call(
+    scorecard_store: ScorecardStore,
+    *,
+    record: dict,
+    plan,
+    structured,
+    status: str,
+    levels: dict | None,
+    ensemble: dict,
+    ai_calls: list[dict],
+    structure_source: str | None,
+    monitoring_session_id: str | None,
+    timeframe: str,
+) -> str | None:
+    """Capture a final ENTER call for the scorecard; return its id.
+
+    Only a call that survived every guard (final status ENTER_*
+    with engine-approved levels) is captured — that is the call
+    the app actually presented. A model proposal downgraded to
+    WAIT was never presented as an entry and is not scored.
+    """
+    if status not in ("ENTER_BUY", "ENTER_SELL") or not levels:
+        return None
+    trade = structured.trade
+    take_profits = [levels["take_profit"]]
+    if trade is not None and len(trade.take_profits) > 1:
+        take_profits += list(trade.take_profits[1:])
+    primary = ai_calls[0] if ai_calls else {}
+    second = next(
+        (c for c in ai_calls if c.get("role") == "second"), {}
+    )
+    htf_timeframe = plan.timeframes[0] if plan.timeframes else None
+    call = scorecard.build_call(
+        analysis_id=record["id"],
+        called_at=record["created_at"],
+        status=status,
+        direction=structured.direction,
+        instrument=structured.symbol,
+        timeframe=timeframe,
+        entry=levels["entry"],
+        stop_loss=levels["stop_loss"],
+        take_profits=take_profits,
+        strategy_keys=selected_strategy_keys(plan),
+        strategy_name=plan.name,
+        plan_id=plan.id,
+        primary_provider=primary.get("provider"),
+        primary_model=primary.get("model"),
+        second_provider=second.get("provider"),
+        second_model=second.get("model"),
+        second_agreed=ensemble.get("agreed"),
+        htf_bias=_bias_for(structured, htf_timeframe),
+        ltf_bias=_bias_for(structured, timeframe),
+        structure_source=structure_source,
+        monitoring_session_id=monitoring_session_id,
+    )
+    return scorecard_store.record(call)["id"]
+
+
+def _mark_scorecard_unresolved(
+    scorecard_store: ScorecardStore,
+    call: dict,
+    reason: str,
+    source: str,
+) -> None:
+    """Record why a call could not resolve on this attempt."""
+    updated = dict(call)
+    updated["unresolved_reason"] = reason
+    updated["last_resolution_attempt_at"] = datetime.now(
+        timezone.utc
+    ).isoformat()
+    updated["last_resolution_attempt_source"] = source
+    scorecard_store.update(updated)
+
+
+def _attempt_scorecard_resolution_oanda(
+    scorecard_store: ScorecardStore,
+    oanda_feed: OandaFeed | None,
+    *,
+    instrument: str | None = None,
+    mark_unconfigured: bool = True,
+) -> dict:
+    """Resolve unresolved calls against OANDA closed candles.
+
+    Grouped by instrument/timeframe: one ``candles_from`` fetch per
+    group, from the earliest call, sized to cover the group's age
+    (capped at OANDA's 5000-bar count — the oldest calls resolve
+    or expire first, then the window moves forward). A feed
+    failure marks the group's calls unresolved with the reason;
+    it never raises into the caller and never invents candles.
+    """
+    stats = {"source": "oanda", "attempted": 0, "resolved": 0,
+             "expired": 0, "errors": []}
+    pending = [
+        call for call in scorecard_store.unresolved()
+        if instrument is None or call.get("instrument") == instrument
+    ]
+    if not pending:
+        return stats
+    if oanda_feed is None:
+        reason = (
+            "OANDA candles unavailable: OANDA_API_KEY / "
+            "OANDA_ACCOUNT_ID are not set on the backend, and no "
+            "MT5 bridge candles have been supplied"
+        )
+        stats["errors"].append(reason)
+        if mark_unconfigured:
+            for call in pending:
+                _mark_scorecard_unresolved(
+                    scorecard_store, call, reason, "oanda"
+                )
+        return stats
+    groups: dict[tuple, list[dict]] = {}
+    for call in pending:
+        key = (call.get("instrument"), call.get("resolution_timeframe"))
+        groups.setdefault(key, []).append(call)
+    now = datetime.now(timezone.utc)
+    for (symbol, timeframe), calls in groups.items():
+        stats["attempted"] += len(calls)
+        minutes = scorecard.timeframe_minutes(timeframe or "")
+        if minutes is None:
+            for call in calls:
+                scorecard_store.update(
+                    scorecard.resolve_call(
+                        call, [], now=now, source="oanda"
+                    )
+                )
+            continue
+        earliest = min(c.get("called_at", "") for c in calls)
+        earliest_dt = scorecard.parse_time(earliest)
+        elapsed_bars = 0
+        if earliest_dt is not None:
+            elapsed_bars = int(
+                (now - earliest_dt).total_seconds() // (minutes * 60)
+            )
+        count = min(
+            5000,
+            max(
+                max(int(c.get("expiry_bars") or 100) for c in calls),
+                elapsed_bars + 2,
+            ),
+        )
+        try:
+            candles = oanda_feed.candles_from(
+                symbol, timeframe, earliest, count
+            )
+        except FeedError as exc:
+            reason = f"OANDA candles unavailable: {exc}"
+            stats["errors"].append(reason)
+            for call in calls:
+                _mark_scorecard_unresolved(
+                    scorecard_store, call, reason, "oanda"
+                )
+            continue
+        for call in calls:
+            updated = scorecard.resolve_call(
+                call,
+                candles,
+                now=now,
+                source="oanda",
+                history_complete_from_call=True,
+            )
+            scorecard_store.update(updated)
+            if updated["resolution_status"] == "resolved":
+                stats["resolved"] += 1
+            elif updated["resolution_status"] == "expired":
+                stats["expired"] += 1
+    return stats
+
+
+def _compact_symbol(symbol: object) -> str:
+    return "".join(
+        ch for ch in str(symbol or "").upper() if ch.isalnum()
+    )
+
+
+def _attempt_scorecard_resolution_bridge(
+    scorecard_store: ScorecardStore, candles_json: str
+) -> dict:
+    """Resolve unresolved calls against browser-sent bridge candles.
+
+    Only calls matching the payload's symbol and timeframe (M15 and
+    15M are the same bar) are attempted. History counts as
+    complete for a call only when the payload starts at or before
+    the call — a recent-only payload that starts after the call
+    cannot prove what happened in between, so that call stays
+    unresolved with the reason (see scorecard.resolve_call).
+    """
+    parsed = parse_candles_json(candles_json)
+    if parsed is None:
+        raise HTTPException(
+            status_code=422, detail="candles_json has no candles"
+        )
+    candles = sorted(
+        parsed["candles"],
+        key=lambda c: scorecard.parse_time(c.time)
+        or datetime.max.replace(tzinfo=timezone.utc),
+    )
+    try:
+        payload_granularity = oanda_granularity(parsed["timeframe"])
+    except UnsupportedTimeframeError:
+        payload_granularity = None
+    stats = {"source": "mt5_bridge", "attempted": 0, "resolved": 0,
+             "expired": 0, "errors": []}
+    now = datetime.now(timezone.utc)
+    first_candle_at = (
+        scorecard.parse_time(candles[0].time) if candles else None
+    )
+    for call in scorecard_store.unresolved():
+        if _compact_symbol(call.get("instrument")) != _compact_symbol(
+            parsed["symbol"]
+        ):
+            continue
+        try:
+            call_granularity = oanda_granularity(
+                call.get("resolution_timeframe") or ""
+            )
+        except UnsupportedTimeframeError:
+            call_granularity = None
+        if payload_granularity is None or \
+                call_granularity != payload_granularity:
+            continue
+        stats["attempted"] += 1
+        called_at = scorecard.parse_time(call.get("called_at"))
+        complete = bool(
+            first_candle_at is not None
+            and called_at is not None
+            and first_candle_at <= called_at
+        )
+        updated = scorecard.resolve_call(
+            call,
+            candles,
+            now=now,
+            source="mt5_bridge",
+            history_complete_from_call=complete,
+        )
+        scorecard_store.update(updated)
+        if updated["resolution_status"] == "resolved":
+            stats["resolved"] += 1
+        elif updated["resolution_status"] == "expired":
+            stats["expired"] += 1
+    if stats["attempted"] == 0:
+        stats["errors"].append(
+            "bridge candles matched no unresolved scorecard call "
+            f"({parsed['symbol']} {parsed['timeframe']})"
+        )
+    return stats
+
+
 # ------------------------------------------------------------ analysis
 # Phase 2: chart screenshot analysis. Vision reads the chart against
 # the active plan; the deterministic risk engine validates every
@@ -1105,6 +1394,7 @@ async def analyse_screenshot(
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
     second_provider_dep: tuple = Depends(get_second_vision_provider_dep),
     ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
+    scorecard_store: ScorecardStore = Depends(get_scorecard_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
@@ -1326,6 +1616,21 @@ async def analyse_screenshot(
             "ai_calls": ai_calls,
         }
     )
+    # Step 5: capture a final ENTER call for the scorecard,
+    # taken or not. Additive response field scorecard_call_id.
+    scorecard_call_id = _capture_scorecard_call(
+        scorecard_store,
+        record=record,
+        plan=plan,
+        structured=structured,
+        status=status,
+        levels=levels,
+        ensemble=ensemble,
+        ai_calls=ai_calls,
+        structure_source=structure["source"],
+        monitoring_session_id=monitoring_session_id,
+        timeframe=reading.timeframe,
+    )
     # Phase 5: every analysis verdict is a notification (in-app by
     # default; forwarded to the webhook when configured).
     if verdict in ("BUY", "SELL") and levels is not None and risk_numbers is not None:
@@ -1403,6 +1708,7 @@ async def analyse_screenshot(
         "ensemble": ensemble,
         "ai_calls": ai_calls,
         "ai_usage_today": ai_usage_today,
+        "scorecard_call_id": scorecard_call_id,
         "strategy_enforced": {
             "id": plan.id,
             "name": plan.name,
@@ -1434,6 +1740,7 @@ async def analyse_multi_timeframe(
     provider: VisionProvider | None = Depends(get_vision_provider_dep),
     second_provider_dep: tuple = Depends(get_second_vision_provider_dep),
     ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
+    scorecard_store: ScorecardStore = Depends(get_scorecard_store),
     oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
 ) -> dict:
@@ -1746,6 +2053,21 @@ async def analyse_multi_timeframe(
             "ai_calls": ai_calls,
         }
     )
+    # Step 5: capture a final ENTER call for the scorecard,
+    # taken or not. Additive response field scorecard_call_id.
+    scorecard_call_id = _capture_scorecard_call(
+        scorecard_store,
+        record=record,
+        plan=plan,
+        structured=structured,
+        status=status,
+        levels=levels,
+        ensemble=ensemble,
+        ai_calls=ai_calls,
+        structure_source=structure["source"],
+        monitoring_session_id=monitoring_session_id,
+        timeframe=live_timeframe,
+    )
     # Same notification rule as the single-image endpoint.
     if verdict in ("BUY", "SELL") and levels is not None and risk_numbers is not None:
         _emit_notification(
@@ -1821,6 +2143,7 @@ async def analyse_multi_timeframe(
         "ensemble": ensemble,
         "ai_calls": ai_calls,
         "ai_usage_today": ai_usage_today,
+        "scorecard_call_id": scorecard_call_id,
         "strategy_enforced": {
             "id": plan.id,
             "name": plan.name,
@@ -2471,6 +2794,8 @@ def monitoring_tick(
     journal_store: JournalStore = Depends(get_journal_store),
     feed: PriceFeed | None = Depends(get_feed_provider_dep),
     news_service: NewsCalendarService = Depends(get_news_service_dep),
+    scorecard_store: ScorecardStore = Depends(get_scorecard_store),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
 ) -> dict:
     """Feed one observation to a session and advance the loop.
 
@@ -2599,6 +2924,20 @@ def monitoring_tick(
         updated, prev_state, prev_trade, trade_plan_store
     )
     monitoring_store.update(updated.model_dump(mode="json"))
+    # Step 5: a monitoring tick is a resolution opportunity for
+    # unresolved ENTER calls on this instrument (OANDA closed
+    # candles). Best-effort: scorecard resolution must never fail
+    # the tick, and with no OANDA configured it is skipped without
+    # overwriting the recorded unresolved reason.
+    try:
+        _attempt_scorecard_resolution_oanda(
+            scorecard_store,
+            oanda_feed,
+            instrument=session.instrument,
+            mark_unconfigured=False,
+        )
+    except Exception:
+        pass
     # Phase 6: the EXITED outcome is a live trade — write it to the
     # journal (source ``monitoring_exit``). The linked trade plan
     # was already closed by _sync_trade_plan_with_session above; the
@@ -3618,6 +3957,67 @@ def get_performance(
     never counted.
     """
     return performance_summary(journal_store.list(limit=10000))
+
+
+
+# ------------------------------------------------------------ scorecard
+# Step 5: measured accuracy of every ENTER call presented, taken
+# or not. Loading the scorecard attempts resolution of unresolved
+# calls against OANDA closed candles; POST /scorecard/resolve also
+# accepts MT5 bridge candles from the browser. Additive endpoints;
+# no existing API shape changes. See docs/SCORECARD.md.
+
+
+@app.get("/scorecard", dependencies=[Depends(require_auth)])
+def get_scorecard(
+    scorecard_store: ScorecardStore = Depends(get_scorecard_store),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Measured ENTER-call accuracy, by slice, with sample sizes.
+
+    Attempts OANDA resolution of unresolved calls first (a feed
+    failure leaves them unresolved with the reason recorded —
+    this endpoint still returns 200 with the honest state).
+    Hit-rate/expectancy denominators are finally-resolved calls
+    only; expired/unresolved are counted separately. Slices under
+    30 resolved calls are labelled "too few to judge".
+    """
+    attempt = _attempt_scorecard_resolution_oanda(
+        scorecard_store, oanda_feed
+    )
+    payload = scorecard.summarize(scorecard_store.list(limit=1000))
+    payload["resolution_attempt"] = attempt
+    return payload
+
+
+@app.post("/scorecard/resolve", dependencies=[Depends(require_auth)])
+def resolve_scorecard(
+    req: ScorecardResolveRequest,
+    scorecard_store: ScorecardStore = Depends(get_scorecard_store),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+) -> dict:
+    """Resolve unresolved ENTER calls now; return the scorecard.
+
+    With ``candles_json`` (MT5 bridge payload from the browser)
+    matching calls resolve against those closed candles; without
+    it, resolution runs on OANDA candles fetched server-side.
+    Malformed bridge payloads are 422. Calls that still cannot
+    resolve stay unresolved with their reason — never invented.
+    """
+    if req.candles_json:
+        try:
+            attempt = _attempt_scorecard_resolution_bridge(
+                scorecard_store, req.candles_json
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    else:
+        attempt = _attempt_scorecard_resolution_oanda(
+            scorecard_store, oanda_feed
+        )
+    payload = scorecard.summarize(scorecard_store.list(limit=1000))
+    payload["resolution_attempt"] = attempt
+    return payload
 
 
 # ------------------------------------------------------------ structure

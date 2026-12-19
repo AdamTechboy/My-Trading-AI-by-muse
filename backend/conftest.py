@@ -36,7 +36,7 @@ import main
 from auth import require_auth
 from news_calendar import FixtureCalendarProvider, NewsCalendarService
 from repositories import MemoryRepository
-from store import AiUsageStore
+from store import AiUsageStore, ScorecardStore
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +66,16 @@ def _test_auth_config():
     main.app.dependency_overrides[main.get_ai_usage_store] = lambda: (
         usage_store
     )
+    # Scorecard (Step 5): each test starts with an empty captured-
+    # call store, so ENTER calls in one test cannot leak into
+    # another test's scorecard. Step 5 tests override the OANDA
+    # feed dependency with recorded-fixture feeds.
+    scorecard_store = ScorecardStore(repo=MemoryRepository())
+    main.app.dependency_overrides[main.get_scorecard_store] = lambda: (
+        scorecard_store
+    )
     yield
     main.app.dependency_overrides.pop(require_auth, None)
     main.app.dependency_overrides.pop(main.get_news_service_dep, None)
     main.app.dependency_overrides.pop(main.get_ai_usage_store, None)
+    main.app.dependency_overrides.pop(main.get_scorecard_store, None)

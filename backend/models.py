@@ -776,6 +776,21 @@ class RiskRequest(BaseModel):
     )
 
 
+class ScorecardResolveRequest(BaseModel):
+    """Ask the backend to resolve captured ENTER calls (Step 5).
+
+    With no body fields, resolution runs on OANDA candles fetched
+    server-side. ``candles_json`` is the MT5 bridge payload
+    (``{"symbol", "timeframe", "candles": [...]}``, the same shape
+    analysis calls accept) fetched by the browser — the backend
+    cannot reach the bridge itself. Either way resolution is
+    deterministic code against closed candles; with no candles
+    available a call stays unresolved with its reason recorded.
+    """
+
+    candles_json: str | None = None
+
+
 # ----------------------------------------------------------------------
 # The seeded default plan — the brief's example, exactly as specified.
 # Kept here (not only in the seed JSON) so the store can always fall

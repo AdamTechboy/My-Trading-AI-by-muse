@@ -1663,6 +1663,45 @@ empty afterwards.
   `tsc` clean, `next build` passes. **Live second opinion NOT
   done** — mock-tested only, no Anthropic key/model in backend
   env (Not done item 11).
+- Scorecard (audit fix Step 5, approved by Techboy
+  19 Dec 2026): every final ENTER_BUY/ENTER_SELL call — after
+  guards, news and ensemble, taken or not — is captured with
+  strategy, session, instrument, model/provider(s), second-model
+  agreement, HTF/LTF alignment, entry/stop/TP1/TP2, direction
+  and timestamp into the Postgres store layer (`scorecard_calls`
+  collection, migration `002_scorecard.sql`). Resolution is
+  deterministic code (`backend/scorecard.py`) against subsequent
+  closed candles on the entry timeframe (bar forming at call
+  time excluded): filled at entry at call time, 50% partial at
+  TP1 + breakeven stop, remainder to TP2; same-bar stop+target
+  resolves pessimistically (stop first); gaps fill at the open;
+  expiry after `SCORECARD_EXPIRY_BARS` bars (default 100,
+  snapshotted per call). Runs on Scorecard load + monitoring
+  tick (OANDA `candles_from` from the call time) and via
+  `POST /scorecard/resolve` with MT5 bridge candles from the
+  browser; no candles = unresolved with the reason recorded,
+  never invented. Scorecard tab: hit rate (TP1 before stop) and
+  expectancy by strategy, session, instrument, model,
+  second-model agreement and HTF/LTF alignment, with sample
+  size, Wilson 95% interval and "too few to judge" under 30
+  resolved; expired/unresolved counted separately and excluded
+  from denominators (resolved calls only). This measured rate is
+  the only probability displayed — grep confirms no predicted
+  win-rate claims (journal/backtest win rates are measured/
+  historical, labelled; model confidence number is not shown
+  as a probability and the prompt now forbids predicted win
+  rates). Docs `docs/SCORECARD.md`. Tests: 32 new backend
+  fixture tests (`test_scorecard.py`: TP2/TP1-then-stop/SL paths
+  and R, same-bar pessimism, gaps through entry/stop/target,
+  BUY/SELL symmetry, expiry, missing/incomplete/pre-call
+  candles, slicing maths, capture, bridge + OANDA resolution)
+  — backend **651 passed + 16 skipped** (618 baseline + 32 new
+  + 1 memory-repo round-trip for the new collection; skips are
+  Postgres live-DB tests incl. 1 new for `scorecard_calls`, no
+  `TEST_DATABASE_URL`); frontend **140/140** (132 + 8 new),
+  `tsc` clean, `next build` passes. **Live resolution NOT
+  done** — no OANDA keys/`DATABASE_URL` in production env yet
+  (Not done item 12).
 - Deterministic core throughout: risk engine, veto-wins — all covered
   by the 455-test backend suite and the 124-test frontend suite; `tsc`
   clean, `next build` passes; every nav tab's API path exercised live
@@ -1813,6 +1852,19 @@ empty afterwards.
     on the Monitoring tab. Until then the deployed app is
     single-model (or WAITs naming the missing variable if a
     second provider is configured without its key/model).
+
+
+12. **Live scorecard resolution (Step 5).** Built and
+    fixture-tested only: with no `DATABASE_URL` and no
+    `OANDA_API_KEY`/`OANDA_ACCOUNT_ID` in the production backend
+    env, no real ENTER call has been captured or resolved in
+    production. Next step (Techboy, Render dashboard): set
+    `DATABASE_URL` (migration 002 runs at startup) and the OANDA
+    vars (items 1/7), or run the MT5 bridge locally with its URL
+    configured; then make a real ENTER call, wait for subsequent
+    closed candles, and confirm it resolves on the Scorecard tab
+    with the right outcome/R. Until then every captured call
+    honestly shows unresolved with its reason.
 
 ## Decisions log
 

@@ -447,6 +447,9 @@ export interface AnalysisResult {
   ensemble?: EnsembleResult;
   ai_calls?: AiCallRecord[];
   ai_usage_today?: AiUsageToday;
+  // Step 5: id of the captured scorecard call when the final
+  // status was ENTER_BUY/ENTER_SELL, else null.
+  scorecard_call_id?: string | null;
   strategy_enforced: {
     id: string;
     name: string;
@@ -1190,6 +1193,111 @@ export interface PerformanceSummary {
 
 export async function getPerformance(): Promise<PerformanceSummary> {
   return request<PerformanceSummary>("/performance");
+}
+
+// ----------------------------------------------------------------------
+// Scorecard (Step 5): measured accuracy of every ENTER call the
+// app presented, taken or not, resolved deterministically against
+// subsequent closed candles. This measured hit rate — always with
+// its sample size — is the only probability the app displays;
+// there is no predicted win rate anywhere.
+// ----------------------------------------------------------------------
+
+export interface ScorecardGroup {
+  calls: number;
+  resolved: number;
+  expired: number;
+  unresolved: number;
+  hits: number;
+  // Hits / finally-resolved calls only; null when none resolved.
+  hit_rate: number | null;
+  hit_rate_wilson_95: { low: number; high: number } | null;
+  expectancy_r: number | null;
+  total_r: number;
+  sample_size: number;
+  too_few_to_judge: boolean;
+  sample_label: string;
+}
+
+export interface ScorecardCall {
+  id: string;
+  analysis_id: string;
+  monitoring_session_id: string | null;
+  called_at: string;
+  status: string;
+  direction: string;
+  instrument: string;
+  timeframe: string;
+  entry: number;
+  stop_loss: number;
+  tp1: number | null;
+  tp2: number | null;
+  strategies: string[];
+  strategy_name: string;
+  session: string;
+  primary_provider: string | null;
+  primary_model: string | null;
+  second_provider: string | null;
+  second_model: string | null;
+  second_agreed: boolean | null;
+  htf_bias: string | null;
+  ltf_bias: string | null;
+  htf_ltf_aligned: boolean | null;
+  resolution_timeframe: string;
+  resolution_source: string | null;
+  expiry_bars: number;
+  resolution_status: "unresolved" | "resolved" | "expired";
+  outcome: string | null;
+  first_hit: string | null;
+  hit_tp1: boolean;
+  exit_price: number | null;
+  outcome_r: number | null;
+  realised_partial_r: number;
+  bars_to_resolution: number | null;
+  resolved_at: string | null;
+  resolution_seconds: number | null;
+  unresolved_reason: string | null;
+}
+
+export interface ScorecardSummary {
+  overall: ScorecardGroup;
+  outcome_counts: Record<string, number>;
+  by_strategy: Record<string, ScorecardGroup>;
+  by_session: Record<string, ScorecardGroup>;
+  by_instrument: Record<string, ScorecardGroup>;
+  by_model: Record<string, ScorecardGroup>;
+  by_second_model: Record<string, ScorecardGroup>;
+  by_htf_ltf_alignment: Record<string, ScorecardGroup>;
+  min_sample_for_judgement: number;
+  default_expiry_bars: number;
+  note: string;
+  calls: ScorecardCall[];
+  resolution_attempt: {
+    source: string;
+    attempted: number;
+    resolved: number;
+    expired: number;
+    errors: string[];
+  };
+}
+
+export async function getScorecard(): Promise<ScorecardSummary> {
+  return request<ScorecardSummary>("/scorecard");
+}
+
+/**
+ * Resolve unresolved ENTER calls now. With `candlesJson` (the MT5
+ * bridge payload fetched in the browser) matching calls resolve
+ * against those closed candles; without it the backend fetches
+ * OANDA candles itself.
+ */
+export async function resolveScorecard(
+  candlesJson?: string
+): Promise<ScorecardSummary> {
+  return request<ScorecardSummary>("/scorecard/resolve", {
+    method: "POST",
+    body: JSON.stringify({ candles_json: candlesJson ?? null }),
+  });
 }
 
 export interface BacktestTrade {
