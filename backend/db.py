@@ -21,9 +21,9 @@ One rule governs storage:
   repository is :class:`repositories.PostgresRepository` and
   migrations run first (see :func:`run_migrations`).
 
-Connection is by database URL only. There is no Supabase client,
-no service-role key, no anon key anywhere in the backend — the
-old Supabase variables are gone (see ``backend/.env.example``).
+Connection is by database URL only — Postgres via
+``DATABASE_URL`` is the only persistence (see
+``backend/.env.example`` and ``docs/PRODUCTION_SETUP.md``).
 Voice recordings are still local files (see
 ``store.VoiceSessionStore``); production object storage for audio
 is an open item, not part of this step.
@@ -32,6 +32,7 @@ is an open item, not part of this step.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from repositories import (
@@ -44,13 +45,9 @@ _BACKEND_DIR = Path(__file__).resolve().parent
 MIGRATIONS_DIR = _BACKEND_DIR / "migrations"
 
 MISSING_DATABASE_URL_MESSAGE = (
-    "DATABASE_URL is not set, but this backend is running in "
-    "production mode (ENVIRONMENT=production or RENDER is set). "
-    "Postgres persistence is required in production — set "
-    "DATABASE_URL to the Postgres connection string (Render "
-    "dashboard -> Environment -> DATABASE_URL) and restart. "
-    "The backend refuses to start without a database rather "
-    "than silently losing the trader's data."
+    "FATAL: DATABASE_URL is not set — production backend cannot "
+    "start. Set DATABASE_URL in Render env vars "
+    "(see docs/PRODUCTION_SETUP.md)."
 )
 
 
@@ -77,17 +74,17 @@ def database_url() -> str | None:
 def ensure_storage_configured() -> None:
     """Fail loudly when production has no database.
 
-    Raises ``RuntimeError`` (naming ``DATABASE_URL``) when
-    :func:`is_production` and no ``DATABASE_URL`` is set. Does
-    nothing in dev/test or when a URL is configured. Called at
-    app startup (``main.py`` lifespan) so a misconfigured deploy
-    never serves a request.
+    Prints one FATAL log line naming ``DATABASE_URL`` (never a
+    value), then raises ``RuntimeError``. Called at app startup
+    (``main.py`` lifespan) so a misconfigured deploy never serves
+    a request.
     """
     if is_production() and database_url() is None:
+        print(MISSING_DATABASE_URL_MESSAGE, file=sys.stderr, flush=True)
         raise RuntimeError(MISSING_DATABASE_URL_MESSAGE)
 
 
-# ----------------------------------------------------------------------
+# -+
 # Migrations
 # ----------------------------------------------------------------------
 
@@ -100,41 +97,49 @@ def list_migration_files() -> list[Path]:
 
 
 def run_migrations(database_url_value: str) -> list[str]:
-    """Apply every pending migration; return the versions applied.
+    """Apply every pending migration; return versions applied.
 
-    Idempotent: already-applied versions (recorded in the
-    ``schema_migrations`` table) are skipped, and every migration
-    file is itself written with ``IF NOT EXISTS`` so a re-run is
-    safe. Each migration runs in its own transaction. Raises the
-    database error unchanged when a migration fails — a half-
-    migrated database must be loud, never silently partial.
+    Idempotent: applied versions in ``schema_migrations`` are
+    skipped and migration files use ``IF NOT EXISTS``. A Postgres
+    advisory lock serialises concurrent startups so two instances
+    never apply the same migration at once. Runs automatically at
+    startup via :func:`default_repository`; manual alternative is
+    ``python -m migrate`` (same code path). A failed migration
+    raises unchanged — never silently partial.
     """
     import psycopg
 
     applied: list[str] = []
     files = list_migration_files()
     with psycopg.connect(database_url_value, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "CREATE TABLE IF NOT EXISTS schema_migrations ("
-                "  version TEXT PRIMARY KEY,"
-                "  applied_at TIMESTAMPTZ NOT NULL DEFAULT now()"
-                ")"
-            )
-            cur.execute("SELECT version FROM schema_migrations")
-            done = {row[0] for row in cur.fetchall()}
-        for path in files:
-            version = path.stem
-            if version in done:
-                continue
-            sql = path.read_text(encoding="utf-8")
-            with conn.cursor() as cur:
-                cur.execute(sql)
-                cur.execute(
-                    "INSERT INTO schema_migrations (version) VALUES (%s)",
-                    (version,),
+        with conn.cursor() as lock_cur:
+            lock_cur.execute("SELECT pg_advisory_lock(%s)", (727272,))
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "CREATE TABLE IF NOT EXISTS schema_migrations ("
+                        "  version TEXT PRIMARY KEY,"
+                        "  applied_at TIMESTAMPTZ NOT NULL DEFAULT now()"
+                        ")"
+                    )
+                    cur.execute("SELECT version FROM schema_migrations")
+                    done = {row[0] for row in cur.fetchall()}
+                for path in files:
+                    version = path.stem
+                    if version in done:
+                        continue
+                    sql = path.read_text(encoding="utf-8")
+                    with conn.cursor() as cur:
+                        cur.execute(sql)
+                        cur.execute(
+                            "INSERT INTO schema_migrations (version) VALUES (%s)",
+                            (version,),
+                        )
+                    applied.append(version)
+            finally:
+                lock_cur.execute(
+                    "SELECT pg_advisory_unlock(%s)", (727272,)
                 )
-            applied.append(version)
     return applied
 
 

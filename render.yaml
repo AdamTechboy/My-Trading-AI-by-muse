@@ -1,0 +1,129 @@
+# Trading AI backend — Render Blueprint (Phase R0, 20 Dec 2026).
+#
+# Declares the existing web service shape so missing env vars are
+# visible instead of discovered from a failed deploy log. Every
+# variable is sync:false — values are set in the Render dashboard,
+# never committed. Full ordered setup: docs/PRODUCTION_SETUP.md.
+#
+# The Postgres database is deliberately NOT declared here: a
+# Blueprint sync could create a database (and, on a paid plan,
+# start billing) without an explicit decision. Create the
+# database manually (free vs paid is Techboy's call — see
+# docs/PRODUCTION_SETUP.md) and paste its INTERNAL connection
+# string into DATABASE_URL in the dashboard.
+#
+# Plan stays "free" to match the current service — no silent
+# upgrade. Note: the free instance sleeps after ~15 minutes idle
+# (~1 minute wake); Phase R3's always-on session worker will need
+# a paid instance.
+
+services:
+  - type: web
+    name: My-Trading-AI-by-muse
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: frankfurt
+    branch: main
+    healthCheckPath: /health
+    envVars:
+      # --- Required: backend refuses to start without DATABASE_URL
+      # in production; login fails closed without password + secret.
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_PASSWORD_HASH
+        sync: false
+      # APP_PASSWORD is the plaintext alternative to the hash;
+      # set exactly one of the two.
+      - key: APP_PASSWORD
+        sync: false
+      - key: APP_COOKIE_SECRET
+        sync: false
+      - key: COOKIE_SECURE
+        sync: false
+      - key: COOKIE_SAMESITE
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      # --- AI providers (model names from env only, never hard-coded)
+      - key: ANALYSIS_PRIMARY_PROVIDER
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_VISION_MODEL
+        sync: false
+      - key: OPENAI_BASE_URL
+        sync: false
+      # --- Optional: second-model opinion
+      - key: ANALYSIS_SECOND_PROVIDER
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ANTHROPIC_MODEL
+        sync: false
+      - key: ANTHROPIC_BASE_URL
+        sync: false
+      - key: ANTHROPIC_MAX_TOKENS
+        sync: false
+      # --- Optional but recommended: hard daily AI spend cap (USD)
+      - key: AI_DAILY_COST_CAP
+        sync: false
+      # --- Optional: cost-estimate per-1K prices (USD)
+      - key: OPENAI_INPUT_PRICE_PER_1K_USD
+        sync: false
+      - key: OPENAI_OUTPUT_PRICE_PER_1K_USD
+        sync: false
+      - key: ANTHROPIC_INPUT_PRICE_PER_1K_USD
+        sync: false
+      - key: ANTHROPIC_OUTPUT_PRICE_PER_1K_USD
+        sync: false
+      # --- OANDA read-only feed/broker (never order placement)
+      - key: OANDA_API_KEY
+        sync: false
+      - key: OANDA_ACCOUNT_ID
+        sync: false
+      - key: OANDA_BASE_URL
+        sync: false
+      # --- Optional: generic licensed price feed
+      - key: FEED_PROVIDER
+        sync: false
+      - key: FEED_API_KEY
+        sync: false
+      - key: FEED_BASE_URL
+        sync: false
+      # --- News/economic calendar guard (paid key; fails closed)
+      - key: CALENDAR_PROVIDER
+        sync: false
+      - key: CALENDAR_API_KEY
+        sync: false
+      # --- Voice (shares OPENAI_API_KEY)
+      - key: VOICE_STT_MODEL
+        sync: false
+      - key: VOICE_TTS_MODEL
+        sync: false
+      - key: VOICE_TTS_VOICE
+        sync: false
+      # --- Optional hardening / behaviour (defaults in docs)
+      - key: TRADING_KILL_SWITCH
+        sync: false
+      - key: ANALYSIS_RATE_LIMIT_PER_MINUTE
+        sync: false
+      - key: VOICE_RATE_LIMIT_PER_MINUTE
+        sync: false
+      - key: SELF_TEST_RATE_LIMIT_PER_MINUTE
+        sync: false
+      - key: LOGIN_MAX_FAILED_ATTEMPTS
+        sync: false
+      - key: LOGIN_LOCKOUT_MINUTES
+        sync: false
+      - key: API_DOCS_ENABLED
+        sync: false
+      - key: SCORECARD_EXPIRY_BARS
+        sync: false
+      - key: COOKIE_MAX_AGE_SECONDS
+        sync: false
+      - key: PAPER_ACCOUNT_BALANCE
+        sync: false
+      - key: NOTIFY_WEBHOOK_URL
+        sync: false

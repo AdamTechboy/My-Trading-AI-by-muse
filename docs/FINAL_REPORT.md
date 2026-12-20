@@ -153,3 +153,26 @@ list with blocker and owner. Summary:
    GitHub UI; delete legacy `backend/data/runtime/` JSON only
    after verifying the Postgres import; real-MT5 bridge checks on
    the Windows PC (`mt5-bridge/README.md`).
+
+## Phase R0 update (20 Dec 2026) — production not yet green
+
+Independent audit at `91fbc058` proved from Render logs that
+every deploy since Step 1 is `update_failed`: production has no
+`DATABASE_URL` and no Postgres, so the backend correctly refuses
+to start; only the old pre-Step-1 build is live. R0 code work
+(this commit): one clear `FATAL: DATABASE_URL is not set…` log
+line before the startup traceback; `render.yaml` Blueprint
+declaring the service (Docker, `rootDir: backend`, free plan,
+Frankfurt, `healthCheckPath: /health`) and every env var name
+with `sync: false` (database deliberately not declared, so a
+Blueprint sync cannot create/bill one without Techboy's
+free-vs-paid decision); all non-historical Supabase references
+removed from code and env docs (historical mentions kept only in
+the audit report, Phase 1 plan, checklist/final-report history);
+migrations advisory-locked, still automatic + idempotent at
+startup (`python -m migrate` manual alternative);
+`docs/PRODUCTION_SETUP.md` with exact ordered phone steps.
+**Not done:** production green itself — pending Techboy's
+database-plan decision, `DATABASE_URL` set on Render, health
+check path set, and a deploy of the new head showing **live**
+with login/self-test/plan-survives-redeploy evidence.

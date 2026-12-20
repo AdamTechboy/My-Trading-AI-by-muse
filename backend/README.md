@@ -766,14 +766,12 @@ whatever the backend.
 
 ### Migration path (done — Postgres step, Dec 2026)
 
-The old plan was Supabase (`supabase/schema.sql`): Supabase Auth
-+ row-level security. That plan is superseded — auth is the
-single-user password login (Step 1, `backend/auth.py`), the
-database is reached only from the backend server via
-`DATABASE_URL`, and there are no per-user rows. The Supabase
-schema file was deleted; the versioned migrations in
-`backend/migrations/` are canonical. There is no Supabase client,
-no service-role key and no anon key anywhere in the backend.
+Auth is the single-user password login (Step 1,
+`backend/auth.py`); the database is reached only from the backend
+server via `DATABASE_URL`, and there are no per-user rows. The
+versioned migrations in `backend/migrations/` are canonical.
+Postgres via `DATABASE_URL` is the only persistence — see
+`docs/PRODUCTION_SETUP.md` for the Render setup.
 
 ## Files
 

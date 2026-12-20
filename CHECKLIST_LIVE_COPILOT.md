@@ -2169,6 +2169,18 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     Next step (Techboy): remove that trigger line in the GitHub
     web UI. Cosmetic; CI itself is generic and kept.
 
+20. **Phase R0 production green (20 Dec 2026).** Audit proved every
+    Render deploy since Step 1 `update_failed` (no `DATABASE_URL`,
+    no Postgres; backend correctly refuses to start). R0 code done:
+    FATAL log line naming the missing variable, `render.yaml`
+    Blueprint (free plan, Frankfurt, `/health`, all env names
+    `sync: false`, database not declared so sync cannot bill one),
+    non-historical Supabase references scrubbed from code/env docs,
+    migrations advisory-locked + automatic, `docs/PRODUCTION_SETUP.md`.
+    NOT done: database creation (free-expires-30-days vs paid
+    decision is Techboy's), `DATABASE_URL` + health-check path on
+    Render, deploy-live evidence, plan-survives-redeploy proof.
+
 ## Decisions log
 
 | # | Decision | Status |

@@ -23,8 +23,8 @@ Three implementations:
   Postgres.
 * :class:`PostgresRepository` — one JSONB table per collection
   (``backend/migrations/001_initial.sql``) plus an ``app_meta``
-  table. Connects with a ``DATABASE_URL`` only — no service-role
-  key, no Supabase client. One fresh connection per operation, so
+  table. Connects with a ``DATABASE_URL`` only —
+  Postgres is the only persistence. One fresh connection per operation, so
   no connection is ever shared across FastAPI's worker threads.
 
 The old JSON-file persistence is NOT a repository: the helpers
@@ -134,8 +134,7 @@ class PostgresRepository:
     """Postgres-backed repository over one JSONB table per collection.
 
     ``database_url`` is a plain Postgres connection string
-    (``DATABASE_URL``). No service-role key, no Supabase client,
-    no other credential: the database URL is the only connection
+    (``DATABASE_URL``). No other credential: the database URL is the only connection
     input. ``psycopg`` is imported lazily, so the module (and the
     in-memory fake) works without the driver installed; a missing
     driver raises a clear error only when a Postgres repository is
