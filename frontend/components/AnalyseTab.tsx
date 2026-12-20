@@ -24,6 +24,7 @@ import {
 import { analysisCandles } from "../lib/analysis-candles";
 import { StatusBanner } from "./StatusBanner";
 import { DataFirstPanel } from "./DataFirstPanel";
+import SetupChart from "./SetupChart";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -369,6 +370,13 @@ export default function AnalyseTab({
             dataFirst={result.data_first}
             instrument={result.instrument}
           />
+          <SetupChart
+            structure={result.structure}
+            levels={result.levels}
+            news={result.news}
+            instrument={result.instrument}
+            source={result.structure_source}
+          />
           <p>
             <strong>
               {result.instrument} · {result.timeframe}
@@ -376,23 +384,7 @@ export default function AnalyseTab({
             — {result.market_structure}
           </p>
           {result.confidence_note && <p>{result.confidence_note}</p>}
-          {result.structure ? (
-            <p>
-              Measured structure:{" "}
-              {result.structure_source === "oanda"
-                ? "OANDA candles (server-fetched)"
-                : "MT5 bridge candles"}{" "}
-              · {result.structure.symbol}{" "}
-              {result.structure.timeframe} ·{" "}
-              {result.structure.candle_count} bars · bias{" "}
-              {result.structure.bias}.
-            </p>
-          ) : (
-            <p style={{ fontSize: 13, color: "#555" }}>
-              Structure: screenshot only — no bridge candles attached
-              and no OANDA feed configured on the backend.
-            </p>
-          )}
+
           {result.strategy_enforced && (
             <p>
               Checked against plan{" "}

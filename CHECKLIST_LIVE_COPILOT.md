@@ -2294,6 +2294,21 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     screenshots r5-screenshots/. NOT done: R6 overlays;
     production deploy + real-phone check after push.
 
+26. **Phase R6 visual outcome chart (20 Dec 2026).** Lightweight
+    Charts (attribution kept, dynamic client-only import) in
+    cockpit Analyse + Live; exact candles additive in structure;
+    overlays from engine facts only (swings/BOS/CHoCH/sweeps/FVG/
+    OB boxes/liquidity/premium-discount/fib/entry-SL-TP + R:R
+    boxes/news markers when calendar exists); tap overlay/chip =
+    reason; Export PNG with reasons + attribution; screenshot-only
+    honest empty state, no fake candles, no annotated screenshot
+    feature exists; theme-aware via CSS variables + theme prop
+    (dark defaults) for the coming dark/light toggle — toggle not
+    built in R6. Evidence: backend 745+16, frontend 188/188, tsc/
+    build pass, r6-screenshots/ phone+desktop. NOT done: live
+    proof needs feed keys + OpenAI credits; news markers need
+    calendar data. Docs: docs/CHART_OVERLAYS.md.
+
 ## Decisions log
 
 | # | Decision | Status |

@@ -412,3 +412,36 @@ login in `r5-screenshots/` (local, not pushed). NOT done: R6
 chart overlays; production Vercel deploy + real-phone check are
 the parent's/Techboy's after push; R1 NEXT_PUBLIC_API_URL removal
 still pending on his Vercel project.
+
+## Phase R6 update (20 Dec 2026) — visual outcome chart overlays
+
+Cockpit Analyse result + Live session render the setup with
+TradingView Lightweight Charts (attribution logo + line kept,
+dynamically imported client-only lazy chunk). Exact candles:
+`analyse_structure` carries additive `candles` verbatim (backend
+test pins passthrough); chart draws those bars only, source/
+timeframe/bar count labelled, simulated labelled. Overlays from
+engine facts only (`frontend/lib/chart-overlays.ts`, pure +
+unit-tested): swings, BOS/CHoCH, sweeps, FVG/order-block boxes,
+liquidity lines, premium/discount + equilibrium, anchored fib
+retracements/extensions + golden pocket, validated entry/SL/TP
+(+TP2) lines with risk/reward boxes + deterministic R:R, news
+markers when calendar data exists (none in production today —
+future events in reasons list). Vision zones/levels_to_draw/fib
+anchors are never drawn; no annotated-screenshot feature exists,
+so nothing labelled approximate. Tap marker/line/box/chip shows
+its reason; Export PNG composites chart + boxes + all reasons
+under the chart + attribution (Web Share or download).
+Screenshot-only = "No candle data — screenshot-only" empty state,
+never fake candles. Screen-reader level summary. Theme-aware for
+the coming dark/light toggle: colours read from CSS variables
+with dark fallbacks + optional theme prop, data-theme change
+rebuilds; toggle itself is the next separate step, not built here.
+
+Evidence: backend 745 passed + 16 skipped (744 + 1 exact-candles),
+frontend 188/188 (183 + 5 chart-overlays), tsc clean, next build
+passes. Fixture screenshots phone 390px + desktop in
+`r6-screenshots/` (local, not pushed). NOT done: live proof needs
+feed keys + OpenAI credits; news markers need calendar data;
+production deploy + real-phone check after push. Docs:
+docs/CHART_OVERLAYS.md.

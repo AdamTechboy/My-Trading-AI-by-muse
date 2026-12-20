@@ -239,6 +239,26 @@ def test_swings_are_fractal_and_confirmed():
     ]
 
 
+def test_structure_carries_exact_candles_for_chart():
+    # Phase R6: the chart draws the exact candles measured —
+    # additive field, values verbatim, volume only when present.
+    result = analyse(S1)
+    assert len(result["candles"]) == len(S1) == result["candle_count"]
+    for sent, source in zip(result["candles"], S1):
+        assert sent == {
+            "time": source.time,
+            "open": source.open,
+            "high": source.high,
+            "low": source.low,
+            "close": source.close,
+        }
+    with_volume = [
+        Candle(c.time, c.open, c.high, c.low, c.close, volume=42)
+        for c in S1
+    ]
+    assert analyse(with_volume)["candles"][0]["volume"] == 42
+
+
 def test_swing_needs_two_bars_after_it_to_confirm():
     # Through bar 6 the swing low at bar 2 is confirmed (bars 3-4
     # closed), but the swing high at bar 6 is NOT yet (bars 7-8

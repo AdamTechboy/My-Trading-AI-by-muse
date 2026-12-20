@@ -7,6 +7,7 @@ import { SessionHeaderPanel, StartSessionPanel } from "./monitoring/panels";
 import { CapturePanel, RecordTickPanel } from "./monitoring/capture-panels";
 import { StatusBadge, StatusBanner, StickyStatusBar } from "./StatusBanner";
 import { DataFirstPanel } from "./DataFirstPanel";
+import SetupChart from "./SetupChart";
 import {
   closeTrade,
   confirmMonitoringEntry,
@@ -218,6 +219,14 @@ export default function MonitoringTab() {
   // frame analysis.
   const [liveDataFirst, setLiveDataFirst] = useState<
     AnalysisResult["data_first"] | null
+  >(null);
+  // Phase R6: validated levels + news from the latest frame, for
+  // the overlay chart before session levels exist.
+  const [liveChartLevels, setLiveChartLevels] = useState<
+    AnalysisResult["levels"]
+  >(null);
+  const [liveChartNews, setLiveChartNews] = useState<
+    AnalysisResult["news"]
   >(null);
 
   // Trade management after entry (Feature 11).
@@ -719,6 +728,8 @@ export default function MonitoringTab() {
       setLiveBias(result.timeframe_bias ?? null);
       setLiveStructure(result.structure ?? null);
       setLiveDataFirst(result.data_first ?? null);
+      setLiveChartLevels(result.levels ?? null);
+      setLiveChartNews(result.news ?? null);
       setLiveRr(
         result.risk
           ? result.risk.risk_reward_ratio
@@ -1194,6 +1205,29 @@ export default function MonitoringTab() {
       {selected && (
         <>
           <CapturePanel ctx={ctx} />
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <SetupChart
+              structure={liveStructure ?? selected.worker?.structure}
+              levels={
+                liveChartLevels ??
+                (selected.trade
+                  ? {
+                      entry: selected.trade.entry,
+                      stop_loss: selected.trade.stop_loss,
+                      take_profit: selected.trade.take_profit,
+                      take_profit_2: selected.trade.take_profit_2,
+                    }
+                  : selected.levels)
+              }
+              news={liveChartNews ?? news}
+              instrument={selected.instrument}
+              source={
+                liveStructure?.source ??
+                selected.worker?.candle_source ??
+                (selected.feed_mode === "simulated" ? "simulated" : null)
+              }
+            />
+          </div>
           <RecordTickPanel ctx={ctx} />
         </>
       )}

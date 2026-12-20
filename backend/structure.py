@@ -727,6 +727,25 @@ def analyse_structure(
         "candle_count": len(candles),
         "candles_start": candles[0].time,
         "candles_end": candles[-1].time,
+        # Exact candles measured (Phase R6 chart overlays): the
+        # chart draws these bars and nothing else — prices come
+        # from the engine's input, never model pixel guesses.
+        # Additive field; volume only when the source carried it.
+        "candles": [
+            {
+                "time": candle.time,
+                "open": candle.open,
+                "high": candle.high,
+                "low": candle.low,
+                "close": candle.close,
+                **(
+                    {"volume": candle.volume}
+                    if candle.volume is not None
+                    else {}
+                ),
+            }
+            for candle in candles
+        ],
         "current_price": current_price,
         # Measured candle range (Phase R4 level validation).
         "candle_high": max(c.high for c in candles),

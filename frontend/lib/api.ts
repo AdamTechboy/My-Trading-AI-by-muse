@@ -23,6 +23,9 @@
 
 import type { SelfTestResult } from "./self-test";
 import type { SessionEvent, WorkerStatus } from "./session-events";
+import type { ChartNews, StructureFacts } from "./chart-overlays";
+
+export type { ChartNews, StructureFacts };
 
 /** Resolve the API base: explicit direct mode, else the /api proxy. */
 export function resolveApiBase(
@@ -488,14 +491,12 @@ export interface AnalysisResult {
   // candles sent with the call, then OANDA candles the server
   // fetched itself for the plan, then screenshots only (null).
   // Absent on old responses.
-  structure?: {
-    symbol: string;
-    timeframe: string;
-    candle_count: number;
-    bias: string;
-    source?: "mt5_bridge" | "oanda";
-  } | null;
-  structure_source?: "mt5_bridge" | "oanda" | null;
+  // Phase R6: full measured structure incl. exact candles for the
+  // overlay chart (additive; older responses may lack candles).
+  structure?: StructureFacts | null;
+  structure_source?: "mt5_bridge" | "oanda" | "simulated" | "feed" | null;
+  // News guard result (blackout + upcoming events) for chart markers.
+  news?: ChartNews | null;
   structure_error?: string | null;
   // Step 4 multi-model ensemble + spend tracking. Additive;
   // absent on old responses.

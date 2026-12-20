@@ -27,6 +27,8 @@ export interface SessionEvent {
   details?: Record<string, unknown>;
 }
 
+import type { StructureFacts } from "./chart-overlays";
+
 export interface WorkerStatus {
   status?: string;
   reason?: string;
@@ -36,6 +38,9 @@ export interface WorkerStatus {
   last_analysis_id?: string;
   last_analysis_status?: string;
   pending_events?: string[];
+  // Phase R6: last measured structure (exact candles included),
+  // persisted by the worker so the chart survives tab closure.
+  structure?: StructureFacts | null;
   // Phase R4: last worker analysis reliability summary.
   last_data_first?: {
     mode?: string;
