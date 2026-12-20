@@ -9,6 +9,8 @@
 // local dev server. Set it in .env.local for any other environment:
 //   NEXT_PUBLIC_API_URL=http://localhost:8000
 
+import type { SelfTestResult } from "./self-test";
+
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -135,6 +137,18 @@ export interface AiUsageToday {
 
 export async function getAiUsageToday(): Promise<AiUsageToday> {
   return request<AiUsageToday>("/ai-usage/today");
+}
+
+// Provider self-test (Step 7): one real analysis call on a synthetic
+// sample chart. Verdict proves the pipeline, never trading quality —
+// see lib/self-test.ts for the display labels. Spends real API
+// credit; backend enforces AI_DAILY_COST_CAP + a strict rate limit.
+export type { SelfTestResult } from "./self-test";
+
+export async function runSelfTest(): Promise<SelfTestResult> {
+  return request<SelfTestResult>("/analysis/self-test", {
+    method: "POST",
+  });
 }
 
 export interface AiCallRecord {

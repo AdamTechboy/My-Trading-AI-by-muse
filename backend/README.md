@@ -59,6 +59,9 @@ python3 -m pytest . -v
 | `POST /strategies/{id}/activate` | Make a plan the active one |
 | `POST /risk/calculate` | Deterministic risk calculation |
 | `POST /analysis/screenshot` | Analyse a chart screenshot (multipart image) |
+| `POST /analysis/self-test` | Provider self-test (Step 7): one real call on a synthetic sample chart — verdict/latency/cost estimate, pipeline proof only, never a signal. Respects `AI_DAILY_COST_CAP`, recorded in spend, 3/min rate limit. CLI: `python scripts/selftest.py`. See `docs/SELF_TEST.md` |
+| `GET /ai-usage/today` | Today's tracked AI spend estimate + daily cap (Step 4) |
+| `GET /safety/status` / `POST /safety/kill-switch` | Kill-switch state / UI toggle (Step 6) |
 | `GET /analyses` | Most recent analyses, newest first |
 | `POST /trade-plans` | Create an executable trade plan (201) |
 | `GET /trade-plans` | Most recent trade plans, newest first (`?status=`) |

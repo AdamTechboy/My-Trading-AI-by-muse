@@ -113,6 +113,7 @@ from hardening import (
     health_report,
     kill_switch_reason,
     kill_switch_status,
+    self_test_rate_limit,
     voice_rate_limit,
 )
 from models import (
@@ -148,6 +149,7 @@ from news_calendar import (
 from notifications import emit_notification
 from risk_engine import calculate_trade
 from rulebook import selected_strategy_keys
+from selftest import run_self_test
 from store import (
     AiUsageStore,
     AnalysisStore,
@@ -489,6 +491,21 @@ def get_vision_provider_dep() -> VisionProvider | None:
         return get_vision_provider()
     except VisionNotConfiguredError:
         return None
+
+
+def get_vision_provider_or_error_dep(
+) -> tuple[VisionProvider | None, str | None]:
+    """(primary provider, config error) — self-test needs the reason.
+
+    Unlike ``get_vision_provider_dep`` (which returns None so upload
+    validation can run first), the self-test's whole job is naming
+    exactly which env var is missing, so the error message — which
+    names the variable, never a value — is passed through.
+    """
+    try:
+        return get_vision_provider(), None
+    except VisionNotConfiguredError as exc:
+        return None, str(exc)
 
 
 def get_second_vision_provider_dep() -> tuple[VisionProvider | None, str | None]:
@@ -2305,6 +2322,71 @@ def ai_usage_today(
     reset it; ``daily_cap_usd`` echoes AI_DAILY_COST_CAP.
     """
     return ai_usage_store.today_summary(daily_cap_from_env())
+
+
+@app.post(
+    "/analysis/self-test",
+    dependencies=[Depends(require_auth), Depends(self_test_rate_limit)],
+)
+async def analysis_self_test(
+    provider_dep: tuple = Depends(get_vision_provider_or_error_dep),
+    ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
+    safety_store: SafetyStore = Depends(get_safety_store),
+) -> dict:
+    """Provider self-test (Step 7): one real call, synthetic chart.
+
+    Proves the pipeline end to end (env key+model, image, structured
+    output, spend tracking). The verdict is on a SYNTHETIC chart —
+    pipeline proof only, never a signal; nothing is journalled,
+    scorecard-captured or turned into a plan. Primary provider only
+    (a second opinion on a synthetic chart would double the cost).
+    ``AI_DAILY_COST_CAP`` is checked before the call and the call is
+    recorded in today's spend (role="self-test"), like a real call.
+    The kill switch does NOT block it — it blocks new-entry
+    instructions, and this verdict never becomes one; its state is
+    reported in the response instead. Rate limit is stricter than
+    analysis (3/min default) because each run spends real credit.
+
+    503 = unconfigured (names the exact missing env var, no call
+    made); 429 = daily cost cap (no call made); 502 = provider
+    error or unreadable structured verdict (call attempted and
+    recorded). CLI equivalent: ``backend/scripts/selftest.py``.
+    """
+    provider, config_error = provider_dep
+    if provider is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Self-test cannot run — vision provider is not "
+                f"configured: {config_error or NOT_CONFIGURED_MESSAGE} "
+                "No AI call was made."
+            ),
+        )
+    try:
+        result = await run_in_threadpool(
+            run_self_test, provider, ai_usage_store
+        )
+    except AiCostCapError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except VisionParseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Self-test: the model answered but the structured "
+                f"verdict was unreadable: {exc} The call was "
+                "recorded in today's spend counter."
+            ),
+        ) from exc
+    except VisionProviderError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Self-test: provider call failed: {exc} The "
+                "attempt was recorded in today's spend counter."
+            ),
+        ) from exc
+    result["kill_switch"] = _kill_switch(safety_store)
+    return result
 
 
 # ------------------------------------------------------------ trade plans

@@ -130,7 +130,7 @@ def _protected_routes() -> list:
                 continue
             routes.append((method, route.path))
     # 58 before Step 6 + GET /safety/status + POST /safety/kill-switch
-    assert len(routes) == 60, f"expected 60 protected routes, got {len(routes)}"
+    assert len(routes) == 61, f"expected 61 protected routes, got {len(routes)}"
     return routes
 
 

@@ -6,9 +6,11 @@ the active plan, and keeps watching live: WAIT → GET READY → BUY/SELL NOW �
 HOLD → MOVE STOP → TAKE PARTIAL → EXIT, and STOP TRADING at daily limits.
 **The AI never places trades. The user decides and clicks.**
 
-Stack (unchanged): Next.js 15 + TypeScript frontend, FastAPI + Python backend,
-JSON-file stores, OANDA practice + OpenAI via server env vars. Extend the
-existing codebase. Do not rewrite from scratch. No placeholder pages.
+Stack: Next.js 15 + TypeScript frontend, FastAPI + Python backend,
+Postgres persistence via `DATABASE_URL` (Step 1 — JSON stores replaced,
+Supabase removed), OANDA practice + OpenAI/Anthropic via server env vars.
+Extend the existing codebase. Do not rewrite from scratch. No placeholder
+pages. Final report: `docs/FINAL_REPORT.md` (20 Dec 2026).
 
 ## How to use this checklist
 
@@ -41,9 +43,10 @@ existing codebase. Do not rewrite from scratch. No placeholder pages.
 - **D4 — Voice is browser speech recognition + synthesis (Web Speech API).**
   Chrome/Edge only. The existing Phase 5 provider voice (Whisper/TTS) stays
   as the server-side path; the brief's hands-free mode is the browser path.
-- **D5 — Remote head is 243bca6** ("Fix CORS preflight methods", 9 Dec 2026).
-  Local tree is one commit behind. Step 0 syncs first; nobody builds on the
-  stale tree.
+- **D5 — Sync to remote head before building** (historical: head was
+  243bca6 on 9 Dec 2026; Step 0 synced first). Still applies every step:
+  re-check the remote head immediately before each push — a second
+  partner has merged to `main` before; reconcile, never overwrite.
 
 ## Non-negotiable rules (apply to every step)
 
@@ -1702,10 +1705,36 @@ empty afterwards.
   `tsc` clean, `next build` passes. **Live resolution NOT
   done** — no OANDA keys/`DATABASE_URL` in production env yet
   (Not done item 12).
-- Deterministic core throughout: risk engine, veto-wins — all covered
-  by the 455-test backend suite and the 124-test frontend suite; `tsc`
-  clean, `next build` passes; every nav tab's API path exercised live
-  (27/27 smoke checks).
+- Frontend redesign + price-precision fix + installable PWA
+  (19 Dec 2026, heads eb0c55f6 / 22b31b98 / 6f680e89): dark
+  terminal design system, one primary action per screen, shared
+  price formatter (trailing zeros preserved), manifest + generated
+  icons + network-only-API service worker. Frontend 156/156 after
+  Step 6. Real-phone check still open (Not done items 13–14).
+- Trailing stop + hardening (audit fix Step 6, approved by Techboy
+  19 Dec 2026, head 826d32a5): one shared trailing rule in monitor/
+  backtest/scorecard, kill switch (env + persisted UI toggle),
+  daily loss limit on the Africa/Lagos day, rate limits + login
+  lockout, docs lockdown in production, secret-free `/health`.
+  Backend 674 passed + 16 skipped, frontend 156/156.
+- Provider self-test (audit fix Step 7, approved by Techboy
+  20 Dec 2026): Analyse-tab button + `backend/scripts/selftest.py`
+  CLI run one real analysis on a deterministic synthetic chart
+  (rendered in code, banner-labelled not-a-live-signal) through
+  the primary provider only, showing verdict/latency/cost
+  estimate; `AI_DAILY_COST_CAP` checked before the call, spend
+  recorded labelled `self-test`, auth-gated, 3/min rate limit,
+  kill-switch state reported (not blocking — diagnostic, never an
+  instruction), unconfigured names the exact missing env var.
+  Docs `docs/SELF_TEST.md`, final report `docs/FINAL_REPORT.md`.
+  Backend 691 passed + 16 skipped (674 baseline + 17 new
+  `test_self_test.py`), frontend 160/160 (156 + 4 new), `tsc`
+  clean, `next build` passes. **Live self-test run NOT done** —
+  needs `OPENAI_VISION_MODEL` confirmed on Render (Not done
+  item 15).
+- Deterministic core throughout: risk engine, veto-wins — covered
+  by the 691-test backend suite and the 160-test frontend suite
+  (20 Dec 2026); `tsc` clean, `next build` passes.
 
 ### What is not built
 
@@ -1747,6 +1776,12 @@ empty afterwards.
 - Backtests are "rule engine only, not the AI's live judgment" —
   past performance is not a promise of future results; no win-rate
   guarantee anywhere.
+- The self-test verdict is on a synthetic chart — pipeline proof
+  only, never a signal; scorecard rates are "too few to judge"
+  under 30 resolved calls.
+- Rate-limit windows are in-memory (restart clears them); the
+  spend cap, kill switch and login lockout persist in Postgres.
+- AI cost figures are estimates, never the provider's exact bill.
 
 
 ## Frontend complete style redesign ✅ done 19 Dec 2026 (visual/UX only)
@@ -1896,22 +1931,93 @@ Approved by Techboy 19 Dec 2026 ~20:44 WAT. Docs: `docs/HARDENING.md`.
   (DATABASE_URL/OANDA/model keys still open, Not done item 12);
   real-phone kill-switch toggle + MOVE_SL on a live trade.
 
+## Step 7 — Self-test + checklist cleanup + final report ✅ done 20 Dec 2026
+
+Approved by Techboy 20 Dec 2026 08:38 WAT ("Yes, start Step 7 —
+self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
+`docs/FINAL_REPORT.md`.
+
+- Self-test: Analyse-tab "Provider self-test" card (collapsed,
+  below the analysis flow — one primary action per screen kept,
+  Monitoring not cluttered) + CLI `backend/scripts/selftest.py`
+  (named `selftest.py`, not `self_test.py`, because pytest
+  collects `*_test.py`). One real analysis on a deterministic
+  synthetic candlestick chart rendered in code (pure-stdlib PNG
+  960x540, fixture OHLC in abstract units, banner in the image:
+  "SYNTHETIC SAMPLE CHART - NOT A LIVE SIGNAL"; no binary asset,
+  no new dependency, same bytes every run — visually verified).
+  Primary provider only even when a second is configured (cost;
+  ensemble still guards real ENTER/GET_READY). Verdict proves the
+  pipeline, not trading quality — stated in UI, CLI and prompt;
+  nothing journalled/scorecard-captured/planned from it.
+- Money/safety: `AI_DAILY_COST_CAP` checked BEFORE the call (Step 4
+  mechanism; blocked = 429/exit 3, no call made); spend recorded
+  in the daily counter with `role="self-test"`; tokens/latency/
+  cost estimate with the estimate-not-exact-bill note; auth-gated
+  (route inventory 60 -> 61); rate limit 3/min default
+  (`SELF_TEST_RATE_LIMIT_PER_MINUTE`, stricter than analysis
+  30/min because each run spends real credit). Kill switch does
+  NOT block it (it blocks new-entry instructions; this verdict
+  never becomes one — verifying the provider while trading is
+  stopped is the point) but its state is reported in the response
+  and UI. Unconfigured = 503/exit 2 naming the exact missing env
+  var (e.g. `OPENAI_VISION_MODEL`, required since Step 4), distinct
+  from provider error (502/exit 4) and unreadable verdict
+  (502/exit 5). CLI prints the env model name (owner's terminal,
+  not a secret), never keys; in production without `DATABASE_URL`
+  it refuses (exit 2) rather than run untracked.
+- Checklist cleanup (this pass): stale header stack (JSON stores)
+  and D5 head corrected; built list extended through Step 7 with
+  heads/counts; Not-done item 8 (Phase 1 remainder) struck as done
+  in Step 6; production password/`OPENAI_API_KEY`/CORS marked set
+  per Techboy's original brief — his statement, NOT independently
+  verified by us; every remaining open item kept explicitly open
+  below with blocker and owner.
+- Definition-of-Done evidence: backend **691 passed + 16 skipped**
+  (674 baseline + 17 new `test_self_test.py`: deterministic chart
+  bytes/dimensions, mocked success verdict/latency/cost + spend
+  labelled, cap refuses before call, provider error recorded,
+  endpoint 503 naming var / 429 cap / 502 provider vs unreadable /
+  auth 401 / rate-limit 429 / kill-switch reported-not-blocking,
+  CLI exit codes 0/2/3/4 mocked); frontend **160/160** (156 + 4
+  new `lib/self-test.test.ts`), `tsc --noEmit` clean, `next build`
+  passes. No-data-loss-on-restart: NO local Postgres on this
+  machine, so the 16 live-DB tests skipped honestly; proven by
+  repository round-trip + reload-from-repository tests (plans,
+  journal, AI usage, kill switch) and Step 1's local Postgres 16
+  verification (10 Dec 2026); the Render redeploy demo remains
+  open (Not done item 16) with exact steps in `docs/SELF_TEST.md`.
+  Live-practice verification for OANDA/calendar/AI providers
+  consolidated with exact commands in `docs/SELF_TEST.md`
+  (existing `backend/README.md` / `docs/NEWS_CALENDAR.md` /
+  `docs/MULTI_MODEL.md` checklists verified current).
+- Not proven live: the self-test itself against the real provider
+  (needs `OPENAI_VISION_MODEL` confirmed on Render, item 15);
+  production behaviour generally until the env below is set.
+
 ## Not done
 
 1. **Production login (Render env vars).** The login works locally
-   (proven by curl) but NOT in production: Render still needs
-   `APP_PASSWORD` (or `APP_PASSWORD_HASH`, preferred) +
-   `APP_COOKIE_SECRET` + `COOKIE_SECURE=true` +
-   `COOKIE_SAMESITE=None`, and `CORS_ORIGINS` must include the
-   Vercel frontend URL. Next step: Techboy sets those four/five
-   variables in the Render dashboard, then the deployed frontend
-   login flow is tested end to end.
-2. **Real API-key end-to-end test.** Never run: no
-   `OPENAI_API_KEY` in the backend env. Next step: put the key in
-   the backend env, upload a real chart screenshot on the Analyse
-   tab, record the verdict honestly; then run a monitoring session
-   on a live chart and record the status sequence. This also
-   closes the Feature 3 and Feature 4 open items.
+   (proven by curl). Per Techboy's original brief, the app
+   password, `OPENAI_API_KEY` and CORS are already set in
+   production — his statement, NOT independently verified by us.
+   Still to confirm on Render: `APP_COOKIE_SECRET`,
+   `COOKIE_SECURE=true`, `COOKIE_SAMESITE=None`, and above all
+   `DATABASE_URL` (without it the production backend refuses to
+   start, by design — this is the first unblocking step). Next
+   step (Techboy, Render dashboard): set/confirm those, redeploy,
+   check `GET /health`, then test the deployed frontend login
+   flow end to end.
+2. **Real API-key end-to-end test.** Never run through the
+   backend; all analysis verification is mock-based. `OPENAI_API_KEY`
+   is set on Render per Techboy's brief (his statement, not
+   independently verified); `OPENAI_VISION_MODEL` is required since
+   Step 4 and not confirmed set. Next step (Techboy): confirm
+   `OPENAI_VISION_MODEL` on Render, run the Step 7 self-test
+   (Analyse tab or `python scripts/selftest.py`, item 15), then
+   upload a real chart screenshot and record the verdict honestly;
+   then a monitoring session on a live chart. This also closes
+   the Feature 3 and Feature 4 open items.
 3. **Four screenshots.** Monitoring with a live status; a BUY NOW
    card with entry/SL/TP/lots; the Plans page; the Journal with at
    least one trade. Next step: capture in a real session — exact
@@ -1948,14 +2054,11 @@ Approved by Techboy 19 Dec 2026 ~20:44 WAT. Docs: `docs/HARDENING.md`.
     the live-practice checklist in `backend/README.md` from the
     backend env. Index/crypto symbol mappings are standard
     OANDA names but unverified on this FX-only practice account.
-8. **Phase 1 remainder (security hardening, after D1).** The
-    Supabase-Auth part of `PHASE1_SECURITY_AUTH_PLAN.md` is
-    superseded by D1, but the rest still applies: global trading
-    kill-switch, daily loss limit enforcement at the gate,
-    rate limiting for analysis/voice, Swagger docs lockdown.
-    (The storage migration is DONE — Postgres step, pushed
-    10 Dec 2026 as head 63f1f46a.) Next step: sequence as a
-    follow-on phase once the items above are closed.
+8. ~~**Phase 1 remainder (security hardening, after D1).**~~
+    **DONE 19 Dec 2026 (Step 6, head 826d32a5):** kill switch,
+    daily loss limit enforcement, rate limiting, docs lockdown,
+    secret-free `/health`. The Supabase-Auth part of
+    `PHASE1_SECURITY_AUTH_PLAN.md` remains superseded by D1.
 9. ~~**PR #1 (second partner) vs Step 1 direction —
     CONFLICT.**~~ **RESOLVED 11 Dec 2026.** While Step 1
     was being built, the second partner merged PR #1
@@ -1985,7 +2088,10 @@ Approved by Techboy 19 Dec 2026 ~20:44 WAT. Docs: `docs/HARDENING.md`.
     `ok`/`blackout` with real events and one event time matches
     the provider. Until then new entries block fail-closed
     unless the plan sets `news_filter=off` — that is the
-    designed behaviour, not a bug.
+   designed behaviour, not a bug. Techboy decided 11 Dec 2026:
+   no subscription yet, set `news_filter=off` on his plan — that
+   per-plan setting still needs applying on the deployed plan
+   once production is running (owner: Techboy, plan editor).
 
 11. **Live multi-model second opinion (Step 4).** Built and
     mock-tested only: no Anthropic key/model in the backend env,
@@ -2032,6 +2138,36 @@ Approved by Techboy 19 Dec 2026 ~20:44 WAT. Docs: `docs/HARDENING.md`.
     Protection is still on for the frontend, Chrome may not offer
     install until he is signed in to Vercel or protection is
     relaxed for the production deployment.
+
+15. **Live self-test run (Step 7).** Built and mock-tested only.
+    Next step (Techboy): confirm `OPENAI_VISION_MODEL` on Render
+    (with `DATABASE_URL`, item 1, and `AI_DAILY_COST_CAP` set),
+    run the Analyse-tab self-test or `python scripts/selftest.py`
+    in the Render shell, and record verdict/latency/cost. A 503
+    naming a variable means that variable is missing — set it and
+    re-run; that is the diagnostic working as designed.
+16. **No-data-loss-on-restart production demo.** Proven at the
+    repository layer by tests (reload-from-repository for plans,
+    journal, AI usage, kill switch; live-Postgres variants skip
+    without `TEST_DATABASE_URL`) and by Step 1's local Postgres 16
+    verification; NOT yet demonstrated on Render. Next step
+    (Techboy, after `DATABASE_URL` is set): note a plan + journal
+    entry, redeploy the backend, confirm both survive and the
+    spend counter did not reset — exact steps in
+    `docs/SELF_TEST.md`.
+17. **Voice audio object storage.** Recordings are local files
+    (`backend/data/runtime/voice/`); production object storage is
+    not built. Owner: future build step, only if voice recording
+    is used in production.
+18. **Legacy JSON store cleanup.** `backend/data/runtime/` JSON
+    files and legacy JSON store paths remain (tests/import).
+    Next step (Techboy): delete runtime JSON only after verifying
+    the Postgres import in the database — never before.
+19. **CI workflow trigger line.** `.github/workflows/backend-tests.yml`
+    still triggers on the old `feat/supabase-persistence` branch;
+    the GitHub integration cannot edit workflow files (403).
+    Next step (Techboy): remove that trigger line in the GitHub
+    web UI. Cosmetic; CI itself is generic and kept.
 
 ## Decisions log
 

@@ -56,10 +56,17 @@ from db import database_url, is_production
 KILL_SWITCH_ENV = "TRADING_KILL_SWITCH"
 ANALYSIS_RATE_ENV = "ANALYSIS_RATE_LIMIT_PER_MINUTE"
 VOICE_RATE_ENV = "VOICE_RATE_LIMIT_PER_MINUTE"
+SELF_TEST_RATE_ENV = "SELF_TEST_RATE_LIMIT_PER_MINUTE"
 DOCS_ENV = "API_DOCS_ENABLED"
 
 DEFAULT_ANALYSIS_RATE_PER_MINUTE = 30
 DEFAULT_VOICE_RATE_PER_MINUTE = 60
+# Self-test (Step 7) spends real API credit on a synthetic chart and
+# has no legitimate burst use: 3/minute is enough to retry a typo'd
+# env fix, far below the analysis limit. The daily cost cap is the
+# hard bound; this stops a stuck button / script loop burning the
+# day's cap in seconds.
+DEFAULT_SELF_TEST_RATE_PER_MINUTE = 3
 RATE_WINDOW_SECONDS = 60.0
 
 DOCS_PATHS = frozenset(
@@ -152,12 +159,14 @@ class SlidingWindowLimiter:
 
 analysis_limiter = SlidingWindowLimiter()
 voice_limiter = SlidingWindowLimiter()
+self_test_limiter = SlidingWindowLimiter()
 
 
 def reset_rate_limiters() -> None:
-    """Test hook: clear both windows."""
+    """Test hook: clear all windows."""
     analysis_limiter.reset()
     voice_limiter.reset()
+    self_test_limiter.reset()
 
 
 def _client_key(request: Request, bucket: str) -> str:
@@ -195,6 +204,19 @@ def voice_rate_limit(request: Request) -> None:
     _enforce(
         request, voice_limiter, "voice", VOICE_RATE_ENV,
         DEFAULT_VOICE_RATE_PER_MINUTE, "voice",
+    )
+
+
+def self_test_rate_limit(request: Request) -> None:
+    """FastAPI dependency for the provider self-test (Step 7).
+
+    Stricter than analysis (3/min default): every run spends real
+    API credit on a synthetic chart, and there is no legitimate
+    burst. ``SELF_TEST_RATE_LIMIT_PER_MINUTE`` overrides.
+    """
+    _enforce(
+        request, self_test_limiter, "self-test", SELF_TEST_RATE_ENV,
+        DEFAULT_SELF_TEST_RATE_PER_MINUTE, "self-test",
     )
 
 

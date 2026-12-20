@@ -1,0 +1,155 @@
+# Trading AI — Final Report (Steps 1–7)
+
+Written 20 Dec 2026, at the end of Step 7 (self-test + checklist
+cleanup), the last step of the 9 Dec 2026 brief. Product: a
+private, single-user live trading co-pilot. **It never places,
+modifies or cancels orders — the user decides and clicks.** No
+predicted win rate anywhere; the only probabilities shown are
+measured (scorecard, journal, backtest) with sample sizes.
+
+Evidence rule used throughout: "built" means code pushed to
+`main` with the head SHA and test counts from that step; "live"
+is claimed only where a live check actually ran. Everything else
+is listed under Not built / Known limits with its blocker and
+owner. Full step-by-step evidence: `CHECKLIST_LIVE_COPILOT.md`.
+
+## Built (with heads)
+
+Original build (Features 1–12, 9 Dec 2026): live screen
+monitoring, multi-timeframe top-down analysis, structured AI
+analysis with hard guards, strategy rulebook (ICT/SMC/Fib/Wyckoff/
+price action/S&D/trend), saved-plan editor, instrument-aware lot
+sizing, read-only MT5 bridge, structure engine, hands-free voice,
+session recording, trade management, journal/performance/backtest.
+Heads and evidence per feature are in the checklist.
+
+Audit fixes:
+
+| Step | What | Head | Tests at the step |
+| --- | --- | --- | --- |
+| D2 | All order placement removed; Broker tab read-only | `46a2b99b` | backend 455, frontend 124/124 |
+| 1 | Postgres persistence via `DATABASE_URL` (Supabase removed; PR #1 files deleted 11 Dec, head `ac765ae0`) | `e631c2f1` | backend 496 with live-DB tests, frontend 124/124 |
+| 2 | OANDA v20 read-only feed + server-side structure | `0857aec5` | backend 549 + 15 skipped, frontend 124/124 |
+| 3 | News/economic-calendar guard, fail-closed | `81673d1e` | backend 596 + 15 skipped, frontend 128/128 |
+| 4 | Multi-model second opinion + spend tracking + daily cost cap | `ea73be2b` | backend 618 + 15 skipped, frontend 132/132 |
+| 5 | Scorecard: every ENTER call resolved vs closed candles | `e9455b0c` | backend 651 + 16 skipped, frontend 140/140 |
+| — | Complete frontend redesign (dark terminal, phone-first) | `eb0c55f6` | frontend 140/140 |
+| — | Price-precision fix (shared formatter) | `22b31b98` | frontend 147/147 |
+| — | Installable PWA (network-only trading data) | `6f680e89` | frontend 154/154 |
+| 6 | Trailing stop + hardening (kill switch, daily loss limit, rate limits, login lockout, docs lockdown, secret-free `/health`) | `826d32a5` | backend 674 + 16 skipped, frontend 156/156 |
+| 7 | Provider self-test (UI + CLI, synthetic chart) + checklist cleanup + this report | this commit | backend 691 + 16 skipped, frontend 160/160, `tsc` clean, `next build` passes |
+
+Step 7 detail: `docs/SELF_TEST.md`. The self-test runs one real
+analysis on a deterministic synthetic chart (rendered in code, no
+binary asset) through the primary provider only, respects
+`AI_DAILY_COST_CAP` before the call, records spend labelled
+`self-test`, is auth-gated and rate-limited at 3/minute, reports
+kill-switch state without being blocked by it, and names the
+exact missing env var when unconfigured. Its verdict proves the
+pipeline, not trading quality.
+
+## Not built / not yet proven live
+
+Each item stays explicitly open in the checklist's "Not done"
+list with blocker and owner. Summary:
+
+- **Production environment incomplete (owner: Techboy, Render
+  dashboard).** Per his original brief, the app password,
+  `OPENAI_API_KEY` and CORS are set in production — his statement,
+  not independently verified by us. Still to set/confirm, in
+  unblocking order below.
+- **Real API-key end-to-end analysis** — never run through the
+  backend; all analysis verification is mock-based until the
+  self-test + a real chart run in production.
+- **Live second opinion, live calendar data, live scorecard
+  resolution, live OANDA from the backend's own env** — built and
+  fixture/mock-tested; live runs need the env vars / paid calendar
+  subscription. Exact commands: `docs/SELF_TEST.md`.
+- **No-data-loss-on-restart in production** — proven at the
+  repository layer by tests (incl. live-Postgres variants that
+  skip without `TEST_DATABASE_URL`, and Step 1's local Postgres 16
+  verification); the Render redeploy demo still needs
+  `DATABASE_URL` set. Exact steps: `docs/SELF_TEST.md`.
+- **Real-browser / real-MT5 / real-phone checks** — screen share,
+  voice, recording, bridge against a real terminal, redesign and
+  PWA install on Techboy's phone against the deployed site.
+- **Voice audio object storage** — recordings are local files;
+  production object storage is an open item.
+- **Legacy JSON store cleanup** — `backend/data/runtime/` JSON
+  files and the legacy JSON store paths remain for tests/import;
+  delete runtime files only after verifying the Postgres import.
+- **CI workflow trigger line** — `.github/workflows/backend-tests.yml`
+  still carries the old `feat/supabase-persistence` trigger; the
+  GitHub integration cannot edit workflow files (403), so this is
+  a manual GitHub UI edit.
+
+## Known limits
+
+- The AI cannot draw on the chart; it gives prices to draw.
+- Voice (browser path) works only in Chrome/Edge; recording does
+  not capture the AI's synthetic voice (screen + mic only).
+- Monitor AI calls are throttled (20s floor, 8s with a trade open
+  or GET READY, or the model's `nextCheckSeconds`) — not
+  tick-by-tick, by design, to bound API cost.
+- The MT5 bridge is local-only (Windows PC + terminal); the
+  deployed app falls back to OANDA candles, then screenshots.
+- Trailing stop needs a confirmed pullback swing; a straight run
+  after TP1 keeps the breakeven stop and says so.
+- Rate limits are in-memory (a restart clears the windows); the
+  spend cap, kill switch and login lockout persist in Postgres.
+- Cost figures are estimates (env prices or the labelled estimate
+  table), never the provider's exact bill.
+- The self-test verdict is on a synthetic chart — pipeline proof
+  only. Scorecard hit rates need 30+ resolved calls before they
+  mean anything ("too few to judge" below that); backtests are
+  "rule engine only, not the AI's live judgment".
+- Index/crypto OANDA symbol mappings use standard names, unverified
+  on this FX-only practice account.
+
+## Production env still needed (names only, unblocking order)
+
+1. `DATABASE_URL` — Render Postgres connection string. Without it
+   the production backend refuses to start, by design. This
+   unblocks persistence, the spend counter, kill switch, scorecard.
+2. Confirm `APP_COOKIE_SECRET`, `COOKIE_SECURE=true`,
+   `COOKIE_SAMESITE=None` (password + CORS already set per
+   Techboy's brief) — then test the deployed login end to end.
+3. `OPENAI_VISION_MODEL` — required since Step 4 (no hard-coded
+   fallback); `OPENAI_API_KEY` already set per his brief. Then run
+   the self-test (Analyse tab or `python scripts/selftest.py`).
+4. `AI_DAILY_COST_CAP` — set a hard daily spend ceiling before
+   regular live use.
+5. `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` — live prices/candles,
+   structure, scorecard resolution.
+6. Second opinion (optional): `ANTHROPIC_API_KEY`,
+   `ANTHROPIC_MODEL`, `ANALYSIS_PRIMARY_PROVIDER`,
+   `ANALYSIS_SECOND_PROVIDER`.
+7. Calendar (paid, optional): `CALENDAR_PROVIDER=fmp` +
+   `CALENDAR_API_KEY`; until then set `news_filter=off` on the
+   deployed plan or new entries block fail-closed by design.
+
+## Exact next actions for Techboy, in order
+
+1. Render dashboard: create/attach Postgres, set `DATABASE_URL`;
+   confirm the cookie vars above; redeploy; confirm `GET /health`
+   shows database `ok` and auth `configured`.
+2. Log in on the deployed frontend (phone), confirm the workspace
+   loads; install the PWA from the deployed HTTPS site and launch
+   it from the home screen.
+3. Set `OPENAI_VISION_MODEL` + `AI_DAILY_COST_CAP` on Render;
+   run the self-test from the Analyse tab; record verdict/latency/
+   cost. Then analyse one real chart screenshot.
+4. Restart demo: note a plan + journal entry, redeploy the
+   backend, confirm both survive and the spend counter did not
+   reset (`docs/SELF_TEST.md`).
+5. Set OANDA vars; run the live-practice checklist
+   (`backend/README.md`); confirm `structure_source: "oanda"`.
+6. Apply `news_filter=off` on the deployed plan (until a calendar
+   subscription is chosen).
+7. Optional, when ready: Anthropic second-opinion vars + a real
+   ENTER-proposing analysis; FMP Starter + calendar vars + the
+   `/news/events` check.
+8. Manual cleanups: remove the stale workflow trigger line in the
+   GitHub UI; delete legacy `backend/data/runtime/` JSON only
+   after verifying the Postgres import; real-MT5 bridge checks on
+   the Windows PC (`mt5-bridge/README.md`).

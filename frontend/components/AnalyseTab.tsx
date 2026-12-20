@@ -9,11 +9,18 @@ import {
   createTradePlan,
   getActiveStrategy,
   listAnalyses,
+  runSelfTest,
   type AnalysisRecord,
   type AnalysisResult,
+  type SelfTestResult,
   type TradePlan,
   type TradingPlan,
 } from "../lib/api";
+import {
+  selfTestDetailLines,
+  selfTestErrorLabel,
+  selfTestHeadline,
+} from "../lib/self-test";
 import { analysisCandles } from "../lib/analysis-candles";
 import { StatusBanner } from "./StatusBanner";
 
@@ -61,7 +68,27 @@ export default function AnalyseTab({
   const [creatingPlan, setCreatingPlan] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [createdPlan, setCreatedPlan] = useState<TradePlan | null>(null);
+  const [selfTesting, setSelfTesting] = useState(false);
+  const [selfTestResult, setSelfTestResult] =
+    useState<SelfTestResult | null>(null);
+  const [selfTestError, setSelfTestError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  async function handleSelfTest() {
+    setSelfTesting(true);
+    setSelfTestError(null);
+    setSelfTestResult(null);
+    try {
+      setSelfTestResult(await runSelfTest());
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status ?? null : null;
+      const detail =
+        err instanceof Error ? err.message : "Self-test failed.";
+      setSelfTestError(selfTestErrorLabel(status, detail));
+    } finally {
+      setSelfTesting(false);
+    }
+  }
 
   useEffect(() => {
     getActiveStrategy()
@@ -495,6 +522,53 @@ export default function AnalyseTab({
           )}
         </div>
       )}
+
+      <details style={{ marginTop: 28 }}>
+        <summary style={{ cursor: "pointer", fontSize: 16 }}>
+          Provider self-test
+        </summary>
+        <div style={{ marginTop: 12 }}>
+          <p style={{ fontSize: 14 }}>
+            Runs ONE real analysis call on a synthetic sample chart
+            through the configured primary provider, showing the
+            verdict, latency and estimated cost. It proves the
+            pipeline works (key + model env, image, structured
+            output, spend tracking) — the verdict is on a synthetic
+            chart, is NOT a live signal, and must never be traded
+            on. Each run spends a small amount of real API credit,
+            counts against the daily AI cost cap, and is recorded
+            in today&apos;s spend.
+          </p>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={selfTesting}
+            onClick={handleSelfTest}
+          >
+            {selfTesting ? "Running self-test…" : "Run self-test"}
+          </button>
+          {selfTestError && (
+            <p style={{ color: "#d93025" }}>
+              <strong>Self-test did not complete:</strong> {selfTestError}
+            </p>
+          )}
+          {selfTestResult && (
+            <div style={{ marginTop: 12 }}>
+              <p>
+                <strong>{selfTestHeadline(selfTestResult)}</strong>
+              </p>
+              <p style={{ fontSize: 14 }}>
+                {selfTestResult.warning}
+              </p>
+              <ul>
+                {selfTestDetailLines(selfTestResult).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </details>
 
       <div style={{ marginTop: 28 }}>
         <h3>Recent analyses</h3>
