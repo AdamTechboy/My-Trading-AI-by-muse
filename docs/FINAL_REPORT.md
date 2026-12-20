@@ -445,3 +445,37 @@ passes. Fixture screenshots phone 390px + desktop in
 feed keys + OpenAI credits; news markers need calendar data;
 production deploy + real-phone check after push. Docs:
 docs/CHART_OVERLAYS.md.
+
+## Dark / light mode update (20 Dec 2026)
+
+Techboy's instruction: "Let's add dark mode and light mode feature".
+Preference Dark/Light/System persists in localStorage
+(`muse-ai-theme`); default follows the phone system preference
+(prefers-color-scheme), manual choice overrides and sticks, System
+mode follows live system changes. Pre-paint inline script in
+app/layout.tsx sets `<html data-theme>` before first paint — no
+flash of wrong theme, hydration-safe. Quick toggle (sun/moon +
+label) in the top bar and on login; Dark/Light/System segmented
+control at the top of Settings. Light theme is clean white/off-white
+with electric blue accent like his Space screenshot; dark terminal
+palette untouched. Status colours keep meaning in both themes
+(BUY green, SELL red, WAIT amber, GET READY blue, STOP red,
+MOVE STOP violet, TAKE PARTIAL orange, always text-labelled).
+Every text/background pair WCAG AA in both themes, computed and
+asserted in lib/theme.test.ts (light text 17.35:1 on surface,
+muted 7.37:1, status labels 5.48–7.31:1; dark text 17.57:1,
+muted 9.61:1, status 6.78–11.23:1). Bottom nav, sidebar, banners,
+login and chart follow: SetupChart reads CSS variables and rebuilds
+on data-theme change; meta theme-color flips with the toggle
+(#04070d dark / #f4f7fb light). Service worker cache bumped to
+muse-ai-v4, /api still network-only. Evidence: frontend 196/196
+(188 + 8 theme), backend 745+16 untouched, tsc clean, next build
+passes; local e2e real backend + production frontend: toggle flips
+theme + meta, persists across reload, screenshots cockpit/plans/
+settings/login both themes phone 390px + cockpit desktop both in
+theme-screenshots/ (local, not pushed). NOT done: manifest
+theme_color/background stay dark brand (static file; installed
+splash only — live meta follows toggle); chart flip proven by CSS
+variable flip + existing data-theme observer, no live chart
+screenshot (needs feed keys + OpenAI credits); production deploy +
+real-phone check after push.

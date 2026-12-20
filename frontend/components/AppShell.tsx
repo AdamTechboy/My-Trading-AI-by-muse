@@ -8,6 +8,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { checkAuth, logout } from "../lib/api";
 import { NAV_ITEMS, activeNavHref, pageTitle } from "../lib/navigation";
+import { ThemeToggle } from "./ThemeControl";
 
 function NavIcon({ path }: { path: string }) {
   return (
@@ -134,13 +135,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <div className="main-column">
         <header className="app-topbar">
           <h1>{pageTitle(pathname)}</h1>
-          <button
+          <div className="topbar-actions">
+            <ThemeToggle />
+            <button
             className="topbar-logout"
             type="button"
             onClick={handleLogout}
           >
-            Log out
-          </button>
+              Log out
+            </button>
+          </div>
         </header>
         <main className="page-container">
           <section className="view-content">{children}</section>

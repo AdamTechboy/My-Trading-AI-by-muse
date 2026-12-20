@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import PwaManager from "../components/PwaManager";
 import { PWA_DESCRIPTION, PWA_NAME, PWA_SHORT_NAME, PWA_THEME } from "../lib/pwa";
+import { THEME_INIT_SCRIPT } from "../lib/theme";
 
 export const metadata: Metadata = {
   title: PWA_NAME,
@@ -38,7 +39,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <head>
+        {/* Pre-paint theme: stored choice > phone system > dark.
+            Runs before body renders, so no flash of wrong theme. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>
         <PwaManager />
         {children}

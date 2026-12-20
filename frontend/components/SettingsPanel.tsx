@@ -22,6 +22,7 @@ import { aiUsageLabel } from "../lib/ai-usage";
 import { killSwitchBanner, killSwitchToggleLabel } from "../lib/safety";
 import { selfTestErrorLabel, selfTestHeadline } from "../lib/self-test";
 import { StatusBanner } from "./StatusBanner";
+import { ThemeSetting } from "./ThemeControl";
 
 export default function SettingsPanel() {
   const router = useRouter();
@@ -77,6 +78,7 @@ export default function SettingsPanel() {
 
   return (
     <div>
+      <ThemeSetting />
       <div className="card">
         <h3>Data sources</h3>
         {healthError && (

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ApiError, checkAuth, login } from "../../lib/api";
+import { ThemeToggle } from "../../components/ThemeControl";
 
 // Single-user login page (Step 1).
 //
@@ -54,8 +55,11 @@ export default function LoginPage() {
   return (
     <div className="login-shell">
       <main className="login-card">
-        <div className="login-brand">
-          MUSE <span>AI</span>
+        <div className="login-head">
+          <div className="login-brand">
+            MUSE <span>AI</span>
+          </div>
+          <ThemeToggle />
         </div>
         <h1>Log in</h1>
         <form onSubmit={handleSubmit}>

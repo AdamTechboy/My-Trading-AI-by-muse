@@ -21,7 +21,7 @@
  * the worker itself changes.
  */
 
-const CACHE_VERSION = "muse-ai-v3";
+const CACHE_VERSION = "muse-ai-v4";
 const STATIC_CACHE = CACHE_VERSION + "-static";
 const RUNTIME_CACHE = CACHE_VERSION + "-runtime";
 const OFFLINE_URL = "/offline.html";

@@ -2309,6 +2309,19 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     proof needs feed keys + OpenAI credits; news markers need
     calendar data. Docs: docs/CHART_OVERLAYS.md.
 
+27. **Dark / light mode (20 Dec 2026).** Dark/Light/System,
+    default = phone system preference, manual override persists
+    in localStorage, pre-paint init script (no flash), top-bar +
+    login quick toggle, Settings segmented control, meta
+    theme-color follows, chart rebuilds on data-theme change,
+    SW cache muse-ai-v4 (/api network-only unchanged). WCAG AA
+    both themes asserted in lib/theme.test.ts. Evidence:
+    frontend 196/196, backend 745+16, tsc+build pass, toggle/
+    persist/meta verified in local e2e, screenshots
+    theme-screenshots/ both themes phone + cockpit desktop.
+    NOT done: manifest colours static dark (splash only);
+    production deploy + real-phone check after push.
+
 ## Decisions log
 
 | # | Decision | Status |
