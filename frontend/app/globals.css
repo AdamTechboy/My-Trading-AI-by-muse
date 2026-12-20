@@ -1492,3 +1492,96 @@ details.details-card > summary:hover { background: rgba(34, 211, 238, 0.05); }
     padding-bottom: calc(16px + env(safe-area-inset-bottom));
   }
 }
+
+/* ------------------------------------------------ Phase R5 phone-app shell
+   Bottom navigation buttons on phone, sidebar on desktop, one-word
+   page title, segmented in-page controls. Dark terminal identity and
+   semantic status colours unchanged. */
+.bottom-nav { display: none; }
+.app-topbar {
+  position: sticky; top: 0; z-index: 45;
+  display: flex; align-items: center; justify-content: space-between;
+  min-height: 56px; padding: 8px clamp(16px, 4vw, 44px);
+  background: rgba(4, 8, 15, 0.94); border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(16px);
+}
+.app-topbar h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+.topbar-logout {
+  min-height: 44px; padding: 0 14px; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; font-weight: 700; cursor: pointer;
+}
+.sidebar-nav { gap: 6px; margin-top: 18px; }
+.sidebar-nav .nav-item { text-decoration: none; }
+.segmented {
+  display: flex; gap: 4px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: rgba(10, 20, 38, 0.8);
+}
+.segmented-item {
+  flex: 1; min-height: 48px; padding: 0 10px;
+  border: 0; border-radius: 999px; background: transparent;
+  color: var(--muted); font-size: 15px; font-weight: 750; cursor: pointer;
+}
+.segmented-item.is-active {
+  color: var(--on-accent);
+  background: linear-gradient(120deg, var(--accent), var(--accent-blue));
+}
+.cockpit-bar { display: flex; gap: 10px; align-items: center; }
+.cockpit-bar .segmented { flex: 1; }
+.chip-link {
+  display: inline-flex; align-items: center; min-height: 48px;
+  padding: 0 16px; border: 1px solid var(--line-strong);
+  border-radius: 999px; color: var(--accent-strong);
+  font-weight: 750; text-decoration: none; white-space: nowrap;
+}
+.stat-value-sm { font-size: 18px !important; text-transform: capitalize; }
+/* Intro-paragraph styling retired in R5: first paragraphs are content. */
+.view-content > div > p:first-child {
+  max-width: none; padding: 0; border: 0; background: none;
+  color: var(--text-soft); font-size: 15px;
+}
+
+@media (max-width: 680px) {
+  .app-shell { display: block; }
+  .sidebar { display: none; }
+  .app-topbar { padding: 6px 14px; min-height: 52px; }
+  .app-topbar h1 { font-size: 20px; }
+  .page-container {
+    padding: 14px 14px calc(96px + env(safe-area-inset-bottom));
+  }
+  .bottom-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+    display: grid; grid-template-columns: repeat(5, 1fr);
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    background: rgba(4, 8, 15, 0.97);
+    border-top: 1px solid var(--line-strong);
+    backdrop-filter: blur(16px);
+  }
+  .bottom-nav-item {
+    min-height: 56px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 2px;
+    border-radius: 14px; color: var(--muted);
+    font-size: 11.5px; font-weight: 750; text-decoration: none;
+  }
+  .bottom-nav-item.is-active {
+    color: var(--accent-strong); background: var(--accent-soft);
+  }
+  .sticky-status { top: 60px; }
+  .pwa-install { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  .pwa-update-banner { bottom: calc(84px + env(safe-area-inset-bottom)); }
+}
+.view-content .segmented-item { background: transparent; border: 0; box-shadow: none; }
+.view-content .segmented-item.is-active {
+  color: var(--on-accent);
+  background: linear-gradient(120deg, var(--accent), var(--accent-blue));
+}
+.view-content .segmented-item {
+  background: transparent !important; border: 0 !important;
+  border-radius: 999px !important; color: var(--muted) !important;
+  box-shadow: none !important; padding: 0 10px !important;
+}
+.view-content .segmented-item.is-active {
+  color: var(--on-accent) !important;
+  background: linear-gradient(120deg, var(--accent), var(--accent-blue)) !important;
+}

@@ -92,13 +92,6 @@ export default function RiskCalcTab() {
 
   return (
     <div>
-      <p>
-        Every number below comes from the backend risk engine — the
-        frontend does no risk maths of its own. If the setup breaks your
-        plan, the engine vetoes it with a reason instead of returning a
-        trade.
-      </p>
-
       {planLoaded && activePlan && (
         <p
           style={{
@@ -125,7 +118,7 @@ export default function RiskCalcTab() {
           }}
         >
           No active plan. The calculator uses the minimum RR and maximum
-          risk you enter below. Activate a plan on the Strategy tab to
+          risk you enter below. Activate a plan in Plans to
           have the engine enforce it.
         </p>
       )}

@@ -152,17 +152,9 @@ export default function BacktestTab() {
 
   return (
     <div>
-      <p>
-        Replay a saved plan over historical candles and see what its
-        rules would have done — bar by bar, with no lookahead and
-        fills at the next bar&apos;s open. These are backtest results:
-        descriptive of the tested history only, never a promise, and
-        never counted as live performance.
-      </p>
-
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
         <label style={{ ...labelStyle, flex: 1, minWidth: 160 }}>
-          Strategy plan
+          Plan
           <select
             style={inputStyle}
             value={strategyId}

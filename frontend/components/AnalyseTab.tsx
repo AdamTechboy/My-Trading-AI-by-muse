@@ -206,25 +206,17 @@ export default function AnalyseTab({
 
   return (
     <div>
-      <p>
-        Upload a TradingView or MT5 chart screenshot. The AI reads it
-        against your active plan and returns BUY, SELL, or NO TRADE —
-        with the per-rule checklist. Every risk number comes from the
-        backend risk engine; the frontend does no risk maths of its own.
-      </p>
-
       {planLoaded && activePlan && (
         <p className="alert alert-info">
           <strong>Using active plan: {activePlan.name}</strong> —{" "}
           {activePlan.strategy}, minimum risk-to-reward 1:
           {activePlan.minimum_rr}, maximum account risk{" "}
-          {activePlan.max_account_risk_percent}%. Change the plan on the
-          Strategy tab.
+          {activePlan.max_account_risk_percent}%. Change it in Plans.
         </p>
       )}
       {planLoaded && !activePlan && (
         <p className="alert alert-warning" role="alert">
-          No active plan. Activate a plan on the Strategy tab first — the
+          No active plan. Activate a plan in Plans first — the
           analysis checks the chart against your rules, and without a
           plan there is nothing to check against.
         </p>
@@ -352,7 +344,7 @@ export default function AnalyseTab({
       </button>
       {!activePlan && planLoaded && (
         <p style={{ fontSize: 13, color: "#555" }}>
-          Activate a plan on the Strategy tab to enable analysis.
+          Activate a plan in Plans to enable analysis.
         </p>
       )}
 
@@ -499,7 +491,7 @@ export default function AnalyseTab({
               )}
               {createdPlan && (
                 <p style={{ color: "#188038" }}>
-                  Trade plan saved — open it on the Trade plans tab.
+                  Trade plan saved — open it in Plans.
                 </p>
               )}
             </div>

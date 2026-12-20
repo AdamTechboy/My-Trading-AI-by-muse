@@ -78,11 +78,6 @@ export default function NotificationsPanel() {
             </>
           )}
         </h3>
-        <p className="muted-note">
-          Confirmations, management instructions, exits and analysis
-          verdicts — newest first. A plain “hold” tick is not a
-          notification.
-        </p>
       </div>
 
       <div className="btn-row">

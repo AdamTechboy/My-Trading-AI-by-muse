@@ -84,7 +84,7 @@ export default function TradePlansTab({
       setPlans(listed);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load trade plans.");
+      setError(err instanceof Error ? err.message : "Could not load setups.");
     } finally {
       setLoaded(true);
     }
@@ -211,14 +211,6 @@ export default function TradePlansTab({
 
   return (
     <div>
-      <p>
-        Executable trade plans — an approved analysis (or manual levels)
-        packaged with entry, stop loss, take profit, engine numbers and
-        the management rules the monitoring loop will act on. A vetoed
-        setup can never become a plan: the backend re-validates the
-        levels before anything is stored.
-      </p>
-
       {error && (
         <div
           style={{
@@ -229,7 +221,7 @@ export default function TradePlansTab({
             marginBottom: 12,
           }}
         >
-          <strong>Could not load trade plans:</strong> {error}
+          <strong>Could not load setups:</strong> {error}
         </div>
       )}
 
@@ -250,7 +242,7 @@ export default function TradePlansTab({
             padding: 16,
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Manual trade plan</h3>
+          <h3 style={{ marginTop: 0 }}>New setup</h3>
           <p style={{ fontSize: 13, color: "#555" }}>
             The levels are re-validated by the backend risk engine under
             the chosen plan&apos;s rules. If they fail — RR below the
@@ -264,7 +256,7 @@ export default function TradePlansTab({
           )}
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <label style={{ ...labelStyle, flex: 1, minWidth: 140 }}>
-              Strategy plan
+              Plan
               <select
                 style={inputStyle}
                 value={strategyId}
@@ -421,8 +413,8 @@ export default function TradePlansTab({
       )}
 
       <div style={{ marginTop: 24 }}>
-        <h3>Saved trade plans</h3>
-        {!loaded && <p className="loading-note">Loading trade plans…</p>}
+        <h3>Saved setups</h3>
+        {!loaded && <p className="loading-note">Loading setups…</p>}
         {loaded && plans.length === 0 && !error && (
           <p className="empty-state">
             No trade plans yet. Create one from an approved analysis on

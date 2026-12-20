@@ -2276,7 +2276,23 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     miss WAIT). Evidence: backend 744+16 (717+27), frontend
     177/177, tsc clean, build passes. NOT done: live proof needs
     feed keys + OpenAI credits (429); mocked vision only. Docs:
-    docs/DATA_FIRST_ANALYSIS.md. R5 not started.
+    docs/DATA_FIRST_ANALYSIS.md.
+25. **Phase R5 pages/IA redesign (20 Dec 2026).** Real routes
+    /cockpit (Analyse/Live/Voice), /plans + /plans/[id] (Plan
+    rules/Setups), /journal + /journal/[id], /review
+    (Scorecard/Performance/Backtest), /settings (health/kill
+    switch/spend/self-test/read-only account/notifications),
+    /tools/risk, /login; persistent shell, phone bottom nav
+    (Cockpit/Plans/Journal/Review/Settings), desktop sidebar,
+    legacy ?tab= redirects, PWA start_url /cockpit, SW v3.
+    Irrelevant text stripped (eyebrows/breadcrumbs/notes/intro
+    paragraphs/engine card/footer); Plan/Setup/Trade terms;
+    warnings kept. MonitoringTab JSX split to
+    components/monitoring/{panels,capture-panels}.tsx.
+    Evidence: frontend 183/183, backend 744+16, tsc/build pass,
+    local e2e login/routes/deep-link/logout through /api proxy,
+    screenshots r5-screenshots/. NOT done: R6 overlays;
+    production deploy + real-phone check after push.
 
 ## Decisions log
 

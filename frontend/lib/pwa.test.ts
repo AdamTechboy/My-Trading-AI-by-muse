@@ -20,7 +20,7 @@ test("manifest is installable-shaped and honest", () => {
   const manifest = buildManifest();
   assert.equal(manifest.name, "Muse AI — Trading Intelligence");
   assert.equal(manifest.short_name, "Muse AI");
-  assert.equal(manifest.start_url, "/");
+  assert.equal(manifest.start_url, "/cockpit");
   assert.equal(manifest.scope, "/");
   assert.equal(manifest.display, "standalone");
   assert.equal(manifest.background_color, "#04070d");

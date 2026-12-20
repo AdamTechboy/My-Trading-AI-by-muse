@@ -336,6 +336,18 @@ export async function checkAuth(): Promise<boolean> {
   }
 }
 
+// Settings health (Phase R5): secret-free backend /health.
+export interface HealthStatus {
+  status: string;
+  service: string;
+  version: string;
+  checks: Record<string, string>;
+}
+
+export async function getHealth(): Promise<HealthStatus> {
+  return request<HealthStatus>("/health", { noAuthRedirect: true });
+}
+
 export async function listStrategies(): Promise<TradingPlan[]> {
   const body = await request<{ plans: TradingPlan[] }>("/strategies");
   return body.plans;

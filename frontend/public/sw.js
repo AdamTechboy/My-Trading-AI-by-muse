@@ -21,13 +21,14 @@
  * the worker itself changes.
  */
 
-const CACHE_VERSION = "muse-ai-v2";
+const CACHE_VERSION = "muse-ai-v3";
 const STATIC_CACHE = CACHE_VERSION + "-static";
 const RUNTIME_CACHE = CACHE_VERSION + "-runtime";
 const OFFLINE_URL = "/offline.html";
 
 const PRECACHE_URLS = [
   OFFLINE_URL,
+  "/cockpit",
   "/manifest.webmanifest",
   "/icons/192",
   "/icons/512",
@@ -45,8 +46,6 @@ const NETWORK_ONLY_PREFIXES = [
   "/analysis",
   "/analyses",
   "/monitoring",
-  "/scorecard",
-  "/journal",
   "/broker",
   "/feed",
   "/news",
@@ -54,7 +53,6 @@ const NETWORK_ONLY_PREFIXES = [
   "/strategies",
   "/voice",
   "/backtests",
-  "/performance",
   "/notifications",
   "/ai-usage",
   "/health",

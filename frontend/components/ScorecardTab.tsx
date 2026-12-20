@@ -154,16 +154,8 @@ export default function ScorecardTab() {
 
   return (
     <div>
-      <p>
-        Measured accuracy of every ENTER call the app presented —
-        taken or not — resolved deterministically against
-        subsequent closed candles on the entry timeframe. Hit =
-        TP1 reached before the stop (50% partial at TP1, breakeven
-        stop, remainder to TP2). This measured rate, with its
-        sample size, is the only probability this app displays;
-        there is no predicted win rate.
-      </p>
-      <button type="button" className="btn-primary" onClick={() => void load()} disabled={resolving}>
+      <p className="muted-note">Measured ENTER calls only. No predicted win rate.</p>
+<button type="button" className="btn-primary" onClick={() => void load()} disabled={resolving}>
         {resolving ? "Resolving…" : "Refresh / resolve now"}
       </button>
 
@@ -180,13 +172,7 @@ export default function ScorecardTab() {
       {loaded && summary && overall && overall.calls === 0 && !error && (
         <div className="empty-state">
           <h3 style={{ marginTop: 0 }}>No ENTER calls captured yet</h3>
-          <p>
-            The next final ENTER_BUY / ENTER_SELL call — from Analyse
-            or Monitoring, whether you take it or not — is captured
-            here automatically and resolved against the candles
-            that follow it.
-          </p>
-          <p style={{ fontSize: 13, color: "#555" }}>{summary.note}</p>
+          <p>ENTER calls are captured and measured automatically.</p>
         </div>
       )}
 
@@ -216,7 +202,7 @@ export default function ScorecardTab() {
               ? ` · hit-rate ${formatHitRateInterval(overall)}`
               : ""}
             {overall.too_few_to_judge
-              ? ` — under ${summary.min_sample_for_judgement} resolved calls, do not judge a strategy, session or model on this yet.`
+              ? ` — under ${summary.min_sample_for_judgement} resolved calls, do not judge a plan, session or model on this yet.`
               : "."}
           </p>
           <p style={{ fontSize: 13, color: "#555" }}>
@@ -236,9 +222,9 @@ export default function ScorecardTab() {
           )}
 
           <SliceSection
-            title="By strategy"
+            title="By plan"
             groups={summary.by_strategy}
-            note="A call counts under every strategy the plan had selected, so strategy slices can sum to more than the overall count."
+            note="A call counts under every setup type the plan had selected, so slices can sum to more than the overall count."
           />
           <SliceSection title="By session" groups={summary.by_session} />
           <SliceSection title="By instrument" groups={summary.by_instrument} />

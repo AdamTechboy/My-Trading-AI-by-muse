@@ -154,23 +154,8 @@ export default function BrokerTab() {
   return (
     <div>
       <div className="alert alert-info" role="status">
-        <strong>Read-only.</strong> The app never places, modifies or
-        cancels orders — there is no order form on this screen.
+        <strong>Read-only.</strong> Never places, modifies or cancels orders.
       </div>
-      <details className="details-card">
-        <summary>What this desk shows</summary>
-        <div className="details-body">
-      <p>
-        Read-only broker desk. <strong>The app never places, modifies
-        or cancels orders</strong> — take any trade in your own broker
-        and record it from the Monitoring tab. What you see here is
-        account state and open positions only: the paper account
-        (simulated, labelled PAPER everywhere, never real money), your
-        MT5 terminal through the local bridge, and the OANDA practice
-        account when it is configured.
-      </p>
-        </div>
-      </details>
 
       {!loaded && <p className="loading-note">Loading broker…</p>}
       {error && (

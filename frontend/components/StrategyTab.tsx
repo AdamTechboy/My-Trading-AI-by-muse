@@ -85,7 +85,7 @@ function splitList(value: string): string[] {
     .filter((s) => s.length > 0);
 }
 
-export default function StrategyTab() {
+export default function StrategyTab({ focusPlanId }: { focusPlanId?: string }) {
   const [plans, setPlans] = useState<TradingPlan[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +109,14 @@ export default function StrategyTab() {
   useEffect(() => {
     load();
   }, []);
+
+  // Deep link /plans/[id]: open that plan in the editor once loaded.
+  useEffect(() => {
+    if (!focusPlanId || editingId) return;
+    const found = plans.find((p) => p.id === focusPlanId);
+    if (found) startEdit(found);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusPlanId, plans]);
 
   function set<K extends keyof TradingPlanInput>(key: K, value: TradingPlanInput[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -207,13 +215,6 @@ export default function StrategyTab() {
 
   return (
     <div>
-      <p>
-        Your saved trading plan is what every setup is judged against. Only
-        one plan is active at a time — the active plan&apos;s minimum
-        risk-to-reward and maximum account risk are enforced by the backend
-        risk engine on every calculation.
-      </p>
-
       {error && (
         <p
           style={{
@@ -281,7 +282,7 @@ export default function StrategyTab() {
           />
         </label>
         <label style={labelStyle}>
-          Strategy (ICT, SMC, or your own registry entry)
+          Setup type
           <input
             style={inputStyle}
             value={form.strategy}
@@ -298,8 +299,7 @@ export default function StrategyTab() {
           }}
         >
           <legend style={{ fontSize: 14 }}>
-            Rulebook strategies — only these are injected into the AI
-            prompt (empty means derive from the strategy text above)
+            Rulebook setups
           </legend>
           {RULEBOOK_STRATEGIES.map((s) => (
             <label
@@ -589,15 +589,6 @@ export default function StrategyTab() {
           </li>
         ))}
       </ul>
-      <p style={{ fontSize: 13, color: "#555" }}>
-        Plans are stored by the backend (Postgres when DATABASE_URL
-        is set, in-memory in local dev). The API rejects invalid plans —
-        minimum RR below 1:1, risk above 100%, daily loss at or below
-        zero, empty entry conditions, sessions or instruments, or an
-        unknown rulebook strategy. The daily loss limit is in R, the
-        unit the guard enforces — there is no % field, because a %
-        would need a reference balance the plan doesn&apos;t own.
-      </p>
     </div>
   );
 }

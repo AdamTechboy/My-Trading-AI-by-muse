@@ -21,7 +21,7 @@ export default function LoginPage() {
     let cancelled = false;
     checkAuth()
       .then((ok) => {
-        if (ok && !cancelled) router.replace("/");
+        if (ok && !cancelled) router.replace("/cockpit");
       })
       .catch(() => {
         // Backend unreachable: stay here; submitting shows the error.
@@ -37,7 +37,7 @@ export default function LoginPage() {
     setBusy(true);
     try {
       await login(password);
-      router.replace("/");
+      router.replace("/cockpit");
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setError("Wrong password — try again.");
@@ -57,11 +57,7 @@ export default function LoginPage() {
         <div className="login-brand">
           MUSE <span>AI</span>
         </div>
-        <p className="login-eyebrow">Trading intelligence — private desk</p>
         <h1>Log in</h1>
-        <p className="login-sub">
-          Enter the desk password to open your workspace.
-        </p>
         <form onSubmit={handleSubmit}>
           <label htmlFor="desk-password">Password</label>
           <input
@@ -86,10 +82,6 @@ export default function LoginPage() {
             {busy ? "Checking…" : "Log in"}
           </button>
         </form>
-        <p className="login-footnote">
-          Private single-user desk. The password is checked on the
-          server and never stored in this browser.
-        </p>
       </main>
     </div>
   );

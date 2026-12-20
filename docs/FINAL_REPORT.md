@@ -364,4 +364,51 @@ pass/fail, guards veto, HTTP banner + scorecard intact, worker
 WAIT), frontend 177/177 (174 + 3 data-first), tsc clean, next build
 passes. No live provider call (OpenAI credits exhausted 429, feed/
 calendar unconfigured in production); mocked vision only, nothing
-fabricated. R5 not started.
+fabricated.
+
+## Phase R5 update (20 Dec 2026) — pages / phone-app redesign
+
+Techboy's spec: the UI felt like a website, not a phone app —
+features in bottom buttons like the inner Space AI, irrelevant
+text removed, straightforward and easy. Dark terminal identity and
+semantic status colours kept (safety banners unmistakable); the
+Space's light theme was not adopted.
+
+Real Next.js routes with a persistent shell (auth guard once,
+logout phone + desktop): `/cockpit` (Analyse / Live / Voice
+segmented, Risk chip), `/plans` (Plan rules / Setups) +
+`/plans/[id]`, `/journal` + `/journal/[id]`, `/review`
+(Scorecard / Performance / Backtest), `/settings` (data
+sources/health, kill switch, AI spend, provider self-test,
+read-only account, notifications, log out), `/tools/risk`,
+`/login`. Root redirects to `/cockpit`; legacy `?tab=` links
+redirect to their route. Phone: fixed bottom navigation
+(Cockpit, Plans, Journal, Review, Settings, icons + labels,
+safe-area padding); desktop: sidebar. One-word page titles; page
+eyebrows/breadcrumbs/notes, workflow strip, engine card, footer
+and per-tab intro paragraphs removed; Plan/Setup/Trade
+terminology in the UI (no Strategy / Trade plans tabs; backend
+route names unchanged). Honest warnings kept short
+(screenshot-only, news unconfigured/blackout, kill switch, WAIT
+reasons, no predicted win rate). MonitoringTab split: JSX panels
+in `components/monitoring/panels.tsx` (397) +
+`capture-panels.tsx` (566); the session state machine stays in
+MonitoringTab (1,202 lines, justified — one cohesive
+live-share/recording/voice/tick state machine, splitting its
+logic would risk safety behaviour). PWA start_url `/cockpit`,
+service worker v3 precaches `/cockpit`, `/api/*` network-only
+unchanged (bare `/journal` etc. prefixes removed — they are page
+routes now, API is `/api/*`).
+
+Evidence: frontend 183/183 (177 + 6 navigation), backend
+744 passed + 16 skipped unchanged, tsc clean, next build passes
+(12 routes). Local e2e (real backend + production frontend
+through `/api` proxy, headless Chrome): login -> /cockpit, all
+five routes with correct title + active bottom nav, deep-link
+refresh preserves location, legacy ?tab=Strategy -> /plans,
+logout sticks (/cockpit after logout -> /login). Screenshots
+phone 390px + desktop for cockpit/plans/journal/review/settings/
+login in `r5-screenshots/` (local, not pushed). NOT done: R6
+chart overlays; production Vercel deploy + real-phone check are
+the parent's/Techboy's after push; R1 NEXT_PUBLIC_API_URL removal
+still pending on his Vercel project.

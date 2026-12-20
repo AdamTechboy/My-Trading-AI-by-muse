@@ -113,14 +113,6 @@ export default function PerformanceTab() {
 
   return (
     <div>
-      <p>
-        Performance computed only from your own logged live trades —
-        trade-plan closes, monitoring exits, voice logs, paper
-        position closes, and trades you took and closed yourself.
-        Nothing is seeded, simulated, or presented as a promise.
-        Backtest results are never counted here.
-      </p>
-
       {error && (
         <div className="alert alert-error" role="alert">
           <strong>Could not load performance:</strong> {error}
@@ -173,7 +165,7 @@ export default function PerformanceTab() {
 
           </div>
           <div className="card card-quiet">
-          <h3>By strategy</h3>
+          <h3>By plan</h3>
           {Object.keys(summary.by_strategy).length === 0 ? (
             <p style={{ fontSize: 14, color: "#555" }}>No breakdown yet.</p>
           ) : (

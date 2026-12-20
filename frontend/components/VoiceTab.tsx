@@ -94,7 +94,7 @@ export default function VoiceTab() {
   // Hands-free voice (Feature 9): browser speech recognition +
   // synthesis, alongside the hold-to-talk server voice above. One
   // mode for the whole app — the flag lives in localStorage so the
-  // Monitoring tab speaks instructions too. While hands-free is on,
+  // Cockpit speaks instructions too. While hands-free is on,
   // the hold-to-talk button and "Speak this instruction" are
   // disabled: the microphone would hear the app's own server audio.
   const [handsFree, setHandsFree] = useState(false);
@@ -158,7 +158,7 @@ export default function VoiceTab() {
     }
     // This tab has no chart to analyse: "check now" here is an
     // immediate status check through the grounded command handler.
-    // (On the Monitoring tab it forces a real AI analysis call.)
+    // (On the Cockpit it forces a real AI analysis call.)
     void sendHandsFreeCommand("What are you seeing?");
   }, [sendHandsFreeCommand]);
 
@@ -417,24 +417,6 @@ export default function VoiceTab() {
 
   return (
     <div>
-      <details className="details-card">
-        <summary>How voice works</summary>
-        <div className="details-body">
-      <p>
-        Talk to the loop while you watch the market: hold the button,
-        ask what it is seeing, and it answers out loud. The answer
-        comes from live state — the linked monitoring session, its
-        plan and its trade plan — not from a free-form model. The
-        transcript is always shown below: voice is never the only
-        record of an instruction. Full live voice (WebRTC) is a later
-        phase; this is push-to-talk recording plus provider
-        speech-to-text / text-to-speech. Hands-free mode (below)
-        listens continuously in Chrome or Edge and speaks every reply
-        in the browser — say “check now” for an immediate status
-        check.
-      </p>
-        </div>
-      </details>
 
       {!loaded && <p className="loading-note">Loading voice…</p>}
       {error && <p className="alert alert-error" role="alert">{error}</p>}
@@ -469,7 +451,7 @@ export default function VoiceTab() {
                 instruction” are off — the microphone would hear the
                 app’s own voice. Say what you need instead; “check
                 now” asks for an immediate status check. The same
-                switch also makes the Monitoring tab speak every new
+                switch also makes the Cockpit speak every new
                 instruction while you share your chart.
               </p>
             )}

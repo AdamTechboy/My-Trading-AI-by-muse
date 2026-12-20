@@ -45,7 +45,7 @@ function sourceLabel(entry: JournalEntry): string {
   return entry.source ?? "Logged trade";
 }
 
-export default function JournalTab() {
+export default function JournalTab({ focusEntryId }: { focusEntryId?: string }) {
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +76,13 @@ export default function JournalTab() {
     load();
   }, [load]);
 
+  // Deep link /journal/[id]: open that trade once loaded.
+  useEffect(() => {
+    if (!focusEntryId) return;
+    const found = entries.find((e) => e.id === focusEntryId);
+    if (found) setSelected(found);
+  }, [focusEntryId, entries]);
+
   async function handleDelete(id: string) {
     setDeleting(true);
     setActionError(null);
@@ -94,14 +101,6 @@ export default function JournalTab() {
 
   return (
     <div>
-      <p>
-        The one record of every live trade — trade-plan closes,
-        monitoring exits, voice logs, paper position closes, and
-        trades you took and closed yourself from an AI call.
-        Backtest trades are never shown here: they live in their
-        own store and are never counted as live performance.
-      </p>
-
       {error && (
         <div className="alert alert-error" role="alert">
           <strong>Could not load the journal:</strong> {error}
@@ -110,7 +109,7 @@ export default function JournalTab() {
 
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
         <label style={{ ...labelStyle, flex: 1, minWidth: 160 }}>
-          Filter by strategy (plan name)
+          Filter by plan
           <input
             style={inputStyle}
             value={strategyFilter}
@@ -119,7 +118,7 @@ export default function JournalTab() {
           />
         </label>
         <label style={{ ...labelStyle, flex: 1, minWidth: 160 }}>
-          Filter by instrument
+          Instrument
           <input
             style={inputStyle}
             value={instrumentFilter}
@@ -134,9 +133,7 @@ export default function JournalTab() {
         {!loaded && <p className="loading-note">Loading journal…</p>}
         {loaded && entries.length === 0 && !error && (
           <p className="empty-state">
-            No journal entries yet. Close a trade plan, let a
-            monitoring session exit, log a trade by voice, or take
-            a trade the AI called — it will appear here.
+            No trades yet.
           </p>
         )}
         {entries.length > 0 && (
