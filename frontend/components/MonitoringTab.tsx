@@ -5,6 +5,7 @@ import { formatPrice } from "../lib/price-format";
 import { useCallback, useEffect, useRef, useState } from "react";
 import NotificationsPanel from "./NotificationsPanel";
 import { StatusBadge, StatusBanner, StickyStatusBar } from "./StatusBanner";
+import { DataFirstPanel } from "./DataFirstPanel";
 import {
   closeTrade,
   confirmMonitoringEntry,
@@ -217,6 +218,11 @@ export default function MonitoringTab() {
   // screenshots-only.
   const [liveStructure, setLiveStructure] = useState<
     NonNullable<AnalysisResult["structure"]> | null
+  >(null);
+  // Phase R4: data-first facts/conflicts/banner for the latest
+  // frame analysis.
+  const [liveDataFirst, setLiveDataFirst] = useState<
+    AnalysisResult["data_first"] | null
   >(null);
 
   // Trade management after entry (Feature 11).
@@ -749,6 +755,7 @@ export default function MonitoringTab() {
       }
       setLiveBias(result.timeframe_bias ?? null);
       setLiveStructure(result.structure ?? null);
+      setLiveDataFirst(result.data_first ?? null);
       setLiveRr(
         result.risk
           ? result.risk.risk_reward_ratio
@@ -1740,6 +1747,17 @@ export default function MonitoringTab() {
                 {selected.worker.reason}
               </p>
             )}
+            {selected.worker?.last_data_first?.banner && (
+              <p role="alert" style={{ fontSize: 13, margin: "4px 0", color: "#ffb020", fontWeight: 600 }}>
+                {selected.worker.last_data_first.banner}
+              </p>
+            )}
+            {(selected.worker?.last_data_first?.conflicts ?? 0) > 0 && (
+              <p style={{ fontSize: 13, margin: "4px 0", color: "#ffb020" }}>
+                Data-first conflict: AI reading disagreed with
+                measured facts — verdict held at WAIT.
+              </p>
+            )}
             {sessionEvents.length > 0 && (
               <ul style={{ fontSize: 13, paddingLeft: 18, margin: "8px 0" }}>
                 {[...sessionEvents].reverse().slice(0, 10).map((event) => (
@@ -1927,6 +1945,10 @@ export default function MonitoringTab() {
                   reasons={
                     liveStatus === "STOP_TRADING" ? liveReasons : null
                   }
+                />
+                <DataFirstPanel
+                  dataFirst={liveDataFirst ?? undefined}
+                  instrument={selected.instrument}
                 />
                 <p className="muted-note" style={{ margin: "10px 0 4px" }}>
                   Confidence: {liveConfidence ?? "—"}

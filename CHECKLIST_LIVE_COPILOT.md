@@ -2255,6 +2255,29 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     ~$7/mo not affordable, nothing upgraded). Docs:
     docs/SESSION_WORKER.md. R4 not started.
 
+24. **Phase R4 data-first analysis (20 Dec 2026).** Order of
+    truth enforced in finalise_structured for screenshot,
+    multi-timeframe, frame and worker: (1) candle/structure facts
+    (backend/data_first.py fact layer), (2) news/risk facts,
+    (3) AI reading validated against facts, (4) ensemble
+    downgrade-only, (5) guards final veto. Material conflicts
+    (direction vs bias, claimed BOS/CHoCH/FVG/OB/sweep not
+    measured, drawn zone >0.25xATR from measured, entry >1xATR
+    from last close, levels >3xATR outside candle range / target
+    6xATR, unreadable levels, stale candles vs screenshot
+    timestamp >2 intervals, symbol/timeframe mismatch,
+    fact_disagreements) downgrade ENTER/GET_READY to WAIT with
+    both readings in additive data_first + UI panel; notes
+    (neutral/swing bias, premium/discount, unmeasured S/R) never
+    block alone. Screenshot-only: "Screenshot-only — lower
+    reliability" banner + stricter checklist (conditions with
+    evidence, no excluded, complete levels incl. invalidation,
+    no waiting/warnings, bias aligned; soft miss GET_READY, hard
+    miss WAIT). Evidence: backend 744+16 (717+27), frontend
+    177/177, tsc clean, build passes. NOT done: live proof needs
+    feed keys + OpenAI credits (429); mocked vision only. Docs:
+    docs/DATA_FIRST_ANALYSIS.md. R5 not started.
+
 ## Decisions log
 
 | # | Decision | Status |

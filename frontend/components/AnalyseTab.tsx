@@ -23,6 +23,7 @@ import {
 } from "../lib/self-test";
 import { analysisCandles } from "../lib/analysis-candles";
 import { StatusBanner } from "./StatusBanner";
+import { DataFirstPanel } from "./DataFirstPanel";
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
@@ -371,6 +372,10 @@ export default function AnalyseTab({
                 ? `“${result.spoken_instruction}”`
                 : `Verdict: ${result.verdict}${result.verdict !== "NO TRADE" ? ` ${result.direction}` : ""}`
             }
+          />
+          <DataFirstPanel
+            dataFirst={result.data_first}
+            instrument={result.instrument}
           />
           <p>
             <strong>

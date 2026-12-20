@@ -36,6 +36,12 @@ export interface WorkerStatus {
   last_analysis_id?: string;
   last_analysis_status?: string;
   pending_events?: string[];
+  // Phase R4: last worker analysis reliability summary.
+  last_data_first?: {
+    mode?: string;
+    banner?: string | null;
+    conflicts?: number;
+  };
 }
 
 /** Merge incoming events into the feed, deduped by seq, capped. */

@@ -421,6 +421,10 @@ export interface AnalysisRisk {
   position_size_lots: number;
 }
 
+import type { DataFirst } from "./data-first";
+
+export type { DataFirst };
+
 export interface AnalysisTimeframeBias {
   timeframe: string;
   bias: string;
@@ -484,6 +488,10 @@ export interface AnalysisResult {
   // Step 4 multi-model ensemble + spend tracking. Additive;
   // absent on old responses.
   ensemble?: EnsembleResult;
+  // Phase R4 data-first: fact layer, conflicts, both readings,
+  // screenshot-only banner/checklist. Additive; absent on old
+  // responses.
+  data_first?: DataFirst;
   ai_calls?: AiCallRecord[];
   ai_usage_today?: AiUsageToday;
   // Step 5: id of the captured scorecard call when the final

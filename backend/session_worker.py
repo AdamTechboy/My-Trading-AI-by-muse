@@ -623,7 +623,8 @@ class SessionWorker:
         worker["last_analysis_ts"] = now_ts
         try:
             analysis = self._analyse(
-                deps, session, plan, structure, events, news, kill_reason
+                deps, session, plan, structure, events, news,
+                kill_reason, now=now,
             )
         except AiCostCapError as exc:
             return self._finish(
@@ -660,6 +661,12 @@ class SessionWorker:
         worker["backoff_until_ts"] = 0
         worker["last_analysis_id"] = analysis["id"]
         worker["last_analysis_status"] = analysis["status"]
+        data_first = analysis.get("data_first") or {}
+        worker["last_data_first"] = {
+            "mode": data_first.get("mode"),
+            "banner": data_first.get("banner"),
+            "conflicts": len(data_first.get("conflicts") or []),
+        }
 
         conditions = {
             item["rule"]: (bool(item.get("passed")), str(item.get("evidence", "")))
@@ -771,7 +778,7 @@ class SessionWorker:
                 return True
         return False
 
-    def _analyse(self, deps, session, plan, structure, events, news, kill_reason):
+    def _analyse(self, deps, session, plan, structure, events, news, kill_reason, now=None):
         """One guarded structured analysis from measured facts.
 
         Same pipeline as HTTP analysis: cost cap before the call,
@@ -831,6 +838,10 @@ class SessionWorker:
             open_trade=context["open_trade"],
             news=news,
             kill_switch_reason=kill_reason,
+            structure_result=structure,
+            structure_source=structure.get("source"),
+            reference_time=now,
+            cost_cap_usd=daily_cap_from_env(),
         )
         status, verdict = final["status"], final["verdict"]
         levels, risk_numbers, reasons = (
@@ -884,6 +895,7 @@ class SessionWorker:
                 "events": events,
                 "news": final["news"],
                 "ensemble": ensemble,
+                "data_first": final["data_first"],
                 "ai_calls": ai_calls,
                 "ai_usage_today": deps.ai_usage_store.today_summary(
                     daily_cap_from_env()

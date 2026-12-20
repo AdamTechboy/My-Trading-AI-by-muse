@@ -109,6 +109,9 @@ async def analyse_screenshot(
     strategy_id: str | None = Form(default=None),
     monitoring_session_id: str | None = Form(default=None),
     candles_json: str | None = Form(default=None),
+    # Phase R4: screenshot/frame timestamp candle freshness is
+    # judged against. Optional; absent = freshness unknown.
+    reference_timestamp: str | None = Form(default=None),
     account_balance: float = Form(default=10000.0, gt=0),
     risk_percent: float = Form(default=1.0, gt=0, le=100),
     pip_size: float = Form(default=0.0001, gt=0),
@@ -268,6 +271,10 @@ async def analyse_screenshot(
             kill_switch_reason(_kill_switch(safety_store))
             if _kill_switch(safety_store)["kill_switch"] else None
         ),
+        structure_result=structure_result,
+        structure_source=structure["source"],
+        reference_time=reference_timestamp,
+        cost_cap_usd=daily_cap_from_env(),
     )
     reading = final["reading"]
     status = final["status"]
@@ -358,6 +365,7 @@ async def analyse_screenshot(
             "news": final["news"],
             "ensemble": ensemble,
             "ai_calls": ai_calls,
+            "data_first": final["data_first"],
         }
     )
     # Step 5: capture a final ENTER call for the scorecard,
@@ -450,6 +458,7 @@ async def analyse_screenshot(
         "reasons": reasons,
         "news": final["news"],
         "ensemble": ensemble,
+        "data_first": final["data_first"],
         "ai_calls": ai_calls,
         "ai_usage_today": ai_usage_today,
         "scorecard_call_id": scorecard_call_id,
@@ -472,6 +481,9 @@ async def analyse_multi_timeframe(
     strategy_id: str | None = Form(default=None),
     monitoring_session_id: str | None = Form(default=None),
     candles_json: str | None = Form(default=None),
+    # Phase R4: screenshot/frame timestamp candle freshness is
+    # judged against. Optional; absent = freshness unknown.
+    reference_timestamp: str | None = Form(default=None),
     account_balance: float = Form(default=10000.0, gt=0),
     risk_percent: float = Form(default=1.0, gt=0, le=100),
     pip_size: float = Form(default=0.0001, gt=0),
@@ -700,6 +712,10 @@ async def analyse_multi_timeframe(
             kill_switch_reason(_kill_switch(safety_store))
             if _kill_switch(safety_store)["kill_switch"] else None
         ),
+        structure_result=structure_result,
+        structure_source=structure["source"],
+        reference_time=reference_timestamp,
+        cost_cap_usd=daily_cap_from_env(),
     )
     reading = final["reading"]
     status = final["status"]
@@ -801,6 +817,7 @@ async def analyse_multi_timeframe(
             "news": final["news"],
             "ensemble": ensemble,
             "ai_calls": ai_calls,
+            "data_first": final["data_first"],
         }
     )
     # Step 5: capture a final ENTER call for the scorecard,
@@ -891,6 +908,7 @@ async def analyse_multi_timeframe(
         "reasons": reasons,
         "news": final["news"],
         "ensemble": ensemble,
+        "data_first": final["data_first"],
         "ai_calls": ai_calls,
         "ai_usage_today": ai_usage_today,
         "scorecard_call_id": scorecard_call_id,

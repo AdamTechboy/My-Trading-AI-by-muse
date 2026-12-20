@@ -728,6 +728,9 @@ def analyse_structure(
         "candles_start": candles[0].time,
         "candles_end": candles[-1].time,
         "current_price": current_price,
+        # Measured candle range (Phase R4 level validation).
+        "candle_high": max(c.high for c in candles),
+        "candle_low": min(c.low for c in candles),
         # ATR(14) measured from these candles (Step 4 ensemble
         # tolerance scale). Additive field.
         "atr_14": compute_atr(candles, 14),

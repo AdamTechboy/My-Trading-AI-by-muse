@@ -325,3 +325,43 @@ sleeps ~15 min idle and the worker stops with it — always-on needs
 paid ~$7/mo, not affordable now, nothing upgraded (known limit,
 docs/SESSION_WORKER.md); multi-instance HTTP store clobbering is a
 pre-existing limit the lease does not claim to fix. R4 not started.
+
+## Phase R4 update (20 Dec 2026) — data-first analysis
+
+Order of truth inverted and enforced in code for every entry point
+(screenshot, multi-timeframe, session frame, server worker — all
+through `finalise_structured`): (1) candles/structure-engine facts
+(`backend/data_first.py` fact layer: source, symbol, timeframe,
+candle count, start/end, freshness vs screenshot timestamp, price,
+ATR(14), bias/swing bias, last break, dealing range, measured
+candle high/low, swings/FVG/OB/liquidity/sweeps/fib), (2) news/risk
+facts (calendar, kill switch, daily loss, cost cap), (3) AI reading
+validated against (1), (4) second-model agreement downgrade-only,
+(5) hard guards final veto. Material conflicts downgrade
+ENTER/GET_READY to WAIT with both readings in the additive
+`data_first` response/record and side by side in the UI
+(`DataFirstPanel` on Analyse + Monitoring): direction vs measured
+bias; claimed BOS/CHoCH-MSS/FVG/order-block/sweep not measured;
+drawn zone beyond 0.25xATR of a measured zone; ENTER entry beyond
+1xATR from last close; entry/stop beyond 3xATR outside candle range
+(target 6xATR); unreadable levels; candles stale vs screenshot
+timestamp (>2 intervals); symbol/timeframe mismatch; model-reported
+`fact_disagreements` (additive schema field, prompt states facts are
+ground truth). Non-blocking notes (neutral bias, lagging swing bias,
+premium BUY/discount SELL, unmeasured S/R) never WAIT alone —
+calibration in docs/DATA_FIRST_ANALYSIS.md. Screenshot-only mode:
+visible "Screenshot-only — lower reliability" banner (Analyse,
+Monitoring frame, worker card via `worker.last_data_first`), stricter
+checklist (all entry conditions passed with evidence, no excluded,
+complete levels incl. invalidation, no waiting_for, no warnings,
+bias aligned) — soft misses GET_READY, hard misses WAIT, missing
+named. Management conflicts warn only, never abandon an open trade.
+Scorecard shape unchanged; conflicted ENTER is WAIT, not captured.
+
+Evidence: backend 744 passed + 16 skipped (717 baseline + 27 new
+test_data_first.py: agreement, each conflict case, screenshot-only
+pass/fail, guards veto, HTTP banner + scorecard intact, worker
+WAIT), frontend 177/177 (174 + 3 data-first), tsc clean, next build
+passes. No live provider call (OpenAI credits exhausted 429, feed/
+calendar unconfigured in production); mocked vision only, nothing
+fabricated. R5 not started.

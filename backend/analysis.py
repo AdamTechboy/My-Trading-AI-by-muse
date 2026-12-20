@@ -39,6 +39,11 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from vision import VisionParseError
 
+from data_first import (
+    build_fact_layer,
+    screenshot_only_checklist,
+    validate_against_facts,
+)
 from models import TradingPlan
 from news_calendar import NewsGuardResult
 from risk_engine import calculate_trade
@@ -232,6 +237,9 @@ class StructuredAnalysis(BaseModel):
     confidence: int = Field(ge=0, le=100)
     next_check_seconds: int | None = None
     warnings: list[str] = Field(default_factory=list)
+    # Phase R4: explicit disagreement with the measured engine
+    # facts in the prompt. Additive; absent in older answers.
+    fact_disagreements: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _status_direction_consistent(self) -> "StructuredAnalysis":
@@ -383,6 +391,10 @@ STRUCTURED_ANALYSIS_TOOL = {
                     "type": "array",
                     "items": {"type": "string"},
                 },
+                "fact_disagreements": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
             },
             [
                 "status",
@@ -401,6 +413,7 @@ STRUCTURED_ANALYSIS_TOOL = {
                 "confidence",
                 "next_check_seconds",
                 "warnings",
+                "fact_disagreements",
             ],
         ),
     },
@@ -564,6 +577,8 @@ _STRUCTURED_RULES = """ANSWER WITH ONE TOOL CALL
 - `confidence`: 0–100 — how sure you are of the status, given what is actually visible. It is NOT a win probability: never state a predicted win rate, success percentage or probability that a trade will win, in any field. Measured accuracy comes only from the app's scorecard of past calls.
 - `next_check_seconds`: how many seconds until the next check (5–900). Short (5–30) while waiting for a trigger or managing a trade; longer (60–900) when nothing is happening.
 - `warnings`: anything uncertain, unreadable or risky about this read. Empty when there is nothing to warn about.
+- MEASURED FACTS ARE GROUND TRUTH (Phase R4): when a measured-structure block is present, those engine facts outrank your chart reading. Never contradict or override them, never invent a level that is in neither the facts nor the image, and report any disagreement between what you see and the measured facts explicitly in `fact_disagreements` (empty when you agree). A reported disagreement, or a proposal against the measured bias, becomes WAIT in the backend.
+- When no measured structure block is present you are in screenshot-only mode (lower reliability): every entry condition must pass with evidence, levels including invalidation must be readable, and any warning or unmet condition means WAIT or GET_READY, never ENTER.
 - `waiting_for`: the concrete events still needed before an entry (empty when entering or managing).
 - Never invent a level, a price, or a condition you cannot see."""
 
@@ -617,7 +632,12 @@ def build_vision_prompt(
     data; empty when no candles were supplied with the call.
     """
     history = f"\n\n{history_text}" if history_text else ""
-    structure = f"\n\n{structure_text}" if structure_text else ""
+    structure = (
+        f"\n\n{structure_text}" if structure_text else
+        "\n\nSCREENSHOT-ONLY MODE: no measured candle data is "
+        "available for this read — lower reliability. The stricter "
+        "confirmation checklist applies."
+    )
     return f"""You are an expert chart reader for a personal trading assistant. You read ONE trading chart screenshot and check it against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
 
 {_plan_block(plan)}
@@ -692,7 +712,12 @@ def build_multitimeframe_prompt(
         f"- {frame_label(frame)}" for frame in frames
     )
     history = f"\n\n{history_text}" if history_text else ""
-    structure = f"\n\n{structure_text}" if structure_text else ""
+    structure = (
+        f"\n\n{structure_text}" if structure_text else
+        "\n\nSCREENSHOT-ONLY MODE: no measured candle data is "
+        "available for this read — lower reliability. The stricter "
+        "confirmation checklist applies."
+    )
     return f"""You are an expert chart reader for a personal trading assistant. You read SEVERAL charts of the same instrument, one per timeframe, top-down — highest timeframe first — and check them against the trader's saved trading plan. You do NOT issue generic signals. You check the plan's rules, one by one.
 
 {_plan_block(plan)}
@@ -999,8 +1024,21 @@ def finalise_structured(
     open_trade: dict | None = None,
     news: NewsGuardResult | None = None,
     kill_switch_reason: str | None = None,
+    structure_result: dict | None = None,
+    structure_source: str | None = None,
+    reference_time: object = None,
+    cost_cap_usd: float | None = None,
 ) -> dict:
     """Turn a structured answer into the final verdict and numbers.
+
+    Phase R4 data-first: ``structure_result`` (measured closed
+    candles) is order-of-truth (1); news/risk facts are (2); the
+    AI reading (3) is validated against the facts in
+    ``data_first`` and a material conflict downgrades
+    ENTER/GET_READY to WAIT with both readings returned. No
+    structure means screenshot-only mode: lower reliability and
+    the stricter confirmation checklist. Ensemble (4) runs in the
+    caller after this; hard guards (5) below remain final veto.
 
     Shared by the single-image and multi-timeframe endpoints so both
     enforce exactly the same rules. The structured answer is first
@@ -1093,6 +1131,81 @@ def finalise_structured(
             reasons = list(final["reasons"])
     else:
         reasons = list(final["reasons"]) + guard_reasons
+    # Phase R4: validate the AI reading against measured facts.
+    facts = build_fact_layer(
+        structure_result,
+        source=structure_source,
+        news=news.to_dict() if news is not None else None,
+        risk_facts={
+            "kill_switch": kill_switch_reason,
+            "trades_today": trades_today,
+            "daily_net_r": daily_net_r,
+            "max_daily_loss_r": plan.max_daily_loss_r,
+            "ai_daily_cost_cap_usd": cost_cap_usd,
+        },
+        reference_time=reference_time,
+    )
+    validation = validate_against_facts(structured, facts)
+    conflicts = validation["conflicts"]
+    screenshot_checklist = None
+    data_first_reasons: list[str] = []
+    if facts["mode"] == "screenshot_only":
+        screenshot_checklist = screenshot_only_checklist(structured, plan)
+        if status in ENTRY_STATUSES and not screenshot_checklist["passed"]:
+            soft = {
+                "nothing left waiting for",
+                "no warnings on the read",
+                "reported timeframe bias aligned",
+            }
+            missing = screenshot_checklist["missing"]
+            status = (
+                "GET_READY" if set(missing) <= soft else "WAIT"
+            )
+            data_first_reasons.append(
+                "screenshot-only stricter checklist not passed — "
+                "missing: " + "; ".join(missing)
+            )
+    elif conflicts and status in (*ENTRY_STATUSES, "GET_READY"):
+        status = "WAIT"
+        data_first_reasons.extend(
+            f"data-first conflict: {c['message']}" for c in conflicts
+        )
+    elif conflicts and status in MANAGEMENT_STATUSES:
+        # Never abandon an open trade over a reading conflict;
+        # surface it as a warning on the management instruction.
+        data_first_reasons.extend(
+            f"data-first warning: {c['message']}" for c in conflicts
+        )
+    if data_first_reasons:
+        reasons = data_first_reasons + [
+            r for r in reasons if r not in data_first_reasons
+        ]
+    data_first = {
+        "mode": facts["mode"],
+        "reliability": facts["reliability"],
+        "banner": facts["banner"],
+        "order_of_truth": [
+            "candles_structure_facts",
+            "news_risk_facts",
+            "ai_chart_reading",
+            "second_model_agreement",
+            "guards",
+        ],
+        "facts": {
+            key: facts.get(key)
+            for key in (
+                "source", "symbol", "timeframe", "candle_count",
+                "candles_start", "candles_end", "freshness",
+                "candle_age_seconds", "current_price", "atr_14",
+                "bias", "swing_bias", "position", "news", "risk",
+            )
+        },
+        "conflicts": conflicts,
+        "notes": validation["notes"],
+        "engine_reading": validation["engine_reading"],
+        "ai_reading": validation["ai_reading"],
+        "screenshot_checklist": screenshot_checklist,
+    }
     verdict = (
         final["verdict"]
         if status in ENTRY_STATUSES and engine_approved
@@ -1111,6 +1224,7 @@ def finalise_structured(
         ),
         "fib_levels": compute_fib_levels(structured.fib_anchors),
         "news": news.to_dict() if news is not None else None,
+        "data_first": data_first,
         "reading": reading,
     }
 
