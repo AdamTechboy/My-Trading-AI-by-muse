@@ -118,26 +118,31 @@ monitoring loop therefore never hammers the provider per tick.
    compare one event time against the provider's calendar.
    Until that check passes, live calendar data stays Not done.
 
-## News mode — decision pending (Phase R, 20 Dec 2026)
+## News mode — decided: automatic (20 Dec 2026)
+
+**Decision, 20 Dec 2026 17:20 WAT** (owner tapped option
+verbatim): "News mode: automatic — calendar provider when I
+subscribe, fail-closed until then". This resolves the Phase R
+news-filter decision. Manual tick-box mode ("I checked the
+economic calendar") was rejected and is **not to be built**.
 
 Two separate things, do not conflate them:
 
-- **Recorded 11 Dec 2026:** no calendar subscription yet;
-  `news_filter=off` on the owner's plan, so entries run with no
-  news protection by conscious choice until he subscribes.
-  Applying that setting on the deployed plan is still an open
-  manual step.
-- **Pending:** per-plan news mode, automatic (calendar provider,
-  the documented default) vs manual (trader ticks "I checked the
-  economic calendar" before ENTER shows). The owner has not yet
-  chosen. Manual mode is specified here and ready to build, but
-  is **not built**; automatic remains the default. Once a calendar
-  is configured the UI must say plainly which mode is active.
-
-Manual-mode spec (build only on the owner's decision): per-plan
-`news_mode` field (`automatic` default | `manual`); in manual mode
-with no calendar provider, ENTER is withheld until the trader
-ticks the calendar-check confirmation for that session/setup; the
-tick is recorded with a timestamp on the analysis/session; guards
-still veto; the cockpit banner states "News: manual check" vs
-"News: automatic calendar" vs "News: off — no protection".
+- **News mode = automatic.** When a calendar provider is
+  subscribed and configured (`CALENDAR_PROVIDER=fmp` +
+  `CALENDAR_API_KEY`), the guard runs automatically. Until then
+  it is fail-closed: calendar unconfigured/provider-down/
+  unmappable blocks new entries unless the plan sets
+  `news_filter=off`. The UI states this plainly today
+  (`frontend/lib/news-calendar.ts`: "News data unavailable —
+  calendar not configured… New entries are blocked unless the
+  plan sets news_filter=off").
+- **Recorded 11 Dec 2026 (separate choice):** no calendar
+  subscription yet; `news_filter=off` on the owner's plan, so
+  entries run with no news protection by conscious choice until
+  he subscribes, sets the env vars, and turns the filter back
+  on. Applying `news_filter=off` on the deployed plan is still
+  an open manual step. **No news protection exists today** —
+  automatic mode is the chosen design, not a live guard, until
+  that subscription + configuration + filter-on sequence is
+  done.

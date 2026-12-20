@@ -29,8 +29,9 @@ worker-start log verified. Items below that say "not started",
 by this section. What remains is owner manual work only: OpenAI
 credits + `AI_DAILY_COST_CAP` before next run; OANDA keys +
 live-practice checklist; calendar subscription + `news_filter`
-back on + news-mode decision (automatic default vs manual,
-pending); Anthropic optional; real-phone PWA/chart/theme checks;
+back on (news mode decided automatic 20 Dec 2026 17:20 WAT,
+fail-closed until subscribed; manual tick-box rejected);
+Anthropic optional; real-phone PWA/chart/theme checks;
 Supabase dashboard checks; revoke Render/Supabase setup tokens;
 workflow trigger line via GitHub UI; legacy JSON deletion after
 Postgres import verification; voice audio object storage. Exact
@@ -2359,7 +2360,7 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
 
 | D7 | Production hosting: paid Render vs Muse-alone Space vs free path | Decided 20 Dec 2026 — free path: Supabase Postgres-only `DATABASE_URL` + Render free; owner cannot afford upgrade now |
 | D8 | Phase order vs redesign first | Decided 20 Dec 2026 — keep Phase R order, redesign in R5 including bottom navigation + stripped text |
-| D9 | News mode automatic vs manual calendar tick | **Pending** — default automatic; manual specified in `docs/NEWS_CALENDAR.md`, not built |
+| D9 | News mode automatic vs manual calendar tick | Decided 20 Dec 2026 17:20 WAT — "News mode: automatic — calendar provider when I subscribe, fail-closed until then"; manual tick-box rejected, not built. Separate 11 Dec `news_filter=off` stands until subscription + env + filter back on; no news protection today |
 | D10 | Theme default | Dark/light/system, default follows phone system (built 20 Dec 2026, head `75bcb159`) |
 
 ## Phase R7 close (20 Dec 2026)
@@ -2370,7 +2371,8 @@ stores, tab UI, Render Postgres runbook, stale trailing rule);
 historical docs bannered superseded; FINAL_REPORT and this
 checklist brought to final state; `render.yaml` declares
 `SESSION_WORKER_*` + `ENVIRONMENT`; `.env.example` dead vars
-removed. News-mode decision documented as pending. Backend 745
+removed. News-mode decision documented as pending at R7, then
+decided automatic later 20 Dec 2026 (D9 above). Backend 745
 passed + 16 skipped, frontend 196/196, `tsc` clean, build
 passes — all run at R7. Remaining: owner manual steps in the
 Final state section above.

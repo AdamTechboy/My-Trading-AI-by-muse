@@ -86,9 +86,11 @@ state above supersedes them.
 3. Calendar: subscribe FMP Starter if wanted, set
    `CALENDAR_PROVIDER=fmp` + `CALENDAR_API_KEY`, turn plan
    `news_filter` back on; confirm `news_filter=off` application
-   on the deployed plan meanwhile. News mode automatic
-   (default) vs manual tick-box: **decision pending** — manual
-   mode is specified in `docs/NEWS_CALENDAR.md`, not built.
+   on the deployed plan meanwhile. News mode **decided
+   automatic** 20 Dec 2026 17:20 WAT ("calendar provider when I
+   subscribe, fail-closed until then"); manual tick-box mode
+   rejected, not built. Until subscription + env + filter back
+   on, no news protection exists.
 4. Anthropic second opinion (optional): `ANTHROPIC_API_KEY`,
    `ANTHROPIC_MODEL`, `ANALYSIS_SECOND_PROVIDER`.
 5. Real-phone checks: PWA install, chart/theme on phone,
@@ -459,9 +461,12 @@ rule, placeholder Journal/Performance, dead env vars in
 audit report. Historical docs now carry superseded banners.
 `docs/ARCHITECTURE.md` was rewritten to the real system (page
 map, data flow, worker/lease, auth/proxy, theme, PWA, env
-catalogue, free-tier limits). News mode automatic-vs-manual is
-documented as decision pending, default automatic, manual mode
-specified and not built. Final counts run at R7: backend 745
+catalogue, free-tier limits). News mode was documented at R7
+as decision pending, default automatic; the owner then decided
+automatic on 20 Dec 2026 17:20 WAT ("calendar provider when I
+subscribe, fail-closed until then"), manual tick-box rejected
+and not built — recorded in `docs/NEWS_CALENDAR.md`. Final
+counts run at R7: backend 745
 passed + 16 skipped, frontend 196/196, `tsc` clean,
 `next build` passes. Phase R is complete in code and docs;
 remaining items are the owner's manual steps above.
