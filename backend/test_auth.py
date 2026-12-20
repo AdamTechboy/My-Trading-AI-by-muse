@@ -284,3 +284,59 @@ def test_password_hash_config_wins(client, monkeypatch):
     assert client.get("/auth/me").status_code == 200
     resp = _login(client, password=secrets.token_urlsafe(16))
     assert resp.status_code == 401
+
+
+def test_proxy_mode_cookie_attributes(client, monkeypatch):
+    """Phase R1 production shape: first-party cookie via /api proxy.
+
+    COOKIE_SECURE=true + COOKIE_SAMESITE=Lax must produce exactly
+    HttpOnly; Secure; SameSite=lax; Path=/ on login, the cookie
+    must authorise a protected call, and logout must clear it
+    with the same attributes (a mismatched Path/SameSite on clear
+    would leave the browser holding the old cookie).
+    """
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("COOKIE_SAMESITE", "Lax")
+    resp = _login(client)
+    assert resp.status_code == 200, resp.text
+    set_cookie = resp.headers.get("set-cookie", "")
+    lowered = set_cookie.lower()
+    assert f"{COOKIE_NAME}=" in set_cookie
+    assert "httponly" in lowered
+    assert "secure" in lowered
+    assert "samesite=lax" in lowered
+    assert "samesite=none" not in lowered
+    assert "path=/" in lowered
+    # TestClient speaks http://, so its jar rightly refuses to
+    # replay a Secure cookie; a browser on the HTTPS Vercel origin
+    # sends it. Replay the value verbatim to prove it authorises.
+    value = set_cookie.split(";", 1)[0].split("=", 1)[1]
+    headers = {"Cookie": f"{COOKIE_NAME}={value}"}
+    assert client.get("/auth/me", headers=headers).status_code == 200
+    resp = client.post("/auth/logout", headers=headers)
+    assert resp.status_code == 200, resp.text
+    cleared = resp.headers.get("set-cookie", "").lower()
+    assert "max-age=0" in cleared or "expires=" in cleared
+    assert "httponly" in cleared
+    assert "secure" in cleared
+    assert "samesite=lax" in cleared
+    assert "path=/" in cleared
+    assert client.get("/auth/me").status_code == 401
+    # The cleared (empty) cookie value must not authorise either.
+    assert (
+        client.get(
+            "/auth/me", headers={"Cookie": f"{COOKIE_NAME}="}
+        ).status_code
+        == 401
+    )
+
+
+def test_direct_mode_samesite_none_forces_secure(client, monkeypatch):
+    """Direct-API cross-origin mode still works: None forces Secure."""
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.setenv("COOKIE_SAMESITE", "None")
+    resp = _login(client)
+    assert resp.status_code == 200, resp.text
+    lowered = resp.headers.get("set-cookie", "").lower()
+    assert "samesite=none" in lowered
+    assert "secure" in lowered

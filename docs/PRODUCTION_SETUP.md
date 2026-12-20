@@ -63,13 +63,16 @@ Already present per the R0 audit (confirm, don't re-enter):
 `COOKIE_SECURE`, `CORS_ORIGINS`, `OPENAI_API_KEY`,
 `OPENAI_BASE_URL`, `OPENAI_VISION_MODEL`.
 
-Values to confirm for production (cross-origin Vercel frontend →
-Render backend, until Phase R1 makes cookies first-party):
+Values to confirm for production (Phase R1: browser → `/api/*`
+on the Vercel domain → Next.js rewrite proxy → Render backend;
+the session cookie is first-party):
 
 - `COOKIE_SECURE` = `true`
-- `COOKIE_SAMESITE` = `None`
-- `CORS_ORIGINS` = the exact Vercel frontend origin
-  (`https://my-trading-ai-by-muse-adamtechboy.vercel.app`)
+- `COOKIE_SAMESITE` = `Lax` (changed from `None` by R1)
+- `CORS_ORIGINS` = may stay as the Vercel origin
+  (`https://my-trading-ai-by-muse-adamtechboy.vercel.app`); it is
+  no longer needed for the deployed path, only for direct-API
+  mode. Leaving it set is harmless.
 
 Set when ready (app runs without them, features fail closed and
 say so): `AI_DAILY_COST_CAP` (recommended before real AI use),
@@ -119,6 +122,54 @@ AI-provider status with no secret values.
   monitor a live trade.
 - **Free Postgres expires** (section 1). Upgrade before day 30
   or the data is deleted after the grace period.
-- Until Phase R1 (first-party cookies via Vercel rewrites),
-  login depends on `COOKIE_SAMESITE=None` + `COOKIE_SECURE=true`
-  and can be blocked by Safari/Brave/strict Chrome.
+- Phase R1 (below) removes the third-party-cookie dependency;
+  until its env changes are applied and verified on a real
+  Safari/Brave device, that check stays open.
+
+## Phase R1 — first-party cookies via /api proxy (20 Dec 2026)
+
+Code: `frontend/next.config.mjs` rewrites `/api/:path*` to
+`BACKEND_ORIGIN` (server-only); `frontend/lib/api.ts` calls
+`/api/*` by default. Every API call (auth, analysis incl.
+multipart screenshot/multi-timeframe uploads, monitoring ticks,
+voice, scorecard, self-test, safety/kill-switch) goes through the
+one `request()` helper, so all of them use the proxy. No
+WebSocket/SSE exists in the frontend. The MT5 bridge fetch stays
+direct to the local bridge by design (D3, local-only). The PWA
+service worker already treats `/api/` as network-only (asserted
+in `lib/pwa.test.ts`); installability is unchanged.
+
+Env changes to apply (exact names/values; order matters):
+
+1. **Vercel** (frontend project → Settings → Environment
+   Variables, Production): add
+   `BACKEND_ORIGIN=https://my-trading-ai-by-muse.onrender.com`
+   (server-only — do NOT prefix with `NEXT_PUBLIC_`), and
+   **delete `NEXT_PUBLIC_API_URL` if present** (if it stays set,
+   the browser bypasses the proxy and cookies are third-party
+   again). Then redeploy. Note: a production build without
+   `BACKEND_ORIGIN` fails loudly by design — if the R1 push
+   auto-deploys before this var is set, that build fails and the
+   previous deployment stays live; set the var and redeploy.
+2. **Render** (backend → Environment): set
+   `COOKIE_SAMESITE=Lax` (was `None`), keep
+   `COOKIE_SECURE=true`. `CORS_ORIGINS` may stay unchanged.
+   Redeploy/restart the backend.
+3. Verify: open the frontend, log in, reload (session persists),
+   log out, confirm protected screens bounce to `/login`. Then
+   the real-device check: Safari (iPhone) and Brave login —
+   that is the proof R1 exists for; it cannot be done from CI.
+
+Local development: default needs nothing (proxy → 
+`http://localhost:8000`). Direct-API mode:
+`NEXT_PUBLIC_API_URL=http://localhost:8000` in
+`frontend/.env.local` bypasses the proxy (CORS applies).
+
+Limits through the proxy (honest): external rewrites on Vercel
+time out at ~120s — a sleeping free Render instance (~1 min
+wake) plus a slow analysis can approach that on the first call;
+retry once warm. Request bodies: treat ~4.5MB as the safe
+ceiling until verified live. Screen-monitor frames are 1280px
+JPEG q0.85 (typically a few hundred KB; multi-timeframe sends
+several, still normally well under the ceiling); a large
+user-uploaded PNG screenshot is the realistic way to hit it.

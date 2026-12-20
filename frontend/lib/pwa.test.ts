@@ -55,6 +55,17 @@ test("API and trading data are network-only, same-origin and cross-origin", () =
       url,
     );
   }
+  // Phase R1: the API is same-origin through the /api proxy —
+  // those paths must stay network-only, never cached.
+  for (const url of [
+    `${ORIGIN}/api/auth/me`,
+    `${ORIGIN}/api/analysis/screenshot`,
+    `${ORIGIN}/api/monitoring/sessions/1/tick`,
+    `${ORIGIN}/api/scorecard`,
+    `${ORIGIN}/api/health`,
+  ]) {
+    assert.equal(cacheDecision({ url, origin: ORIGIN }), "network-only", url);
+  }
   // Same-origin API deployment — every network-only prefix.
   for (const prefix of NETWORK_ONLY_PREFIXES) {
     assert.equal(

@@ -2181,6 +2181,23 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     decision is Techboy's), `DATABASE_URL` + health-check path on
     Render, deploy-live evidence, plan-survives-redeploy proof.
 
+21. **Phase R1 first-party cookies (20 Dec 2026).** R0 closed
+    (production green, plan survived redeploy, confirmed by
+    Techboy). R1 code done: Next.js rewrites `/api/:path*` →
+    server-only `BACKEND_ORIGIN`, api.ts defaults to `/api`
+    (`NEXT_PUBLIC_API_URL` = direct-API local-dev mode), cookie
+    `HttpOnly; Secure; SameSite=lax; Path=/` in production, CORS
+    kept for direct mode only, SW `/api/` network-only asserted
+    (cache `muse-ai-v2`), production build without
+    `BACKEND_ORIGIN` fails loudly. Evidence: backend 697+16,
+    frontend 168/168, tsc + next build pass, local e2e through
+    the proxy (login/protected/logout/401/multipart — see
+    `docs/FINAL_REPORT.md` R1 update). NOT done: Vercel
+    `BACKEND_ORIGIN` set + `NEXT_PUBLIC_API_URL` deleted +
+    redeploy; Render `COOKIE_SAMESITE=Lax` + redeploy; live
+    Safari/Brave login check on Techboy's device. Exact steps:
+    `docs/PRODUCTION_SETUP.md` Phase R1 section. R2 not started.
+
 ## Decisions log
 
 | # | Decision | Status |

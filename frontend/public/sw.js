@@ -21,7 +21,7 @@
  * the worker itself changes.
  */
 
-const CACHE_VERSION = "muse-ai-v1";
+const CACHE_VERSION = "muse-ai-v2";
 const STATIC_CACHE = CACHE_VERSION + "-static";
 const RUNTIME_CACHE = CACHE_VERSION + "-runtime";
 const OFFLINE_URL = "/offline.html";
@@ -34,9 +34,10 @@ const PRECACHE_URLS = [
   "/icons/maskable-512",
 ];
 
-// Same-origin prefixes that must NEVER be served from cache (the API
-// normally lives cross-origin, which is network-only below; these
-// cover a same-origin API deployment too). Keep in sync with
+// Same-origin prefixes that must NEVER be served from cache.
+// Since Phase R1 the API is same-origin through the /api proxy,
+// so "/api/" is the critical prefix; the bare backend prefixes
+// stay as defence in depth. Keep in sync with
 // NETWORK_ONLY_PREFIXES in lib/pwa.ts.
 const NETWORK_ONLY_PREFIXES = [
   "/api/",

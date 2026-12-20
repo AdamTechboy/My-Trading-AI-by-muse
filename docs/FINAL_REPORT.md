@@ -176,3 +176,51 @@ startup (`python -m migrate` manual alternative);
 database-plan decision, `DATABASE_URL` set on Render, health
 check path set, and a deploy of the new head showing **live**
 with login/self-test/plan-survives-redeploy evidence.
+
+## Phase R1 update (20 Dec 2026) — first-party cookies via /api proxy
+
+R0 closed first (production green: deploy `091f954d` live, /health
+database ok, login works, plan survived redeploy — confirmed by
+Techboy 20 Dec). R1 code (this commit): `frontend/next.config.mjs`
+rewrites `/api/:path*` → server-only `BACKEND_ORIGIN`;
+`lib/api.ts` defaults to the same-origin `/api` base
+(`NEXT_PUBLIC_API_URL` set = direct-API mode, local dev escape
+hatch). All API calls go through the one `request()` helper
+(auth, analysis + multipart uploads, monitoring, voice,
+scorecard, self-test, safety) — grep proof: the only other
+`fetch` in the frontend is the local MT5 bridge (D3). No
+WebSocket/SSE exists. Cookie in production becomes first-party:
+`HttpOnly; Secure; SameSite=lax; Path=/; Max-Age=2592000`
+(Lax over Strict: no state-changing GETs, JSON content-type
+blocks simple cross-site posts, Strict risks embedded-browser
+login loops). CORS stays for direct-API mode only. PWA service
+worker already treated `/api/` as network-only (now asserted
+explicitly; cache version bumped to `muse-ai-v2`).
+Production build without `BACKEND_ORIGIN` fails loudly — never
+silently localhost.
+
+Evidence: backend 697 passed + 16 skipped (695 baseline + 2 new
+cookie-attribute tests), frontend 168/168 (160 + 8 new
+proxy/base tests), `tsc` clean, `next build` passes. Local
+end-to-end (real backend + production frontend build,
+`BACKEND_ORIGIN=http://127.0.0.1:8000`, curl through
+`http://127.0.0.1:3100/api/*`): health 200, protected 401
+without cookie, login 200 with the Set-Cookie attributes above,
+`/api/auth/me` + `/api/strategies` 200 with cookie, logout 200
+clearing with matching attributes (`Max-Age=0`), protected 401
+after, wrong password 401 with no Set-Cookie, multipart
+screenshot upload through the proxy reaches the backend (401
+without cookie; 503 vision-unconfigured with cookie — no
+provider call made).
+
+**Not done:** env application + live proof. Parent/Techboy:
+Vercel add `BACKEND_ORIGIN=https://my-trading-ai-by-muse.onrender.com`,
+delete `NEXT_PUBLIC_API_URL` if present, redeploy; Render set
+`COOKIE_SAMESITE=Lax`, keep `COOKIE_SECURE=true`, redeploy.
+Then real-device Safari/Brave login check — the proof R1 exists
+for. Proxy limits: Vercel external-rewrite timeout ~120s
+(sleeping free Render + slow analysis can approach it on first
+call); treat ~4.5MB as the safe request-body ceiling until
+verified live (1280px JPEG frames are normally far under it; a
+large uploaded PNG is the realistic risk). Exact steps:
+`docs/PRODUCTION_SETUP.md` Phase R1 section.

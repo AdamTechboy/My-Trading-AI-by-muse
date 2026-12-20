@@ -30,25 +30,32 @@ How it works
 Cookie attributes
 -----------------
 * ``HttpOnly`` always; ``Secure`` and ``SameSite`` come from the
-  environment so local development and production can differ:
-  local defaults are ``Secure=false`` and ``SameSite=Lax`` (the
-  frontend on ``localhost:3000`` calls the backend on
-  ``localhost:8000`` over plain HTTP). Production — the Vercel
-  frontend calling the Render backend cross-origin over HTTPS —
-  needs ``COOKIE_SECURE=true`` and ``COOKIE_SAMESITE=None`` (browsers
-  reject ``SameSite=None`` without ``Secure``; when ``None`` is
-  requested the code forces ``Secure`` on).
+  environment so local development and production can differ.
+  Since Phase R1 the browser calls ``/api/*`` on the frontend's
+  own origin and Next.js rewrites proxy to this backend, so the
+  cookie is FIRST-PARTY in production too: ``COOKIE_SECURE=true``
+  + ``COOKIE_SAMESITE=Lax`` (Lax, not Strict: Strict gains little
+  here — no state-changing GETs, JSON content-type blocks simple
+  cross-site form posts — and risks login loops in embedded
+  browsers/PWA launches). Local defaults stay ``Secure=false`` +
+  ``Lax`` over plain HTTP. ``SameSite=None`` remains supported
+  only for direct-API mode (browser calling this backend
+  cross-origin, e.g. local dev with NEXT_PUBLIC_API_URL set);
+  browsers reject ``None`` without ``Secure``, so the code forces
+  ``Secure`` on in that case.
 * ``COOKIE_MAX_AGE_SECONDS`` overrides the 30-day session length
   (operator knob; also used by the expiry test).
 
 Why there is no middleware or token in the frontend
 ---------------------------------------------------
-The session cookie is set on the backend's origin (Render in
-production), so the frontend's origin (Vercel) never sees it and
-Next.js middleware cannot check it. The frontend therefore guards
-itself client-side: the app shell calls ``GET /auth/me`` on mount
-and ``lib/api.ts`` redirects to ``/login`` on any 401. See
-``frontend/app/page.tsx`` and ``frontend/lib/api.ts``.
+Before Phase R1 the cookie was set on the backend's origin
+(Render), invisible to the frontend origin (Vercel). Since R1
+the /api proxy makes it first-party on the frontend origin, so
+middleware COULD check it — but the guard deliberately stays
+client-side (app shell calls ``GET /api/auth/me`` on mount,
+``lib/api.ts`` redirects to ``/login`` on any 401): one guard
+shape that also works in direct-API local dev, and no behaviour
+change bundled into R1. See ``frontend/app/page.tsx``.
 """
 
 import hashlib
@@ -133,9 +140,10 @@ def session_cookie_params() -> dict:
     """Secure / SameSite attributes for the session cookie.
 
     Defaults suit local development (plain HTTP, Lax). Production
-    sets COOKIE_SECURE=true + COOKIE_SAMESITE=None for the
-    cross-origin Vercel -> Render setup. SameSite=None without
-    Secure is rejected by browsers, so it forces Secure on.
+    (Phase R1 /api proxy, first-party cookie) sets
+    COOKIE_SECURE=true + COOKIE_SAMESITE=Lax. SameSite=None is
+    only for direct-API cross-origin mode; without Secure it is
+    rejected by browsers, so it forces Secure on.
     """
     secure = os.environ.get("COOKIE_SECURE", "").strip().lower() == "true"
     samesite = os.environ.get("COOKIE_SAMESITE", "Lax").strip().lower()

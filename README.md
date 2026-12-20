@@ -571,11 +571,14 @@ npm run dev
 ```
 
 Then open http://localhost:3000. The Analyse, Strategy, Risk calc,
-Trade plans and Monitoring tabs call the backend at
-`NEXT_PUBLIC_API_URL` (default `http://localhost:8000`); if the
+Trade plans and Monitoring tabs call `/api/*` on the frontend's own
+origin, proxied by Next.js rewrites to the backend (Phase R1,
+first-party cookies; `BACKEND_ORIGIN`, default
+`http://localhost:8000` in dev, required in production). If the
 backend is not running they show a clear on-screen message instead
-of crashing. Set the URL in `frontend/.env.local` for any other
-environment. The Analyse tab needs the backend's vision provider
+of crashing. Direct-API local dev: set
+`NEXT_PUBLIC_API_URL=http://localhost:8000` in `frontend/.env.local`
+to bypass the proxy (see `frontend/README.md`). The Analyse tab needs the backend's vision provider
 configured (see above) — without `OPENAI_API_KEY` it says so plainly
 instead of showing a verdict. The Monitoring tab works with the
 simulated feed out of the box; live mode needs `FEED_API_KEY` on the

@@ -28,16 +28,31 @@ If the backend is not reachable, the tabs show a clear on-screen
 message with the backend URL and the command to start it. They do not
 crash.
 
-## Backend URL
+## Backend URL — /api proxy (Phase R1, first-party cookies)
 
-Set `NEXT_PUBLIC_API_URL` in `.env.local` to point at the backend:
+By default the browser calls `/api/*` on this app's own origin and
+Next.js rewrites (`next.config.mjs`) proxy to the backend, so the
+session cookie is first-party and `SameSite=Lax` works in
+production (Safari/Brave/strict-Chrome third-party-cookie blocking
+no longer breaks login).
 
-```bash
-NEXT_PUBLIC_API_URL=http://localhost:8000
-```
+- **Production (Vercel):** set server-only
+  `BACKEND_ORIGIN=https://my-trading-ai-by-muse.onrender.com` and
+  leave `NEXT_PUBLIC_API_URL` **unset** (if set, the browser
+  bypasses the proxy and cookies are third-party again). A
+  production build/start without `BACKEND_ORIGIN` fails with a
+  clear error — it never silently proxies to localhost.
+- **Local dev (default):** nothing to set; the rewrite proxies to
+  `http://localhost:8000` (override with `BACKEND_ORIGIN`).
+- **Direct-API mode (local dev escape hatch):** set
+  `NEXT_PUBLIC_API_URL=http://localhost:8000` in `.env.local` and
+  the browser calls the backend cross-origin as before R1
+  (backend CORS applies; over HTTPS that mode needs
+  `COOKIE_SAMESITE=None`).
 
-It defaults to `http://localhost:8000` when unset. Never put secrets
-in this frontend — API keys stay on the server.
+Never put secrets in this frontend — API keys stay on the server.
+`BACKEND_ORIGIN` is not a secret, but it is server-only by design:
+that is what makes the cookie first-party.
 
 ## What is here
 

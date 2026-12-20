@@ -671,10 +671,14 @@ the app displays — no predicted win rate anywhere. Full rules:
 
 ### CORS
 
-The frontend runs on `http://localhost:3000` in dev and calls this
-API from the browser, so CORS allows that origin by default. Override
-with the `CORS_ORIGINS` environment variable (comma-separated) in
-production.
+Since Phase R1 the deployed browser path is same-origin: the
+browser calls `/api/*` on the Vercel domain and Next.js rewrites
+proxy to this backend (`BACKEND_ORIGIN` on Vercel), so the session
+cookie is first-party (`COOKIE_SECURE=true`, `COOKIE_SAMESITE=Lax`
+in production) and CORS is not needed for the deployed path. CORS
+stays for direct-API local dev (browser on `http://localhost:3000`
+calling `localhost:8000`, or `NEXT_PUBLIC_API_URL` set); override
+allowed origins with `CORS_ORIGINS` (comma-separated).
 
 ### Broker integration (read-only)
 
@@ -864,8 +868,8 @@ Postgres via `DATABASE_URL` is the only persistence — see
 | `APP_PASSWORD` | — (required for login) | Single-user password (or set `APP_PASSWORD_HASH` instead) |
 | `APP_PASSWORD_HASH` | — (preferred) | SHA-256 hex of the password; wins over `APP_PASSWORD` when set |
 | `APP_COOKIE_SECRET` | — (required for login) | Long random secret that signs the session cookie |
-| `COOKIE_SECURE` | `false` | `true` in production (HTTPS, cross-origin) |
-| `COOKIE_SAMESITE` | `Lax` | `None` in production (Vercel → Render); forces `Secure` on |
+| `COOKIE_SECURE` | `false` | `true` in production (HTTPS; first-party via the R1 /api proxy) |
+| `COOKIE_SAMESITE` | `Lax` | `Lax` in production (R1 first-party proxy); `None` only for direct-API cross-origin mode, forces `Secure` on |
 | `COOKIE_MAX_AGE_SECONDS` | `2592000` (30 days) | Session length in seconds |
 
 All values in `.env.example` are placeholders. This repository

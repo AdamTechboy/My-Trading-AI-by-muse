@@ -5,14 +5,33 @@
 // position size, or risk-to-reward. The frontend only displays what
 // the backend returns.
 //
-// The backend URL comes from NEXT_PUBLIC_API_URL and defaults to the
-// local dev server. Set it in .env.local for any other environment:
+// Phase R1 — first-party cookies: by default the browser calls
+// /api/* on this app's own origin and Next.js rewrites proxy to
+// the backend (see frontend/next.config.mjs, BACKEND_ORIGIN). The
+// session cookie is first-party, so Safari/Brave/strict-Chrome
+// third-party-cookie blocking cannot break login and
+// SameSite=Lax works in production.
+//
+// Direct-API mode (local development escape hatch): set
+// NEXT_PUBLIC_API_URL to the backend origin and the browser calls
+// it cross-origin exactly as before R1 (backend CORS +
+// COOKIE_SAMESITE=None needed in that mode over HTTPS):
 //   NEXT_PUBLIC_API_URL=http://localhost:8000
+// In production on Vercel NEXT_PUBLIC_API_URL must be UNSET — if
+// it is set, the browser bypasses the proxy and cookies are
+// third-party again.
 
 import type { SelfTestResult } from "./self-test";
 
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+/** Resolve the API base: explicit direct mode, else the /api proxy. */
+export function resolveApiBase(
+  nextPublicApiUrl: string | undefined
+): string {
+  const direct = (nextPublicApiUrl ?? "").trim().replace(/\/+$/, "");
+  return direct || "/api";
+}
+
+export const API_URL = resolveApiBase(process.env.NEXT_PUBLIC_API_URL);
 
 export interface TradingPlan {
   id: string;
@@ -239,16 +258,21 @@ async function request<T>(
   const isForm = fetchOptions?.body instanceof FormData;
   try {
     res = await fetch(`${API_URL}${path}`, {
-      // The session lives in a signed httpOnly cookie set by the
-      // backend. It must travel on every call, including
-      // cross-origin (Vercel frontend -> Render backend).
+      // The session lives in a signed httpOnly cookie. Through the
+      // /api proxy it is first-party (set on this origin); in
+      // direct-API mode it is cross-origin. Either way it must
+      // travel on every call.
       credentials: "include",
       ...(isForm ? {} : { headers: { "Content-Type": "application/json" } }),
       ...fetchOptions,
     });
   } catch {
     throw new ApiError(
-      `Backend unreachable at ${API_URL}. Start it with: cd backend && uvicorn main:app --reload`
+      API_URL === "/api"
+        ? "Backend unreachable via the /api proxy. Check BACKEND_ORIGIN " +
+            "and that the backend is running (locally: cd backend && " +
+            "uvicorn main:app --reload)."
+        : `Backend unreachable at ${API_URL}. Start it with: cd backend && uvicorn main:app --reload`
     );
   }
   if (res.status === 401 && !noAuthRedirect && typeof window !== "undefined") {

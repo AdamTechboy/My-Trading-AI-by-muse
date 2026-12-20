@@ -56,10 +56,12 @@ export function buildManifest() {
 // Service-worker cache rules (mirrored in public/sw.js)
 // ---------------------------------------------------------------------
 
-// Same-origin paths that must NEVER be served from cache. The API
-// normally lives on another origin (Render / localhost:8000), which is
-// network-only by the cross-origin rule; these prefixes cover a
-// same-origin API deployment too.
+// Same-origin paths that must NEVER be served from cache. Since
+// Phase R1 the API is same-origin through the /api proxy
+// (next.config.mjs rewrites), so "/api/" is the critical prefix;
+// the bare backend prefixes stay as defence in depth, and a
+// direct-API-mode backend on another origin is network-only by
+// the cross-origin rule below.
 export const NETWORK_ONLY_PREFIXES = [
   "/api/",
   "/auth/",

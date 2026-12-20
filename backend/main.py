@@ -217,9 +217,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# The frontend (Next.js, localhost:3000 in dev) calls this API from the
-# browser, so CORS must allow it. Restrict in production via the
-# CORS_ORIGINS environment variable (comma-separated).
+# CORS: since Phase R1 the deployed browser path is same-origin
+# (/api/* on the Vercel domain, proxied by Next.js rewrites), so
+# CORS is NOT needed for production login/API calls. It stays for
+# direct-API mode (local dev browser -> localhost:8000, or
+# NEXT_PUBLIC_API_URL set). Restrict via CORS_ORIGINS
+# (comma-separated); keep the Vercel origin listed only if direct
+# mode is ever used against production.
 _cors_origins = [
     o.strip()
     for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
@@ -572,9 +576,11 @@ def health(
 # (30 days) gates every API route except /health and these /auth/*
 # endpoints. The password and the cookie signing secret are server
 # environment variables only (APP_PASSWORD / APP_PASSWORD_HASH and
-# APP_COOKIE_SECRET) — never in the repo, never in the client. The
-# cookie is set on the backend's origin, so the frontend guards
-# itself client-side via GET /auth/me (see frontend/app/page.tsx).
+# APP_COOKIE_SECRET) — never in the repo, never in the client.
+# Phase R1: through the /api proxy the cookie is first-party on
+# the frontend origin (Path=/, SameSite=Lax, Secure in prod); the
+# frontend still guards itself client-side via GET /api/auth/me
+# (see frontend/app/page.tsx).
 # Login is 503 when the server is not configured, so a missing
 # password can never be "logged in" around.
 
