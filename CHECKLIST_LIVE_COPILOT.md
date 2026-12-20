@@ -2198,6 +2198,34 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     Safari/Brave login check on Techboy's device. Exact steps:
     `docs/PRODUCTION_SETUP.md` Phase R1 section. R2 not started.
 
+22. **Phase R2 router split (20 Dec 2026).** R1 closed first
+    (Vercel redeploy Ready/Production, Render COOKIE_SAMESITE=Lax
+    live, /api/health 200 through proxy; phone login retest pending
+    in parallel, untouched by R2). main.py 4,717 -> 154 lines
+    (app creation, CORS/docs-gate middleware, lifespan, router
+    wiring only). Domain routers in backend/routers/ (auth, safety
+    incl. risk calculator, plans = strategies + trade-plans,
+    analysis incl. structure endpoint + AI usage, sessions incl.
+    notifications, feed incl. read-only broker desk, news, journal,
+    performance, scorecard, backtest, voice, selftest, health —
+    every listed domain had routes; none invented). Shared deps +
+    store singletons in backend/deps.py (same function objects,
+    re-exported from main so test dependency_overrides keyed on
+    main.get_* are unchanged). Thin service layer in
+    backend/services/ only where orchestration is real
+    (analysis, scorecard, session, voice — session logic callable
+    without HTTP for R3); CRUD routers call stores directly, no
+    pass-through wrappers. Proof of no behaviour change: route
+    inventory (method+path+name, 68 entries incl. docs routes)
+    identical before/after in the same order; every non-blank line
+    of the old main.py body present verbatim in the new modules
+    (only @app. -> @router. decorator receivers changed); backend
+    697 passed + 16 skipped (baseline exact, zero test files
+    changed), frontend 168/168 untouched, tsc + next build pass.
+    NOT done: Render redeploy of this head + /health verify
+    (parent), Techboy phone login retest (R1 carry-over). R3 not
+    started.
+
 ## Decisions log
 
 | # | Decision | Status |

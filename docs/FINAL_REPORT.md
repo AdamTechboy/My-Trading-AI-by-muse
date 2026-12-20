@@ -224,3 +224,44 @@ call); treat ~4.5MB as the safe request-body ceiling until
 verified live (1280px JPEG frames are normally far under it; a
 large uploaded PNG is the realistic risk). Exact steps:
 `docs/PRODUCTION_SETUP.md` Phase R1 section.
+
+## Phase R2 update (20 Dec 2026) — backend router split, no behaviour change
+
+R1 closed first (Vercel redeploy Ready/Production confirmed by
+Techboy's screenshot, Render `COOKIE_SAMESITE=Lax` + redeploy live,
+`/api/health` HTTP 200 through the proxy, Render `/health` database
+ok; his phone login retest pending in parallel — R2 touches no
+cookie/CORS/proxy behaviour). R2 splits the 4,717-line `backend/main.py`
+into: `main.py` 154 lines (app creation, middleware, lifespan, router
+wiring in original route-table order); `backend/deps.py` (359 lines —
+shared dependencies + process-wide store singletons, same function
+objects re-exported from `main` so test `dependency_overrides` keyed
+on `main.get_*` work unchanged); `backend/routers/` by domain — auth,
+safety (incl. the risk calculator), plans (strategies + trade-plans),
+analysis (incl. structure endpoint + AI usage), sessions (incl.
+notifications), feed (incl. read-only broker desk), news, journal,
+performance, scorecard, backtest, voice, selftest, health (every
+listed domain had routes; no empty routers invented; domains holding
+two router objects are included at their original route-table
+positions); `backend/services/` thin service layer only where
+orchestration is real — analysis (structure/context/vision/second
+opinion/ensemble), scorecard (capture/resolution), session (journal
+close, plan<->session sync — callable without HTTP, ready for the R3
+worker), voice (context/action/turn). CRUD routers (plans, journal,
+performance, backtest, news, feed, health, auth, safety) call their
+store/repository directly; wrapping those would be pass-through
+theatre.
+
+Evidence of no behaviour change: route inventory (method+path+name,
+68 entries including docs routes) captured before and after — diff
+identical, same order; mechanical extraction proof — all 4,088
+non-blank lines of the old main.py body are present verbatim in the
+new modules, the only edits being `@app.` -> `@router.` decorator
+receivers plus generated import headers/docstrings; backend pytest
+697 passed + 16 skipped (exact R1 baseline, zero test files changed —
+not even imports); frontend 168/168 untouched, `tsc` clean,
+`next build` passes.
+
+**Not done:** Render redeploy of this head + `/health` verification
+(parent, after push); Techboy's R1 phone login retest still pending.
+R3 (server-side session worker) not started.
