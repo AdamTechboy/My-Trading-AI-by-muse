@@ -7,15 +7,17 @@
 #
 # The Postgres database is deliberately NOT declared here: a
 # Blueprint sync could create a database (and, on a paid plan,
-# start billing) without an explicit decision. Create the
-# database manually (free vs paid is Techboy's call — see
-# docs/PRODUCTION_SETUP.md) and paste its INTERNAL connection
-# string into DATABASE_URL in the dashboard.
+# start billing) without an explicit decision. Production
+# DATABASE_URL points at Supabase free Postgres via the SESSION
+# pooler (port 5432, sslmode=require) — Postgres wire protocol
+# only, no Supabase client or keys in code. Never use the
+# transaction pooler (6543): it breaks advisory locks.
 #
 # Plan stays "free" to match the current service — no silent
 # upgrade. Note: the free instance sleeps after ~15 minutes idle
-# (~1 minute wake); Phase R3's always-on session worker will need
-# a paid instance.
+# (~1 minute wake); the Phase R3 session worker pauses while the
+# instance sleeps. Always-on needs a paid instance (~$7/mo),
+# which is the owner's money decision, not a silent upgrade.
 
 services:
   - type: web
@@ -126,4 +128,12 @@ services:
       - key: PAPER_ACCOUNT_BALANCE
         sync: false
       - key: NOTIFY_WEBHOOK_URL
+        sync: false
+      - key: SESSION_WORKER_ENABLED
+        sync: false
+      - key: SESSION_WORKER_TICK_SECONDS
+        sync: false
+      - key: SESSION_WORKER_ANALYSIS_THROTTLE_SECONDS
+        sync: false
+      - key: ENVIRONMENT
         sync: false

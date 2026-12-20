@@ -35,7 +35,7 @@ tell the same story:
 ## Kill switch
 
 - Env `TRADING_KILL_SWITCH=true` forces STOP_TRADING regardless of UI.
-- UI toggle (Monitoring tab) persists in Postgres `app_meta`
+- UI toggle (Settings / cockpit) persists in Postgres `app_meta`
   (`SafetyStore`) — restart never silently re-enables trading.
 - Blocks ENTER and GET_READY (analysis → `STOP_TRADING`, monitoring
   setup → WATCHING with STOP TRADING instruction, confirm-entry /

@@ -6,11 +6,35 @@ the active plan, and keeps watching live: WAIT → GET READY → BUY/SELL NOW �
 HOLD → MOVE STOP → TAKE PARTIAL → EXIT, and STOP TRADING at daily limits.
 **The AI never places trades. The user decides and clicks.**
 
-Stack: Next.js 15 + TypeScript frontend, FastAPI + Python backend,
-Postgres persistence via `DATABASE_URL` (Step 1 — JSON stores replaced,
-Supabase removed), OANDA practice + OpenAI/Anthropic via server env vars.
-Extend the existing codebase. Do not rewrite from scratch. No placeholder
-pages. Final report: `docs/FINAL_REPORT.md` (20 Dec 2026).
+Stack (Phase R close, 20 Dec 2026): Next.js 15 + TypeScript frontend
+on Vercel (first-party `/api` proxy), FastAPI backend on Render free,
+Postgres via `DATABASE_URL` only — Supabase free Postgres through the
+session pooler, no Supabase client/keys in code. OANDA and calendar
+are unconfigured in production; OpenAI is configured but credits are
+exhausted; Anthropic is not set. Final report:
+`docs/FINAL_REPORT.md`. Architecture: `docs/ARCHITECTURE.md`.
+
+## Final state (Phase R7, 20 Dec 2026) — supersedes stale items below
+
+Phase R0–R7 complete in code and docs. Heads: R0 `091f954d`,
+R1 `1d29a526`, R2 `ebae8260`, R3 `c180501a`, R4 `08c6019c`,
+R5 `47722463`, R6 `cb119c12`, theme `75bcb159`, R7 this commit.
+Final counts run at R7: backend 745 passed + 16 skipped,
+frontend 196/196, `tsc` clean, `next build` passes. Production
+live at $0; `/health` database ok, feed/calendar unconfigured;
+login/logout phone-verified; production plan survived redeploy;
+worker-start log verified. Items below that say "not started",
+"deploy after push", "retest pending" or file R0–R6/theme under
+"Not done" are historical records of their moment and are closed
+by this section. What remains is owner manual work only: OpenAI
+credits + `AI_DAILY_COST_CAP` before next run; OANDA keys +
+live-practice checklist; calendar subscription + `news_filter`
+back on + news-mode decision (automatic default vs manual,
+pending); Anthropic optional; real-phone PWA/chart/theme checks;
+Supabase dashboard checks; revoke Render/Supabase setup tokens;
+workflow trigger line via GitHub UI; legacy JSON deletion after
+Postgres import verification; voice audio object storage. Exact
+steps: `docs/PRODUCTION_SETUP.md`.
 
 ## How to use this checklist
 
@@ -2332,3 +2356,21 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
 | D4 | Voice = browser Web Speech API (Chrome/Edge) + existing server voice | Noted |
 | D5 | Sync local tree to remote head 243bca6 before building | Step 0 |
 | D6 | Persistence: Postgres via `DATABASE_URL` only vs PR #1 Supabase | Decided 11 Dec 2026 — delete PR #1 Supabase files, Postgres stays; generic CI workflow kept as-is |
+
+| D7 | Production hosting: paid Render vs Muse-alone Space vs free path | Decided 20 Dec 2026 — free path: Supabase Postgres-only `DATABASE_URL` + Render free; owner cannot afford upgrade now |
+| D8 | Phase order vs redesign first | Decided 20 Dec 2026 — keep Phase R order, redesign in R5 including bottom navigation + stripped text |
+| D9 | News mode automatic vs manual calendar tick | **Pending** — default automatic; manual specified in `docs/NEWS_CALENDAR.md`, not built |
+| D10 | Theme default | Dark/light/system, default follows phone system (built 20 Dec 2026, head `75bcb159`) |
+
+## Phase R7 close (20 Dec 2026)
+
+✅ Documentation truth pass done: ARCHITECTURE rewritten to the
+real system; false claims removed (WebRTC, order placement, JSON
+stores, tab UI, Render Postgres runbook, stale trailing rule);
+historical docs bannered superseded; FINAL_REPORT and this
+checklist brought to final state; `render.yaml` declares
+`SESSION_WORKER_*` + `ENVIRONMENT`; `.env.example` dead vars
+removed. News-mode decision documented as pending. Backend 745
+passed + 16 skipped, frontend 196/196, `tsc` clean, build
+passes — all run at R7. Remaining: owner manual steps in the
+Final state section above.

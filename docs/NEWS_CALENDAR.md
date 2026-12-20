@@ -104,7 +104,7 @@ monitoring loop therefore never hammers the provider per tick.
   WAIT while blocked.
 - `GET /news/events?instrument=EUR/USD` — status, blackout
   event, upcoming events (UTC), plan window; feeds the
-  Monitoring panel.
+  cockpit Live segment.
 
 ## Unlocking live data (user-side)
 
@@ -117,3 +117,27 @@ monitoring loop therefore never hammers the provider per tick.
    `status: "ok"` (or `"blackout"`) with real upcoming events;
    compare one event time against the provider's calendar.
    Until that check passes, live calendar data stays Not done.
+
+## News mode — decision pending (Phase R, 20 Dec 2026)
+
+Two separate things, do not conflate them:
+
+- **Recorded 11 Dec 2026:** no calendar subscription yet;
+  `news_filter=off` on the owner's plan, so entries run with no
+  news protection by conscious choice until he subscribes.
+  Applying that setting on the deployed plan is still an open
+  manual step.
+- **Pending:** per-plan news mode, automatic (calendar provider,
+  the documented default) vs manual (trader ticks "I checked the
+  economic calendar" before ENTER shows). The owner has not yet
+  chosen. Manual mode is specified here and ready to build, but
+  is **not built**; automatic remains the default. Once a calendar
+  is configured the UI must say plainly which mode is active.
+
+Manual-mode spec (build only on the owner's decision): per-plan
+`news_mode` field (`automatic` default | `manual`); in manual mode
+with no calendar provider, ENTER is withheld until the trader
+ticks the calendar-check confirmation for that session/setup; the
+tick is recorded with a timestamp on the analysis/session; guards
+still veto; the cockpit banner states "News: manual check" vs
+"News: automatic calendar" vs "News: off — no protection".

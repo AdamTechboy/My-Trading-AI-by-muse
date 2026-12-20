@@ -78,7 +78,7 @@ and on demand via `POST /scorecard/resolve` — with no body it
 uses OANDA candles fetched server-side (`candles_from`, from the
 call timestamp, so old calls still resolve); with
 `candles_json` it uses MT5 bridge candles the browser fetched
-(the backend cannot reach the bridge). The Scorecard tab does
+(the backend cannot reach the bridge). The Review route scorecard does
 the bridge fetch automatically when a bridge URL is configured.
 Bridge history counts as complete only when the payload starts
 at or before the call.
@@ -123,8 +123,10 @@ at or before the call.
 
 ## Live status
 
-Built and fixture-tested. Live resolution in production is
-**unproven** until `DATABASE_URL` and the OANDA env vars
-(`OANDA_API_KEY`, `OANDA_ACCOUNT_ID`) are set on Render — or the
-MT5 bridge is running locally with its URL configured — and a
-real ENTER call has been seen to resolve on the Scorecard tab.
+Built and fixture-tested. `DATABASE_URL` is set in production
+(20 Dec 2026, R0). Live resolution is still **unproven** until the
+OANDA env vars (`OANDA_API_KEY`, `OANDA_ACCOUNT_ID`) are set on
+Render — or the MT5 bridge is running locally — and a real ENTER
+call has been seen to resolve in Review. OpenAI credits are also
+exhausted (429, 20 Dec 2026), so no live ENTER can be produced
+until credits are added and `AI_DAILY_COST_CAP` is set.

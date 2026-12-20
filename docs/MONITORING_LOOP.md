@@ -1,8 +1,18 @@
 # Monitoring Loop
 
-The assistant does not give one answer and stop. It watches continuously
-and instructs the trader through the whole life of a setup: wait for it,
-confirm it, enter it, manage it, exit it.
+The assistant does not give one answer and stop. It instructs the
+trader through the whole life of a setup: wait for it, confirm it,
+enter it, manage it, exit it.
+
+Since Phase R3 the loop is driven server-side by the session worker
+(`docs/SESSION_WORKER.md`), not by a browser timer: sessions advance
+tab-closed from server candles, events stream over SSE with a
+polling fallback, and frames arrive through the idempotent
+`POST /monitoring/sessions/{id}/frame` (the old tick route is a
+deprecated wrapper). Honest limits: with no feed configured the
+worker records `waiting_no_feed` and fabricates nothing (current
+production state), and on Render free the worker pauses while the
+instance sleeps after ~15 minutes idle.
 
 ## States
 

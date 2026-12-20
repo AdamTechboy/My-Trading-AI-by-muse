@@ -132,7 +132,7 @@ Deprecated wrappers, delegating to the same services until removed:
 `Deprecation: true` header) and session-bound
 `POST /analysis/screenshot` / `/analysis/multi-timeframe`
 (`Deprecation: true` header when `monitoring_session_id` is given;
-standalone Analyse-tab use remains supported).
+standalone Analyse-segment use in /cockpit remains supported).
 
 ## SSE
 
@@ -146,7 +146,7 @@ instructions). `?snapshot_only=true` returns snapshot + heartbeat
 and closes (connectivity probe).
 
 The service worker treats `/api/` as network-only, so the stream is
-never cached. The Monitoring tab subscribes with EventSource and
+never cached. The Live segment in /cockpit subscribes with EventSource and
 falls back to 5-second polling reads if SSE errors; polling only
 reads server state, it never drives ticks. The screen-share timer
 now only paces optional frame capture.

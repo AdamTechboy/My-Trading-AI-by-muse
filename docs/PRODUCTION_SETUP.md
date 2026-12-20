@@ -1,175 +1,112 @@
-# Production setup — Trading AI backend on Render (Phase R0)
+# Production setup — Trading AI (Phase R close, 20 Dec 2026)
 
-Written 20 Dec 2026 after the R0 audit found every deploy since
-Step 1 failing with `update_failed`. Proven cause from the Render
-log: the backend refuses to start in production without
-`DATABASE_URL` (correct behaviour — it must never start empty and
-silently lose the journal), and production had no database. This
-doc is the exact, ordered fix. Phone-friendly: every step is a
-dashboard tap; no secret value ever goes in chat or in the repo.
+Current production, live at $0. This is the runbook for the
+system as deployed, not a from-scratch plan. History: the R0
+audit found every Render deploy since Step 1 failing
+`update_failed` because `DATABASE_URL` was never set and the
+backend refuses to start in production without it; that was fixed
+20 Dec 2026 and a production plan survived a redeploy.
 
-Current service: `My-Trading-AI-by-muse` (free plan, Docker,
-root directory `backend/`, region Frankfurt),
-https://my-trading-ai-by-muse.onrender.com
+## Topology
 
-## 1. Create the Postgres database (decision first)
+```text
+Vercel frontend (my-trading-ai-by-muse.vercel.app)
+  /api/* rewrite → BACKEND_ORIGIN
+Render free backend (Docker, rootDir backend, Frankfurt, /health)
+  DATABASE_URL → Supabase free Postgres, session pooler :5432
+```
 
-Render dashboard → **New +** → **PostgreSQL** → same region as the
-web service (**Frankfurt** — internal connection only works
-within one region) → name e.g. `trading-ai-db`.
+## Backend (Render)
 
-**Free vs paid — decide with eyes open:**
+- Service: Docker, rootDir `backend`, plan free, region
+  Frankfurt, health check path `/health`, auto-deploy on commit
+  to `main`. Blueprint: `render.yaml` — every env var
+  `sync: false` (names only), database deliberately **not**
+  declared so a Blueprint sync cannot create or bill one.
+- Required env: `DATABASE_URL`, `APP_PASSWORD_HASH` (or
+  `APP_PASSWORD`), `APP_COOKIE_SECRET`, `COOKIE_SECURE=true`,
+  `COOKIE_SAMESITE=Lax`, `OPENAI_API_KEY`, `OPENAI_VISION_MODEL`.
+  Full catalogue: `docs/ARCHITECTURE.md`.
+- `DATABASE_URL` must be the Supabase **session pooler**
+  (`aws-0-<region>.pooler.supabase.com:5432`, user
+  `postgres.<project-ref>`, `sslmode=require`). Never the
+  transaction pooler (6543): it breaks the session-level advisory
+  locks used by migrations (727272) and the session-worker lease
+  (727273). Supabase is a Postgres host only — no Supabase client
+  or keys in code, and leftover `REQUIRE_SUPABASE` /
+  `SUPABASE_URL` / `SUPABASE_SECRET_KEY` variables must not be
+  re-added (they were deleted from Render 20 Dec 2026).
+- Migrations run automatically at startup; manual run:
+  `cd backend && python -m migrate`.
+- Verify after any deploy: deploy status live, then
+  `GET /health` — expect `database: ok`, `auth: configured`;
+  `feed`/`calendar` stay `unconfigured` until their keys exist.
+  Worker proof in logs:
+  `session_worker started interval=15s analysis_throttle=120s`.
 
-- **Free:** $0, but the database **expires 30 days after
-  creation** and is **deleted after a further 14-day grace
-  period** if not upgraded. Your plans, journal and scorecard
-  would be deleted with it. Fine for a first green deploy and
-  testing; not fine as the permanent home of your trading record.
-- **Smallest paid:** about **$6/month**, no expiry. This is the
-  right choice once the app holds real journal data.
+## Frontend (Vercel)
 
-Either way, the steps below are identical; upgrading later keeps
-the same database.
+- Project root `frontend`. Env: `BACKEND_ORIGIN=https://<render-service>.onrender.com`
+  (Production, server-only). Build/start fails loudly without it.
+- `NEXT_PUBLIC_API_URL` must be **unset**. If it is set, the
+  browser bypasses the `/api` proxy, calls Render cross-origin,
+  and logout does not stick under `SameSite=Lax` (observed live
+  20 Dec 2026; deleting it and redeploying fixed logout, then
+  phone-verified).
+- Redeploy after env changes; adding a variable does not deploy
+  by itself. Verify `/api/health` on the Vercel domain returns
+  200 and the deployed bundle contains no backend hostname.
 
-## 2. Set DATABASE_URL
+## Free-tier limits (documented, not hidden)
 
-1. Open the new database → **Connections** → copy the
-   **Internal Database URL** (not External — internal is faster,
-   free of egress charges, and only reachable inside Render).
-2. Open the web service → **Environment** → **Add Environment
-   Variable**: key `DATABASE_URL`, value = paste the internal URL.
-3. Never paste this value in chat, screenshots, or the repo.
+- Render free sleeps after ~15 minutes idle (~1 minute wake);
+  the session worker pauses while asleep. Always-on is a paid
+  instance (~$7/mo) — the owner's money decision.
+- Supabase free: 500 MB, no automatic backups, pauses after
+  ~a week of low activity (one-click resume).
+- Vercel rewrite timeout ~120 s and ~4.5 MB safe body ceiling;
+  cold wake + slow analysis can approach the timeout on the
+  first call. SSE through the rewrite is unproven live; the
+  frontend falls back to polling.
 
-Migrations (`backend/migrations/*.sql`) run **automatically at
-startup**, idempotently, under a Postgres advisory lock — no SQL
-to paste by hand. Manual alternative if ever needed, from a
-Render shell or locally with `DATABASE_URL` set:
-`cd backend && python -m migrate`.
+## Manual steps still open (owner)
 
-## 3. Delete the leftover variables
+1. **OpenAI credits** — add credits, then set
+   `AI_DAILY_COST_CAP` on Render **before** the next analysis or
+   self-test run. Self-test reached OpenAI 20 Dec 2026 and
+   failed 429 `credit_balance_exhausted`.
+2. **OANDA keys** — set `OANDA_API_KEY` + `OANDA_ACCOUNT_ID`
+   (practice) on Render, redeploy, run the live-practice
+   checklist in `backend/README.md`. Until then the worker
+   honestly records `waiting_no_feed`.
+3. **Calendar** — subscribe FMP Starter ($29/mo, $19/mo yearly)
+   if wanted; set `CALENDAR_PROVIDER=fmp` + `CALENDAR_API_KEY`;
+   turn the plan `news_filter` back on. Until then entries run
+   with no news protection by the owner's 11 Dec 2026 choice;
+   applying `news_filter=off` on the deployed plan is itself
+   still to confirm. News mode automatic (default) vs manual
+   tick-box: decision pending, see `docs/NEWS_CALENDAR.md`.
+4. **Anthropic (optional)** — `ANTHROPIC_API_KEY` +
+   `ANTHROPIC_MODEL` + `ANALYSIS_SECOND_PROVIDER` for the second
+   opinion; mock-tested only until then.
+5. **Real-phone checks** — PWA install from the deployed site,
+   chart overlays and theme toggle on the phone, kill-switch
+   toggle and MOVE_SL on a live trade.
+6. **Supabase dashboard** — confirm project settings (no public
+   sign-ups needed; this is Postgres-only), note the pause and
+   no-backup limits, keep the DB password only inside Render's
+   `DATABASE_URL`.
+7. **Revoke broad tokens** — Render and Supabase API tokens used
+   during Phase R setup can be revoked now that setup is done.
+8. **Workflow trigger line** — remove the
+   `feat/supabase-persistence` branch trigger in
+   `.github/workflows/backend-tests.yml` via the GitHub UI
+   (integration cannot edit workflow paths). Harmless until then.
+9. **Legacy JSON code** — delete only after verifying the
+   Postgres import against production data.
+10. **Voice audio storage** — move recordings to object storage
+    if they must survive redeploys; transcripts already persist.
 
-In the web service → **Environment**, delete these three if
-present — nothing in the code reads them; Postgres via
-`DATABASE_URL` is the only persistence:
-
-- `REQUIRE_SUPABASE`
-- `SUPABASE_URL`
-- `SUPABASE_SECRET_KEY`
-
-## 4. Confirm every other variable (names only)
-
-Already present per the R0 audit (confirm, don't re-enter):
-`APP_COOKIE_SECRET`, `APP_PASSWORD_HASH`, `COOKIE_SAMESITE`,
-`COOKIE_SECURE`, `CORS_ORIGINS`, `OPENAI_API_KEY`,
-`OPENAI_BASE_URL`, `OPENAI_VISION_MODEL`.
-
-Values to confirm for production (Phase R1: browser → `/api/*`
-on the Vercel domain → Next.js rewrite proxy → Render backend;
-the session cookie is first-party):
-
-- `COOKIE_SECURE` = `true`
-- `COOKIE_SAMESITE` = `Lax` (changed from `None` by R1)
-- `CORS_ORIGINS` = may stay as the Vercel origin
-  (`https://my-trading-ai-by-muse-adamtechboy.vercel.app`); it is
-  no longer needed for the deployed path, only for direct-API
-  mode. Leaving it set is harmless.
-
-Set when ready (app runs without them, features fail closed and
-say so): `AI_DAILY_COST_CAP` (recommended before real AI use),
-`OANDA_API_KEY`, `OANDA_ACCOUNT_ID`, `OANDA_BASE_URL`
-(practice: `https://api-fxpractice.oanda.com`),
-`ANALYSIS_SECOND_PROVIDER` + `ANTHROPIC_API_KEY` +
-`ANTHROPIC_MODEL`, `CALENDAR_PROVIDER` + `CALENDAR_API_KEY`
-(paid — see `docs/NEWS_CALENDAR.md`; until then keep the plan's
-`news_filter=off`, consciously chosen, no news protection).
-
-The full declared list lives in `render.yaml` (Blueprint,
-`sync: false` — values only ever in the dashboard).
-
-## 5. Health check path
-
-Web service → **Settings** → **Health Check Path** → set
-`/health` → save. `/health` reports database/auth/feed/calendar/
-AI-provider status with no secret values.
-
-## 6. Redeploy and verify, in order
-
-1. **Manual Deploy → Deploy latest commit.** Wait for status
-   **Live** (not `update_failed`). If it fails, the log now
-   starts with one clear line, e.g.
-   `FATAL: DATABASE_URL is not set — production backend cannot start…`
-   — fix the named variable, redeploy.
-2. Open https://my-trading-ai-by-muse.onrender.com/health —
-   expect HTTP 200 with `"database": "ok"` (other checks may say
-   unconfigured until their keys are set; that is honest, not
-   broken).
-3. Open the frontend, **log in** with the desk password.
-4. Analyse tab → **Provider self-test** → run it; record
-   verdict, latency and cost. (Needs `OPENAI_VISION_MODEL` set;
-   respects `AI_DAILY_COST_CAP`.)
-5. **Create a plan** (and a journal entry if quick).
-6. **Redeploy again** (Manual Deploy → Deploy latest commit).
-7. Log in again — **the plan must still be there.** That is the
-   no-data-loss proof. Also confirm the AI spend counter did not
-   reset.
-
-## Known limits to plan around
-
-- **Free web service sleeps** after ~15 minutes idle; first
-  request takes ~1 minute to wake. Phase R3 (server-side session
-  worker that keeps monitoring with the tab closed) **needs a
-  paid, always-on instance** — a sleeping free instance cannot
-  monitor a live trade.
-- **Free Postgres expires** (section 1). Upgrade before day 30
-  or the data is deleted after the grace period.
-- Phase R1 (below) removes the third-party-cookie dependency;
-  until its env changes are applied and verified on a real
-  Safari/Brave device, that check stays open.
-
-## Phase R1 — first-party cookies via /api proxy (20 Dec 2026)
-
-Code: `frontend/next.config.mjs` rewrites `/api/:path*` to
-`BACKEND_ORIGIN` (server-only); `frontend/lib/api.ts` calls
-`/api/*` by default. Every API call (auth, analysis incl.
-multipart screenshot/multi-timeframe uploads, monitoring ticks,
-voice, scorecard, self-test, safety/kill-switch) goes through the
-one `request()` helper, so all of them use the proxy. No
-WebSocket/SSE exists in the frontend. The MT5 bridge fetch stays
-direct to the local bridge by design (D3, local-only). The PWA
-service worker already treats `/api/` as network-only (asserted
-in `lib/pwa.test.ts`); installability is unchanged.
-
-Env changes to apply (exact names/values; order matters):
-
-1. **Vercel** (frontend project → Settings → Environment
-   Variables, Production): add
-   `BACKEND_ORIGIN=https://my-trading-ai-by-muse.onrender.com`
-   (server-only — do NOT prefix with `NEXT_PUBLIC_`), and
-   **delete `NEXT_PUBLIC_API_URL` if present** (if it stays set,
-   the browser bypasses the proxy and cookies are third-party
-   again). Then redeploy. Note: a production build without
-   `BACKEND_ORIGIN` fails loudly by design — if the R1 push
-   auto-deploys before this var is set, that build fails and the
-   previous deployment stays live; set the var and redeploy.
-2. **Render** (backend → Environment): set
-   `COOKIE_SAMESITE=Lax` (was `None`), keep
-   `COOKIE_SECURE=true`. `CORS_ORIGINS` may stay unchanged.
-   Redeploy/restart the backend.
-3. Verify: open the frontend, log in, reload (session persists),
-   log out, confirm protected screens bounce to `/login`. Then
-   the real-device check: Safari (iPhone) and Brave login —
-   that is the proof R1 exists for; it cannot be done from CI.
-
-Local development: default needs nothing (proxy → 
-`http://localhost:8000`). Direct-API mode:
-`NEXT_PUBLIC_API_URL=http://localhost:8000` in
-`frontend/.env.local` bypasses the proxy (CORS applies).
-
-Limits through the proxy (honest): external rewrites on Vercel
-time out at ~120s — a sleeping free Render instance (~1 min
-wake) plus a slow analysis can approach that on the first call;
-retry once warm. Request bodies: treat ~4.5MB as the safe
-ceiling until verified live. Screen-monitor frames are 1280px
-JPEG q0.85 (typically a few hundred KB; multi-timeframe sends
-several, still normally well under the ceiling); a large
-user-uploaded PNG screenshot is the realistic way to hit it.
+Never paste secrets in chat. Keys go in Render/Vercel env vars
+through their dashboards or a secure entry flow; documents name
+variables, never values.

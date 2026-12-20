@@ -10,7 +10,7 @@ scorecard-captured or turned into a trade plan.
 
 ## Two ways to run it
 
-1. **In the app:** Analyse tab → "Provider self-test" (collapsed
+1. **In the app:** Settings → "Provider self-test" (collapsed
    card at the bottom) → **Run self-test**. Auth-gated like every
    API route (`POST /analysis/self-test`).
 2. **CLI** (Render shell or local, env vars set — the backend does
@@ -63,7 +63,18 @@ SIGNAL", and the prompt tells the model the same.
   since Step 4, no hard-coded fallback), distinct from a provider
   error (502 / exit 4) and an unreadable verdict (502 / exit 5).
 
-## Live verification, consolidated (run once production env is set)
+## Live verification — what actually happened (20 Dec 2026)
+
+Production env is set and the self-test ran live: it reached OpenAI
+and failed HTTP 429 `credit_balance_exhausted` ("You have no
+credits remaining"). That proved auth, database, pipeline and spend
+recording; analysis completion is blocked on OpenAI credits.
+`AI_DAILY_COST_CAP` is not yet set on Render — set it before the
+next run once credits are added. The plan-survives-redeploy demo
+below was confirmed by the owner on 20 Dec 2026 (R0 evidence); it
+is kept as a repeatable check, not a pending task.
+
+## Live verification checklist (repeatable)
 
 These are the exact checks that close the "built and mock-tested,
 never run live" items. Never paste keys into chat or commit them;
@@ -78,12 +89,12 @@ python scripts/selftest.py
 # expect: exit 0, verdict + latency + estimated cost printed
 ```
 
-Then upload a real chart screenshot on the Analyse tab and record
+Then upload a real chart screenshot in the cockpit Analyse segment and record
 the verdict/checklist/levels (closes the Feature 3/4 open items).
 For the second opinion: set `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`,
 `ANALYSIS_PRIMARY_PROVIDER`, `ANALYSIS_SECOND_PROVIDER` and
 `AI_DAILY_COST_CAP`, run a real analysis that proposes ENTER, and
-confirm both readings + the spend counter (Monitoring tab). See
+confirm both readings + the spend counter (cockpit Live segment / Settings). See
 `docs/MULTI_MODEL.md`.
 
 ### OANDA practice feed
@@ -115,11 +126,11 @@ on the deployed plan once production is running).
 
 ### No data loss on restart (production demo)
 
-1. Log in to the deployed app; create a plan (Strategy tab) and a
+1. Log in to the deployed app; create a plan (Plans) and a
    journal entry (or note an existing plan/journal entry id).
 2. Redeploy/restart the Render backend service.
 3. Log in again: the plan and journal entry must still be there,
-   the AI spend counter (Monitoring tab) must not have reset, and
+   the AI spend counter (cockpit Live segment / Settings) must not have reset, and
    the kill-switch state must be unchanged.
 
 What is already proven without production: repository round-trip

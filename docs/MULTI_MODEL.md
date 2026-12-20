@@ -86,13 +86,18 @@ not made. A blocked primary call is HTTP 503 with a clear
 message; a blocked second call downgrades to WAIT. The daily
 counter persists in Postgres (`app_meta` via
 `store.AiUsageStore`), so a backend restart does not reset it.
-`GET /ai-usage/today` returns the counter; the Monitoring tab
+`GET /ai-usage/today` returns the counter; the cockpit/settings spend display
 shows it ("AI spend today" panel).
 
 ## Honesty / Not done
 
+Production reality (20 Dec 2026): Anthropic is not set on Render,
+so the second opinion is mock-tested only; the OpenAI primary is
+configured but its credits are exhausted (self-test HTTP 429
+`credit_balance_exhausted`), and `AI_DAILY_COST_CAP` is not yet
+set — set it before the next analysis run once credits are added.
 Without an Anthropic key + model in the backend env, the second
-opinion is mock-tested only. To enable it live, set on Render:
+opinion stays mock-tested only. To enable it live, set on Render:
 `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`,
 `ANALYSIS_PRIMARY_PROVIDER`, `ANALYSIS_SECOND_PROVIDER`,
 `OPENAI_VISION_MODEL` (now required — no default), and

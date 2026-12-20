@@ -116,7 +116,7 @@ injected into the analysis prompt.
 
 ## ICT (Inner Circle Trader)
 
-Core ICT concepts, in the order the engine checks them:
+Core ICT concepts (rulebook selection is by plan keys in code; this list is the concept catalogue, not a runtime registry):
 
 1. **Bias (HTF):** daily/4H market structure + premium vs discount.
    Price in premium (upper half of the dealing range) favours shorts;
@@ -334,10 +334,12 @@ enforces:
   status is WAIT. Never invent a level or a price.
 - **Stop loss at the invalidation point**, never an arbitrary pip
   count, never a round number chosen for comfort.
-- **Default management:** partial or breakeven at +1R, then trail
-  the stop loss behind the lower-timeframe structure. Exit on an
+- **Default management (Step 6 rule, one shared implementation in
+  `backend/trailing.py`):** 50% partial at TP1, stop to breakeven
+  exactly at entry, then trail 2 pips beyond the latest confirmed
+  lower-timeframe swing, favour-only, never loosening. Exit on an
   opposing CHoCH / MSS. The stop loss never moves further from
-  entry.
+  entry. The same rule runs in monitor, backtest and scorecard.
 - **Higher timeframe beats lower timeframe:** a lower-timeframe
   setup against the higher-timeframe bias is NO TRADE.
 - **Most of the time the right answer is WAIT:** a setup that is not
@@ -362,7 +364,7 @@ forming) or NO TRADE (invalidated) — never CONFIRMATION.
 
 ## Strategy registry format (JSON)
 
-New strategies plug in without code changes: add one JSON object to
+New plan rulebooks are data (plan keys selected in code), not a runtime plugin registry: add one JSON object to
 the registry. Fields:
 
 ```json
@@ -405,3 +407,7 @@ the registry. Fields:
 - The rulebook keys a plan can select (`strategies`) are: `ict`,
   `smc`, `price_action`, `supply_demand`, `fibonacci`, `wyckoff`,
   `trend_following` — see `backend/rulebook.py`.
+
+## Data-first validation (Phase R4)
+
+Vision output is validated against structure-engine facts before any verdict; a material conflict is WAIT with both readings shown. See docs/DATA_FIRST_ANALYSIS.md.

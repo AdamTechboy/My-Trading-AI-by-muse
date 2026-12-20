@@ -45,7 +45,7 @@ every export).
   (lazy chunk, not in cockpit first-load JS); resize via
   autoSize + ResizeObserver; bottom nav/sticky controls are
   outside the chart stage.
-- Theme-aware for the coming dark/light toggle: chart colours are
+- Theme-aware for the dark/light/system toggle (built and live, head 75bcb159): chart colours are
   read from CSS variables (`--surface`, `--muted`, `--line`,
   `--line-strong`, `--buy`, `--sell`) with dark fallbacks, an
   optional `theme` prop overrides, and a `data-theme`/class change

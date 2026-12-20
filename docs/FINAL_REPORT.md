@@ -1,158 +1,120 @@
-# Trading AI — Final Report (Steps 1–7)
+# Trading AI — Final Report (Steps 1–7 + Phase R0–R7)
 
-Written 20 Dec 2026, at the end of Step 7 (self-test + checklist
-cleanup), the last step of the 9 Dec 2026 brief. Product: a
-private, single-user live trading co-pilot. **It never places,
-modifies or cancels orders — the user decides and clicks.** No
-predicted win rate anywhere; the only probabilities shown are
+Updated 20 Dec 2026 at Phase R7 close (documentation truth pass).
+Product: a private, single-user live trading co-pilot. **It never
+places, modifies or cancels orders — the user decides and clicks.**
+No predicted win rate anywhere; the only probabilities shown are
 measured (scorecard, journal, backtest) with sample sizes.
 
-Evidence rule used throughout: "built" means code pushed to
-`main` with the head SHA and test counts from that step; "live"
-is claimed only where a live check actually ran. Everything else
-is listed under Not built / Known limits with its blocker and
-owner. Full step-by-step evidence: `CHECKLIST_LIVE_COPILOT.md`.
+Evidence rule: "built" means code pushed to `main` with head SHA
+and test counts from that step; "live" is claimed only where a
+live check actually ran. Everything else is under Not done with
+its blocker and owner. System description:
+`docs/ARCHITECTURE.md`. Runbook: `docs/PRODUCTION_SETUP.md`.
+Step-by-step evidence: `CHECKLIST_LIVE_COPILOT.md` (its final
+section supersedes stale items above it).
+
+## Current production state (20 Dec 2026, verified live)
+
+- Frontend on Vercel (`my-trading-ai-by-muse.vercel.app`), backend
+  on Render free, database Supabase free Postgres via
+  `DATABASE_URL` session pooler — $0. Browser traffic goes
+  through the first-party `/api/*` proxy; login, reload-persist
+  and logout phone-verified after `NEXT_PUBLIC_API_URL` was
+  deleted from Vercel and the frontend redeployed.
+- `/health`: `database: ok`, `auth: configured`,
+  `ai_primary: configured`, `kill_switch: off`,
+  `feed: unconfigured`, `calendar: unconfigured` (degraded).
+- A production plan survived a redeploy (R0, owner-confirmed).
+- Provider self-test reached OpenAI and failed 429
+  `credit_balance_exhausted`. Analysis is blocked on credits;
+  `AI_DAILY_COST_CAP` must be set on Render before the next run.
+- Worker log proof: `session_worker started interval=15s
+  analysis_throttle=120s`. With no feed configured, live
+  sessions honestly record `waiting_no_feed`.
+- Final test counts, run at R7 (not copied forward): backend
+  **745 passed + 16 skipped**, frontend **196/196**, `tsc`
+  clean, `next build` passes.
 
 ## Built (with heads)
 
-Original build (Features 1–12, 9 Dec 2026): live screen
-monitoring, multi-timeframe top-down analysis, structured AI
-analysis with hard guards, strategy rulebook (ICT/SMC/Fib/Wyckoff/
-price action/S&D/trend), saved-plan editor, instrument-aware lot
-sizing, read-only MT5 bridge, structure engine, hands-free voice,
-session recording, trade management, journal/performance/backtest.
-Heads and evidence per feature are in the checklist.
+Original build (Features 1–12, 9 Dec 2026) and audit fixes
+D2/Steps 1–7: see the table in git history of this file and the
+checklist; heads `46a2b99b` (D2), `e631c2f1` (Step 1),
+`ac765ae0` (PR #1 Supabase files deleted), `0857aec5` (Step 2),
+`81673d1e` (Step 3), `ea73be2b` (Step 4), `e9455b0c` (Step 5),
+`eb0c55f6` (redesign), `22b31b98` (price fix), `6f680e89`
+(PWA), `826d32a5` (Step 6), `91fbc058` (Step 7).
 
-Audit fixes:
+Phase R (20 Dec 2026, owner's brief: get production green, then
+correct architecture, flow and pages):
 
 | Step | What | Head | Tests at the step |
 | --- | --- | --- | --- |
-| D2 | All order placement removed; Broker tab read-only | `46a2b99b` | backend 455, frontend 124/124 |
-| 1 | Postgres persistence via `DATABASE_URL` (Supabase removed; PR #1 files deleted 11 Dec, head `ac765ae0`) | `e631c2f1` | backend 496 with live-DB tests, frontend 124/124 |
-| 2 | OANDA v20 read-only feed + server-side structure | `0857aec5` | backend 549 + 15 skipped, frontend 124/124 |
-| 3 | News/economic-calendar guard, fail-closed | `81673d1e` | backend 596 + 15 skipped, frontend 128/128 |
-| 4 | Multi-model second opinion + spend tracking + daily cost cap | `ea73be2b` | backend 618 + 15 skipped, frontend 132/132 |
-| 5 | Scorecard: every ENTER call resolved vs closed candles | `e9455b0c` | backend 651 + 16 skipped, frontend 140/140 |
-| — | Complete frontend redesign (dark terminal, phone-first) | `eb0c55f6` | frontend 140/140 |
-| — | Price-precision fix (shared formatter) | `22b31b98` | frontend 147/147 |
-| — | Installable PWA (network-only trading data) | `6f680e89` | frontend 154/154 |
-| 6 | Trailing stop + hardening (kill switch, daily loss limit, rate limits, login lockout, docs lockdown, secret-free `/health`) | `826d32a5` | backend 674 + 16 skipped, frontend 156/156 |
-| 7 | Provider self-test (UI + CLI, synthetic chart) + checklist cleanup + this report | this commit | backend 691 + 16 skipped, frontend 160/160, `tsc` clean, `next build` passes |
+| R0 | Production green: FATAL log line, `render.yaml`, `/health` check, Supabase scrub, advisory-locked migrations, Supabase Postgres-only + Render free chosen by owner | `091f954d` | backend 695 + 16, frontend 160/160; deploy live, plan survived redeploy |
+| R1 | First-party cookies via Vercel `/api` proxy, `SameSite=Lax` | `1d29a526` | backend 697 + 16, frontend 168/168; logout phone-verified after env fix |
+| R2 | `main.py` 4,717 → 154 lines, 14 routers + thin services, route inventory identical | `ebae8260` | backend 697 + 16, zero test files changed, frontend 168/168 |
+| R3 | Server session worker, advisory-lock lease, event detection, SSE, idempotent frame endpoint | `c180501a` | backend 717 + 16, frontend 174/174; worker log verified in production |
+| R4 | Data-first analysis: engine facts are ground truth, conflict = WAIT with both readings, screenshot-only banner + stricter checklist | `08c6019c` | backend 744 + 16, frontend 177/177 |
+| R5 | Phone-app redesign: real routes, bottom navigation, stripped text, cockpit merge | `47722463` | frontend 183/183, backend 744 + 16; `/cockpit` live-verified |
+| R6 | Exact-candle chart overlays (Lightweight Charts, attribution kept), tap-for-reason, PNG export | `cb119c12` | backend 745 + 16, frontend 188/188 |
+| — | Dark / light / system theme, persisted, no-flash, WCAG AA tests | `75bcb159` | frontend 196/196, backend 745 + 16; theme script live-verified |
+| R7 | Documentation truth pass (this update) | this commit | backend 745 + 16, frontend 196/196, `tsc` + build pass |
 
-Step 7 detail: `docs/SELF_TEST.md`. The self-test runs one real
-analysis on a deterministic synthetic chart (rendered in code, no
-binary asset) through the primary provider only, respects
-`AI_DAILY_COST_CAP` before the call, records spend labelled
-`self-test`, is auth-gated and rate-limited at 3/minute, reports
-kill-switch state without being blocked by it, and names the
-exact missing env var when unconfigured. Its verdict proves the
-pipeline, not trading quality.
+Per-step detail is in the Phase R update sections below; where
+they say "deploy after push" or "retest pending", the current
+state above supersedes them.
 
-## Not built / not yet proven live
+## Definition of Done — Phase R evidence
 
-Each item stays explicitly open in the checklist's "Not done"
-list with blocker and owner. Summary:
+| Item | Evidence or honest gap |
+| --- | --- |
+| Render new head live | R0–R4 deploys verified live with `/health` `database: ok`; R5 `/cockpit` HTTP 200 on Vercel; theme script live on the login page. Final R7 head deploy is verified by the parent after push. |
+| Production plan survives redeploy | Shown: owner confirmed the plan was still there after the R0 redeploy (20 Dec 2026). |
+| Tests / build / typecheck with counts | Run at R7: backend 745 passed + 16 skipped, frontend 196/196, `tsc` clean, `next build` passes. |
+| Screenshots phone + desktop | `r5-screenshots/` (cockpit, plans, journal, review, settings, login × phone/desktop, local only), `theme-screenshots/` (dark/light), `r6-screenshots/` (chart + export proof). Files verified present at R7; they are local evidence, not pushed (binary snapshot limit). |
+| Session continues tab-closed | Local smoke proof + production worker-start log line. **Gap:** a live tab-closed session log needs an active session plus a configured feed; production feed is unconfigured, so this is not yet shown live. |
+| Not done with exact manual steps | Below and in `docs/PRODUCTION_SETUP.md`. |
 
-- **Production environment incomplete (owner: Techboy, Render
-  dashboard).** Per his original brief, the app password,
-  `OPENAI_API_KEY` and CORS are set in production — his statement,
-  not independently verified by us. Still to set/confirm, in
-  unblocking order below.
-- **Real API-key end-to-end analysis** — never run through the
-  backend; all analysis verification is mock-based until the
-  self-test + a real chart run in production.
-- **Live second opinion, live calendar data, live scorecard
-  resolution, live OANDA from the backend's own env** — built and
-  fixture/mock-tested; live runs need the env vars / paid calendar
-  subscription. Exact commands: `docs/SELF_TEST.md`.
-- **No-data-loss-on-restart in production** — proven at the
-  repository layer by tests (incl. live-Postgres variants that
-  skip without `TEST_DATABASE_URL`, and Step 1's local Postgres 16
-  verification); the Render redeploy demo still needs
-  `DATABASE_URL` set. Exact steps: `docs/SELF_TEST.md`.
-- **Real-browser / real-MT5 / real-phone checks** — screen share,
-  voice, recording, bridge against a real terminal, redesign and
-  PWA install on Techboy's phone against the deployed site.
-- **Voice audio object storage** — recordings are local files;
-  production object storage is an open item.
-- **Legacy JSON store cleanup** — `backend/data/runtime/` JSON
-  files and the legacy JSON store paths remain for tests/import;
-  delete runtime files only after verifying the Postgres import.
-- **CI workflow trigger line** — `.github/workflows/backend-tests.yml`
-  still carries the old `feat/supabase-persistence` trigger; the
-  GitHub integration cannot edit workflow files (403), so this is
-  a manual GitHub UI edit.
+## Not done — exact manual steps (owner)
 
-## Known limits
+1. Add OpenAI credits; set `AI_DAILY_COST_CAP` on Render before
+   the next analysis/self-test run.
+2. Set `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` (practice) on
+   Render; redeploy; run the live-practice checklist in
+   `backend/README.md`.
+3. Calendar: subscribe FMP Starter if wanted, set
+   `CALENDAR_PROVIDER=fmp` + `CALENDAR_API_KEY`, turn plan
+   `news_filter` back on; confirm `news_filter=off` application
+   on the deployed plan meanwhile. News mode automatic
+   (default) vs manual tick-box: **decision pending** — manual
+   mode is specified in `docs/NEWS_CALENDAR.md`, not built.
+4. Anthropic second opinion (optional): `ANTHROPIC_API_KEY`,
+   `ANTHROPIC_MODEL`, `ANALYSIS_SECOND_PROVIDER`.
+5. Real-phone checks: PWA install, chart/theme on phone,
+   kill-switch toggle and MOVE_SL on a live trade.
+6. Supabase dashboard checks; remember 500 MB / no backups /
+   pause-after-idle limits.
+7. Revoke the broad Render and Supabase API tokens used during
+   Phase R setup.
+8. Remove the `feat/supabase-persistence` trigger line in
+   `.github/workflows/backend-tests.yml` via the GitHub UI.
+9. Delete legacy JSON store code only after verifying the
+   Postgres import against production data.
+10. Voice audio object storage if recordings must survive
+    redeploys (transcripts already persist).
 
-- The AI cannot draw on the chart; it gives prices to draw.
-- Voice (browser path) works only in Chrome/Edge; recording does
-  not capture the AI's synthetic voice (screen + mic only).
-- Monitor AI calls are throttled (20s floor, 8s with a trade open
-  or GET READY, or the model's `nextCheckSeconds`) — not
-  tick-by-tick, by design, to bound API cost.
-- The MT5 bridge is local-only (Windows PC + terminal); the
-  deployed app falls back to OANDA candles, then screenshots.
-- Trailing stop needs a confirmed pullback swing; a straight run
-  after TP1 keeps the breakeven stop and says so.
-- Rate limits are in-memory (a restart clears the windows); the
-  spend cap, kill switch and login lockout persist in Postgres.
-- Cost figures are estimates (env prices or the labelled estimate
-  table), never the provider's exact bill.
-- The self-test verdict is on a synthetic chart — pipeline proof
-  only. Scorecard hit rates need 30+ resolved calls before they
-  mean anything ("too few to judge" below that); backtests are
-  "rule engine only, not the AI's live judgment".
-- Index/crypto OANDA symbol mappings use standard names, unverified
-  on this FX-only practice account.
+## Known limits (honest)
 
-## Production env still needed (names only, unblocking order)
-
-1. `DATABASE_URL` — Render Postgres connection string. Without it
-   the production backend refuses to start, by design. This
-   unblocks persistence, the spend counter, kill switch, scorecard.
-2. Confirm `APP_COOKIE_SECRET`, `COOKIE_SECURE=true`,
-   `COOKIE_SAMESITE=None` (password + CORS already set per
-   Techboy's brief) — then test the deployed login end to end.
-3. `OPENAI_VISION_MODEL` — required since Step 4 (no hard-coded
-   fallback); `OPENAI_API_KEY` already set per his brief. Then run
-   the self-test (Analyse tab or `python scripts/selftest.py`).
-4. `AI_DAILY_COST_CAP` — set a hard daily spend ceiling before
-   regular live use.
-5. `OANDA_API_KEY` + `OANDA_ACCOUNT_ID` — live prices/candles,
-   structure, scorecard resolution.
-6. Second opinion (optional): `ANTHROPIC_API_KEY`,
-   `ANTHROPIC_MODEL`, `ANALYSIS_PRIMARY_PROVIDER`,
-   `ANALYSIS_SECOND_PROVIDER`.
-7. Calendar (paid, optional): `CALENDAR_PROVIDER=fmp` +
-   `CALENDAR_API_KEY`; until then set `news_filter=off` on the
-   deployed plan or new entries block fail-closed by design.
-
-## Exact next actions for Techboy, in order
-
-1. Render dashboard: create/attach Postgres, set `DATABASE_URL`;
-   confirm the cookie vars above; redeploy; confirm `GET /health`
-   shows database `ok` and auth `configured`.
-2. Log in on the deployed frontend (phone), confirm the workspace
-   loads; install the PWA from the deployed HTTPS site and launch
-   it from the home screen.
-3. Set `OPENAI_VISION_MODEL` + `AI_DAILY_COST_CAP` on Render;
-   run the self-test from the Analyse tab; record verdict/latency/
-   cost. Then analyse one real chart screenshot.
-4. Restart demo: note a plan + journal entry, redeploy the
-   backend, confirm both survive and the spend counter did not
-   reset (`docs/SELF_TEST.md`).
-5. Set OANDA vars; run the live-practice checklist
-   (`backend/README.md`); confirm `structure_source: "oanda"`.
-6. Apply `news_filter=off` on the deployed plan (until a calendar
-   subscription is chosen).
-7. Optional, when ready: Anthropic second-opinion vars + a real
-   ENTER-proposing analysis; FMP Starter + calendar vars + the
-   `/news/events` check.
-8. Manual cleanups: remove the stale workflow trigger line in the
-   GitHub UI; delete legacy `backend/data/runtime/` JSON only
-   after verifying the Postgres import; real-MT5 bridge checks on
-   the Windows PC (`mt5-bridge/README.md`).
+Render free sleeps (~15 min idle, ~1 min wake) and the worker
+pauses with it; always-on is paid. Supabase free pauses and has
+no automatic backups. Vercel rewrite timeout/body ceiling and
+SSE-through-Vercel are unproven live (polling fallback exists).
+Feed, calendar and Anthropic are unconfigured; OpenAI credits
+are exhausted. The AI does not draw on the chart — engine
+overlays draw from facts; the model never guesses pixels.
+Screenshot-only analysis is lower reliability by design and
+labelled as such.
 
 ## Phase R0 update (20 Dec 2026) — production not yet green
 
@@ -479,3 +441,27 @@ splash only — live meta follows toggle); chart flip proven by CSS
 variable flip + existing data-theme observer, no live chart
 screenshot (needs feed keys + OpenAI credits); production deploy +
 real-phone check after push.
+
+## Phase R7 update (20 Dec 2026) — documentation truth pass
+
+Docs-only change (plus `render.yaml` env-name declarations and
+`.env.example` cleanup; no behaviour change). Every doc claim was
+audited against code and live evidence. False claims removed:
+WebRTC as current transport (ARCHITECTURE, VOICE, READMEs — the
+system is browser capture + HTTPS frames, HTTP voice), per-order
+execution and "place a paper order on confirm" (order placement
+was deleted in D2), JSON runtime stores as current persistence,
+tab-based UI, Render Postgres runbook (production is Supabase
+Postgres-only via session pooler), "no SSE exists", stale
+trailing-stop rule (+1R) replaced with the Step 6 TP1/breakeven
+rule, placeholder Journal/Performance, dead env vars in
+`.env.example`, and a Supabase project URL in the historical
+audit report. Historical docs now carry superseded banners.
+`docs/ARCHITECTURE.md` was rewritten to the real system (page
+map, data flow, worker/lease, auth/proxy, theme, PWA, env
+catalogue, free-tier limits). News mode automatic-vs-manual is
+documented as decision pending, default automatic, manual mode
+specified and not built. Final counts run at R7: backend 745
+passed + 16 skipped, frontend 196/196, `tsc` clean,
+`next build` passes. Phase R is complete in code and docs;
+remaining items are the owner's manual steps above.
