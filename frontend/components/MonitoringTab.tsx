@@ -6,8 +6,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import NotificationsPanel from "./NotificationsPanel";
 import { StatusBadge, StatusBanner, StickyStatusBar } from "./StatusBanner";
 import {
-  analyseMultiTimeframe,
-  analyseScreenshot,
   closeTrade,
   confirmMonitoringEntry,
   createMonitoringSession,
@@ -25,7 +23,9 @@ import {
   listTradePlans,
   monitoringTick,
   resetMonitoringSession,
+  sessionEventsUrl,
   stopMonitoringSession,
+  submitSessionFrame,
   tookTrade,
   type AiUsageToday,
   type AnalysisRecord,
@@ -45,6 +45,17 @@ import {
   type TimeframeSnapshot,
 } from "../lib/multi-timeframe";
 import { analysisCandles } from "../lib/analysis-candles";
+import {
+  eventTypeLabel,
+  frameIdempotencyKey,
+  mergeEvents,
+  nextTransport,
+  parseSseData,
+  workerStatusLabel,
+  POLLING_FALLBACK_MS,
+  type LiveTransport,
+  type SessionEvent,
+} from "../lib/session-events";
 import { aiUsageLabel } from "../lib/ai-usage";
 import {
   killSwitchBanner,
@@ -162,12 +173,12 @@ export default function MonitoringTab() {
   //
   // The user shares a chart window with getDisplayMedia. A 1-second
   // interval samples the video, fingerprints the frame, and asks the
-  // ScreenMonitor (frontend/lib/screen-monitor.ts) whether the AI may
-  // be called. On "call" the frame goes through the EXISTING path:
-  // POST /analysis/screenshot (JPEG, against this session's plan),
-  // then POST /monitoring/sessions/{id}/tick with the analysis id —
-  // the loop advances exactly as if the trader had uploaded the
-  // screenshot by hand. No new backend endpoint exists for this.
+  // ScreenMonitor (frontend/lib/screen-monitor.ts) whether a frame
+  // may be submitted. On "call" the frame goes to the ONE idempotent
+  // POST /monitoring/sessions/{id}/frame (Phase R3), which analyses
+  // and advances the session atomically server-side. The session
+  // itself is advanced by the server worker tab-closed; this timer
+  // only paces optional frame capture, it does not drive ticks.
   // A failed AI call never stops the loop; the next eligible frame
   // retries. Ending the share (button or browser UI) stops the loop
   // and makes no further API calls; the session itself is left alone.
@@ -180,6 +191,13 @@ export default function MonitoringTab() {
   const prevFingerprintRef = useRef<number[] | null>(null);
   const selectedRef = useRef<MonitoringSession | null>(null);
   const [liveActive, setLiveActive] = useState(false);
+  // Phase R3: server worker viewer state (SSE primary, polling
+  // fallback). The browser no longer drives monitoring ticks; it
+  // renders server state and optionally submits captured frames.
+  const [sessionEvents, setSessionEvents] = useState<SessionEvent[]>([]);
+  const [liveTransport, setLiveTransport] =
+    useState<LiveTransport>("connecting");
+  const frameCounterRef = useRef(0);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [liveNote, setLiveNote] = useState<string | null>(null);
   const [liveAiCalls, setLiveAiCalls] = useState(0);
@@ -433,6 +451,78 @@ export default function MonitoringTab() {
     setRecordingError(null);
   }, [selected?.id]);
 
+  // Phase R3 viewer: subscribe to worker events + live state over
+  // SSE for the selected session. Snapshot on connect re-syncs full
+  // state (reload resumes where the worker left it); on SSE error
+  // fall back to polling the session — polling only READS server
+  // state, it never drives ticks.
+  const viewerSessionId = selected?.id ?? null;
+  useEffect(() => {
+    if (!viewerSessionId) return;
+    setSessionEvents([]);
+    setLiveTransport("connecting");
+    let closed = false;
+    let pollId: ReturnType<typeof setInterval> | null = null;
+    const applySession = (session: MonitoringSession) => {
+      if (closed || session.id !== viewerSessionId) return;
+      setSelected(session);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === session.id ? session : s))
+      );
+      if (session.events) {
+        setSessionEvents((prev) => mergeEvents(prev, session.events ?? []));
+      }
+    };
+    const startPolling = () => {
+      if (pollId !== null) return;
+      const poll = async () => {
+        try {
+          applySession(await getMonitoringSession(viewerSessionId));
+        } catch {
+          // Keep polling; the worker state is server-side either way.
+        }
+      };
+      void poll();
+      pollId = setInterval(() => void poll(), POLLING_FALLBACK_MS);
+    };
+    let source: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      source = new EventSource(sessionEventsUrl(viewerSessionId));
+      source.onopen = () => {
+        if (!closed) setLiveTransport((t) => nextTransport(t, "sse_open"));
+      };
+      source.onerror = () => {
+        if (closed) return;
+        setLiveTransport((t) => nextTransport(t, "sse_error"));
+        startPolling();
+      };
+      source.addEventListener("snapshot", (message) => {
+        const data = parseSseData((message as MessageEvent).data);
+        if (data?.session) applySession(data.session as MonitoringSession);
+      });
+      source.addEventListener("session", (message) => {
+        const data = parseSseData((message as MessageEvent).data);
+        if (data?.session) applySession(data.session as MonitoringSession);
+      });
+      source.addEventListener("session_event", (message) => {
+        const data = parseSseData((message as MessageEvent).data);
+        if (data) {
+          setSessionEvents((prev) =>
+            mergeEvents(prev, [data as unknown as SessionEvent])
+          );
+        }
+      });
+    } else {
+      setLiveTransport("polling");
+      startPolling();
+    }
+    return () => {
+      closed = true;
+      source?.close();
+      if (pollId !== null) clearInterval(pollId);
+    };
+  }, [viewerSessionId]);
+
   // Elapsed recording time, ticking once a second while recording.
   useEffect(() => {
     if (recordingState !== "recording" || recordingStartedAtMs === null) {
@@ -590,30 +680,38 @@ export default function MonitoringTab() {
         now
       );
       const paired = framesWithFiles(frames, snapshotsRef.current, file);
-      const result =
+      const frameInputs =
         paired !== null && frames.length > 1
-          ? await analyseMultiTimeframe(
-              paired.map(({ frame, file: f }) => ({
-                file: f,
-                timeframe: frame.timeframe,
-                ageSeconds: frame.ageSeconds,
-              })),
-              liveTimeframeRef.current || session.timeframe,
+          ? paired.map(({ frame, file: f }) => ({
+              file: f,
+              timeframe: frame.timeframe,
+              ageSeconds: frame.ageSeconds,
+            }))
+          : [
               {
-                strategy_id: session.strategy_id,
-                monitoring_session_id: session.id,
-                candles_json: candlesJson,
-              }
-            )
-          : await analyseScreenshot(file, {
-              strategy_id: session.strategy_id,
-              monitoring_session_id: session.id,
-              candles_json: candlesJson,
-            });
-      const updated = await monitoringTick(session.id, {
-        screenshot_analysis_id: result.id,
-        candles_json: candlesJson,
-      });
+                file,
+                timeframe:
+                  liveTimeframeRef.current || session.timeframe,
+                ageSeconds: 0,
+              },
+            ];
+      frameCounterRef.current += 1;
+      const frameResult = await submitSessionFrame(
+        session.id,
+        frameInputs,
+        {
+          clientTimestamp: new Date(now).toISOString(),
+          idempotencyKey: frameIdempotencyKey(
+            now,
+            frameCounterRef.current,
+            file.size
+          ),
+          liveTimeframe: liveTimeframeRef.current || session.timeframe,
+          candles_json: candlesJson,
+        }
+      );
+      const result = frameResult.analysis;
+      const updated = frameResult.session;
       setSelected(updated);
       setSessions((prev) =>
         prev.map((s) => (s.id === updated.id ? updated : s))
@@ -1627,7 +1725,32 @@ export default function MonitoringTab() {
               marginTop: 12,
             }}
           >
-            <h4 style={{ marginTop: 0 }}>Live screen monitoring</h4>
+            <h4 style={{ marginTop: 0 }}>Server worker (runs tab-closed)</h4>
+            <p style={{ fontSize: 14, margin: "4px 0" }}>
+              {workerStatusLabel(selected.worker)}
+              {" · transport: "}
+              {liveTransport === "sse"
+                ? "live events (SSE)"
+                : liveTransport === "polling"
+                  ? "polling fallback (SSE unavailable)"
+                  : "connecting…"}
+            </p>
+            {selected.worker?.reason && (
+              <p style={{ fontSize: 13, color: "#555", margin: "4px 0" }}>
+                {selected.worker.reason}
+              </p>
+            )}
+            {sessionEvents.length > 0 && (
+              <ul style={{ fontSize: 13, paddingLeft: 18, margin: "8px 0" }}>
+                {[...sessionEvents].reverse().slice(0, 10).map((event) => (
+                  <li key={event.seq}>
+                    <strong>{eventTypeLabel(event.type)}</strong>{" "}
+                    {event.instrument} {event.timeframe} — {event.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <h4 style={{ marginTop: 16 }}>Live screen monitoring</h4>
             <p style={{ fontSize: 13, color: "#555" }}>
               Share your chart window and the AI reads it once a second
               — but it only calls the AI when the chart changed and at

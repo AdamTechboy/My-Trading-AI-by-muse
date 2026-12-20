@@ -17,7 +17,7 @@
     "dev": "next dev",
     "lint": "next lint",
     "start": "next start",
-    "test": "node --test lib/screen-monitor.test.ts lib/multi-timeframe.test.ts lib/mt5-bridge.test.ts lib/voice-chat.test.ts lib/session-recorder.test.ts lib/analysis-candles.test.ts lib/api.test.ts lib/api-proxy.test.ts lib/news-calendar.test.ts lib/ai-usage.test.ts lib/scorecard.test.ts lib/price-format.test.ts lib/pwa.test.ts lib/safety.test.ts lib/self-test.test.ts"
+    "test": "node --test lib/screen-monitor.test.ts lib/multi-timeframe.test.ts lib/mt5-bridge.test.ts lib/voice-chat.test.ts lib/session-recorder.test.ts lib/analysis-candles.test.ts lib/api.test.ts lib/api-proxy.test.ts lib/news-calendar.test.ts lib/ai-usage.test.ts lib/scorecard.test.ts lib/price-format.test.ts lib/pwa.test.ts lib/safety.test.ts lib/self-test.test.ts lib/session-events.test.ts"
   },
   "version": "0.1.0"
 }

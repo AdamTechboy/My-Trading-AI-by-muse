@@ -22,6 +22,7 @@
 // third-party again.
 
 import type { SelfTestResult } from "./self-test";
+import type { SessionEvent, WorkerStatus } from "./session-events";
 
 /** Resolve the API base: explicit direct mode, else the /api proxy. */
 export function resolveApiBase(
@@ -829,6 +830,10 @@ export interface MonitoringSession {
   feed_cursor: number;
   invalidation: number | null;
   instruction_log: MonitoringInstructionEntry[];
+  // Phase R3: server worker status + market event feed (SSE).
+  worker?: WorkerStatus;
+  events?: SessionEvent[];
+  paused?: boolean;
 }
 
 export interface MonitoringSessionCreateInput {
@@ -901,6 +906,54 @@ export async function monitoringTick(
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export interface SessionFrameResponse {
+  analysis: AnalysisResult;
+  session: MonitoringSession;
+  verdict: string | null;
+  status: string | null;
+  transition: { from: string; to: string } | null;
+  duplicate: boolean;
+  idempotency_key: string;
+  frame_hash: string;
+}
+
+/**
+ * Phase R3: ONE idempotent frame submission replaces the old
+ * two-call capture path (screenshot analysis, then tick). The
+ * server analyses and advances the session atomically; a duplicate
+ * key returns the recorded result with no double spend/transition.
+ */
+export async function submitSessionFrame(
+  sessionId: string,
+  frames: MultiTimeframeFrameInput[],
+  opts: {
+    clientTimestamp: string;
+    idempotencyKey: string;
+    liveTimeframe?: string | null;
+    candles_json?: string | null;
+  }
+): Promise<SessionFrameResponse> {
+  const form = new FormData();
+  for (const frame of frames) {
+    form.append("files", frame.file);
+    form.append("timeframes", frame.timeframe);
+    form.append("age_seconds", String(frame.ageSeconds));
+  }
+  form.append("client_timestamp", opts.clientTimestamp);
+  form.append("idempotency_key", opts.idempotencyKey);
+  if (opts.liveTimeframe) form.append("live_timeframe", opts.liveTimeframe);
+  if (opts.candles_json) form.append("candles_json", opts.candles_json);
+  return request<SessionFrameResponse>(
+    `/monitoring/sessions/${sessionId}/frame`,
+    { method: "POST", body: form }
+  );
+}
+
+/** SSE URL for worker events + live state (first-party /api proxy). */
+export function sessionEventsUrl(sessionId: string): string {
+  return `${API_URL}/monitoring/sessions/${encodeURIComponent(sessionId)}/events`;
 }
 
 export async function confirmMonitoringEntry(

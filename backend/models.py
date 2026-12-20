@@ -529,6 +529,17 @@ class MonitoringSession(BaseModel):
     instruction_log: list[MonitoringInstructionEntry] = Field(
         default_factory=list
     )
+    # Phase R3 server-side worker state, persisted on the session so
+    # it survives restarts and tab closure: status/reason, last
+    # candle/structure snapshot for event diffing, throttle and
+    # provider-backoff bookkeeping. ``events`` is the capped market
+    # event feed the browser subscribes to over SSE.
+    # ``frame_results`` holds idempotent POST /frame outcomes keyed
+    # by idempotency key (slim records, capped) so a duplicate frame
+    # returns the same analysis with no double spend/transition.
+    worker: dict = Field(default_factory=dict)
+    events: list[dict] = Field(default_factory=list)
+    frame_results: dict = Field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------

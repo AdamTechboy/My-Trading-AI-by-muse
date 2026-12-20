@@ -53,6 +53,7 @@ from deps import (  # re-exported: tests key dependency_overrides on main.get_*
     get_voice_store,
 )
 from hardening import DOCS_PATHS, docs_enabled
+from session_worker import start_worker, stop_worker
 from routers import (
     analysis,
     auth,
@@ -86,7 +87,14 @@ async def lifespan(app: FastAPI):
     ensure_storage_configured()
     if database_url() is not None:
         default_repository()
-    yield
+    # Phase R3: server-side session worker (asyncio task). Sessions
+    # advance tab-closed; worker errors never crash the API, and
+    # shutdown is graceful. SESSION_WORKER_ENABLED=false disables.
+    await start_worker(app)
+    try:
+        yield
+    finally:
+        await stop_worker(app)
 
 
 app = FastAPI(

@@ -61,6 +61,8 @@ test("API and trading data are network-only, same-origin and cross-origin", () =
     `${ORIGIN}/api/auth/me`,
     `${ORIGIN}/api/analysis/screenshot`,
     `${ORIGIN}/api/monitoring/sessions/1/tick`,
+    // R3 SSE stream: network-only, never cached.
+    `${ORIGIN}/api/monitoring/sessions/1/events`,
     `${ORIGIN}/api/scorecard`,
     `${ORIGIN}/api/health`,
   ]) {

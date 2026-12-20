@@ -129,13 +129,17 @@ def _protected_routes() -> list:
             if (method, route.path) in _PUBLIC:
                 continue
             routes.append((method, route.path))
-    # 58 before Step 6 + GET /safety/status + POST /safety/kill-switch
-    assert len(routes) == 61, f"expected 61 protected routes, got {len(routes)}"
+    # 61 before R3 + POST /monitoring/sessions/{id}/frame
+    # + GET /monitoring/sessions/{id}/events (SSE), both auth-gated
+    assert len(routes) == 63, f"expected 63 protected routes, got {len(routes)}"
     return routes
 
 
 def _request(client, method, path):
     url = re.sub(r"\{[^}]+\}", "test-id", path)
+    if url.endswith("/events"):
+        # SSE stream: snapshot-only so the inventory request returns.
+        url += "?snapshot_only=true"
     if method in ("POST", "PUT"):
         return client.request(method, url, json={})
     return client.request(method, url)

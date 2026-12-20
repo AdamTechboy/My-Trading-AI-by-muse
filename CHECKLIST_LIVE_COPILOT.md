@@ -2226,6 +2226,35 @@ self-test and final checklist"). Docs: `docs/SELF_TEST.md`,
     (parent), Techboy phone login retest (R1 carry-over). R3 not
     started.
 
+23. **Phase R3 server-side session worker (20 Dec 2026).** R2
+    verified live by parent first. Asyncio worker in lifespan
+    (SESSION_WORKER_TICK_SECONDS default 15) advances active
+    sessions tab-closed from server closed candles (OANDA/generic;
+    simulated labelled; MT5 bridge stays browser-side per D3)
+    through the structure engine; snapshot-diff events (sweep,
+    BOS, CHoCH/MSS, FVG formed/filled, OB tapped, tick-volume
+    spike z>2/50 bars labelled "tick volume (broker)", ATR
+    expansion >=1.5x, killzone start, news approaching; baseline
+    snapshot emits nothing). One throttled analysis per qualifying
+    burst (default 120s) via the shared guarded pipeline (cost cap
+    pre-call, guards/news/kill override, second opinion; measured
+    facts only, WAIT unconfirmed); shared apply_tick for HTTP +
+    worker. Lease: Postgres advisory lock per session (session
+    pooler), in-process locks without DB. No feed = waiting_no_feed
+    honest; provider 429 = WAIT + backoff 60->900s. SSE
+    GET /monitoring/sessions/{id}/events (auth, snapshot,
+    heartbeat, Last-Event-ID; SW network-only; polling fallback
+    reads only). One idempotent POST /monitoring/sessions/{id}/frame
+    replaces two-call capture; tick deprecated, session-bound
+    screenshot/multi Deprecation headers. Evidence: backend 717
+    passed + 16 skipped (697+20), frontend 174/174, tsc clean,
+    build passes, local worker/SSE smoke verified. NOT done:
+    production feed unconfigured (live sessions wait), OpenAI
+    credits exhausted (analysis WAITs), SSE via Vercel rewrite not
+    proven live, Render free sleep stops worker (paid always-on
+    ~$7/mo not affordable, nothing upgraded). Docs:
+    docs/SESSION_WORKER.md. R4 not started.
+
 ## Decisions log
 
 | # | Decision | Status |

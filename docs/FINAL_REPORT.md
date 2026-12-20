@@ -265,3 +265,63 @@ not even imports); frontend 168/168 untouched, `tsc` clean,
 **Not done:** Render redeploy of this head + `/health` verification
 (parent, after push); Techboy's R1 phone login retest still pending.
 R3 (server-side session worker) not started.
+
+## Phase R3 update (20 Dec 2026) — server-side session worker
+
+R2 verified live by parent (Render deploy + /health database ok)
+before R3 started. The browser timer no longer drives monitoring:
+an asyncio worker task in the lifespan (`backend/session_worker.py`,
+`SESSION_WORKER_TICK_SECONDS` default 15) advances active sessions
+tab-closed from server-side closed candles (OANDA/generic feed;
+labelled simulated feed for simulated sessions; MT5 bridge remains
+browser-side per D3 — server bridge polling Not done) through the
+structure engine, diffs snapshots into market events
+(`backend/session_events.py`: liquidity sweep, BOS, CHoCH/MSS, FVG
+formed/filled, order-block tapped, tick-volume spike z>2 vs 50 bars
+labelled "tick volume (broker)", ATR(14) expansion >=1.5x, killzone
+start, news approaching — thresholds in docs/SESSION_WORKER.md),
+and runs ONE throttled analysis per qualifying burst
+(`SESSION_WORKER_ANALYSIS_THROTTLE_SECONDS` default 120) through
+the same guarded pipeline (cost cap before call, hard guards/news/
+kill override, second opinion when configured; no screenshot —
+measured structure facts only, WAIT when unconfirmed). State
+advance is the shared `services/tick_service.apply_tick`, identical
+for HTTP and worker. Per-session lease: Postgres advisory lock
+`pg_try_advisory_lock(727273, crc32(session_id))` on a dedicated
+connection (session pooler required, as migrations already do);
+in-process locks without a database. No feed configured (production
+today) = honest `waiting_no_feed`, nothing fabricated. Provider
+429/failure = WAIT with reason + exponential backoff 60s→900s, no
+retry storm. Events push over auth-gated SSE
+`GET /monitoring/sessions/{id}/events` (snapshot-on-connect,
+heartbeat 15s, Last-Event-ID resume; service worker network-only
+for /api/; Monitoring tab subscribes with 5s polling fallback that
+only reads server state). Capture is one idempotent
+`POST /monitoring/sessions/{id}/frame` (client timestamp +
+idempotency key/frame hash; duplicate returns recorded analysis/
+transition, no double spend); old tick route deprecated (OpenAPI +
+Deprecation header), session-bound screenshot/multi routes carry
+Deprecation headers, standalone Analyse tab unchanged.
+
+Evidence: backend 717 passed + 16 skipped (697 baseline + 20 new
+in test_session_worker.py: each detector, baseline no-burst,
+worker advance from fixture candles, throttle burst=one analysis,
+429 WAIT+backoff, kill/news block, cost-cap WAIT, lease
+double-process prevention, no-feed waiting, frame idempotency +
+old-path equivalence + deprecation headers, SSE snapshot/heartbeat/
+resume; test_auth inventory 61→63 protected routes), frontend
+174/174 (168 + 6 session-events; SSE network-only asserted in pwa
+tests), tsc clean, next build passes. Local smoke (real uvicorn,
+worker on, simulated session): worker log lines, SSE snapshot and
+persisted worker status verified; smoke caught and fixed a
+duplicate-order-block tap re-fire.
+
+**Not done / limits:** production feed still unconfigured, so live
+sessions wait honestly until OANDA keys are set; OpenAI credits
+exhausted (429) so worker analysis WAITs with backoff until topped
+up; SSE through the Vercel rewrite not yet proven live (buffering/
+timeout risk documented, polling fallback in place); Render free
+sleeps ~15 min idle and the worker stops with it — always-on needs
+paid ~$7/mo, not affordable now, nothing upgraded (known limit,
+docs/SESSION_WORKER.md); multi-instance HTTP store clobbering is a
+pre-existing limit the lease does not claim to fix. R4 not started.

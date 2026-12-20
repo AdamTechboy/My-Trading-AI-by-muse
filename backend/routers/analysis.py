@@ -42,6 +42,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Response,
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
@@ -103,6 +104,7 @@ ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg"}
 
 @router.post("/analysis/screenshot", dependencies=[Depends(require_auth), Depends(analysis_rate_limit)])
 async def analyse_screenshot(
+    response: Response,
     file: UploadFile = File(...),
     strategy_id: str | None = Form(default=None),
     monitoring_session_id: str | None = Form(default=None),
@@ -134,7 +136,18 @@ async def analyse_screenshot(
     ``finalise_structured`` step (checklist, engine, hard guards).
     A vetoed or downgraded setup is returned with ``levels: null``
     and status WAIT — a veto is never presented as a valid trade.
+
+    Deprecated for session capture (R3): with a
+    ``monitoring_session_id`` the one idempotent
+    POST /monitoring/sessions/{id}/frame replaces the two-call
+    path. Standalone Analyse-tab use remains supported.
     """
+    if monitoring_session_id:
+        response.headers["Deprecation"] = "true"
+        response.headers["Link"] = (
+            f"</monitoring/sessions/{monitoring_session_id}/frame>; "
+            'rel="successor-version"'
+        )
     if file.content_type not in ALLOWED_IMAGE_TYPES:
         raise HTTPException(
             status_code=422,
@@ -451,6 +464,7 @@ async def analyse_screenshot(
 
 @router.post("/analysis/multi-timeframe", dependencies=[Depends(require_auth), Depends(analysis_rate_limit)])
 async def analyse_multi_timeframe(
+    response: Response,
     files: list[UploadFile] = File(...),
     timeframes: list[str] = Form(...),
     age_seconds: list[float] = Form(...),

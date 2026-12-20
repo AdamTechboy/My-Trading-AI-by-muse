@@ -80,6 +80,9 @@ def _test_auth_config():
     # previous test cannot leak a block into unrelated tests.
     # Step 6 tests set the env / toggle explicitly.
     os.environ.pop("TRADING_KILL_SWITCH", None)
+    # R3 worker: off in tests unless a test enables it explicitly,
+    # so the lifespan task never races feature tests.
+    os.environ["SESSION_WORKER_ENABLED"] = "false"
     os.environ.pop("API_DOCS_ENABLED", None)
     safety_store = SafetyStore(repo=MemoryRepository())
     main.app.dependency_overrides[main.get_safety_store] = lambda: (

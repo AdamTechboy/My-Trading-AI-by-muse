@@ -4,6 +4,10 @@ position). Session domain logic lives in
 services/session_service.py. Moved verbatim from main.py.
 """
 
+import asyncio
+import hashlib
+import io
+import json
 import monitoring
 import uuid
 from analysis import (
@@ -28,16 +32,28 @@ from deps import (
     get_notification_store,
     get_oanda_feed_dep,
     get_safety_store,
+    get_ai_usage_store,
     get_scorecard_store,
+    get_second_vision_provider_dep,
     get_store,
+    get_vision_provider_dep,
     get_trade_plan_store,
 )
 from fastapi import (
     APIRouter,
     Depends,
+    File,
+    Form,
     HTTPException,
     Query,
+    Request,
+    Response,
+    UploadFile,
 )
+from fastapi.responses import StreamingResponse
+from hardening import analysis_rate_limit
+from routers.analysis import analyse_multi_timeframe, analyse_screenshot
+from starlette.datastructures import Headers
 from feed import (
     FEED_NOT_CONFIGURED_MESSAGE,
     FeedError,
@@ -66,6 +82,7 @@ from news_calendar import (
 )
 from performance import session_for_time
 from services.scorecard_service import _attempt_scorecard_resolution_oanda
+from services.tick_service import apply_tick
 from services.session_service import (
     _activate_linked_plan,
     _ai_notes_from_session,
@@ -79,6 +96,7 @@ from store import (
     JournalStore,
     MonitoringSessionStore,
     NotificationStore,
+    AiUsageStore,
     SafetyStore,
     ScorecardStore,
     StrategyStore,
@@ -192,10 +210,11 @@ def get_monitoring_session(
     return _load_session(session_id, monitoring_store).model_dump(mode="json")
 
 
-@router.post("/monitoring/sessions/{session_id}/tick", dependencies=[Depends(require_auth)])
+@router.post("/monitoring/sessions/{session_id}/tick", dependencies=[Depends(require_auth)], deprecated=True)
 def monitoring_tick(
     session_id: str,
     req: MonitoringTickRequest,
+    response: Response,
     store: StrategyStore = Depends(get_store),
     analysis_store: AnalysisStore = Depends(get_analysis_store),
     trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
@@ -216,7 +235,16 @@ def monitoring_tick(
     from the session's feed: the simulated feed steps its script (or
     seeded walk) forward one tick; the live feed asks the configured
     provider. The response is the updated session document.
+
+    Deprecated (R3): session capture uses the one idempotent
+    POST /monitoring/sessions/{id}/frame. This wrapper remains for
+    manual ticks until removed.
     """
+    response.headers["Deprecation"] = "true"
+    response.headers["Link"] = (
+        f"</monitoring/sessions/{session_id}/frame>; "
+        'rel="successor-version"'
+    )
     session = _load_session(session_id, monitoring_store)
     if session.stopped:
         raise HTTPException(
@@ -357,133 +385,17 @@ def monitoring_tick(
         candle_source=candle_source,
     )
 
-    prev_state = session.state
-    prev_trade = dict(session.trade) if session.trade else None
-    prev_log_len = len(session.instruction_log)
-    kill = _kill_switch(safety_store)
-    _, daily_net_r = day_totals(journal_store.list(limit=200), plan.name)
-    loss = daily_loss_status(plan, daily_net_r)
-    updated = monitoring.advance(
+    updated = apply_tick(
         session, plan, obs, linked,
-        news=evaluate_for_plan(
-            plan, session.instrument, service=news_service
-        ),
-        kill_switch_reason=(
-            kill_switch_reason(kill) if kill["kill_switch"] else None
-        ),
-        daily_loss_reason=loss["reason"] if loss["breached"] else None,
+        monitoring_store=monitoring_store,
+        trade_plan_store=trade_plan_store,
+        notification_store=notification_store,
+        journal_store=journal_store,
+        news_service=news_service,
+        scorecard_store=scorecard_store,
+        oanda_feed=oanda_feed,
+        safety_store=safety_store,
     )
-    _sync_trade_plan_with_session(
-        updated, prev_state, prev_trade, trade_plan_store
-    )
-    monitoring_store.update(updated.model_dump(mode="json"))
-    # Step 5: a monitoring tick is a resolution opportunity for
-    # unresolved ENTER calls on this instrument (OANDA closed
-    # candles). Best-effort: scorecard resolution must never fail
-    # the tick, and with no OANDA configured it is skipped without
-    # overwriting the recorded unresolved reason.
-    try:
-        _attempt_scorecard_resolution_oanda(
-            scorecard_store,
-            oanda_feed,
-            instrument=session.instrument,
-            mark_unconfigured=False,
-        )
-    except Exception:
-        pass
-    # Phase 6: the EXITED outcome is a live trade — write it to the
-    # journal (source ``monitoring_exit``). The linked trade plan
-    # was already closed by _sync_trade_plan_with_session above; the
-    # journal helper dedupes on the plan id, so the same exit is
-    # never recorded twice.
-    if (
-        updated.state is MonitoringState.EXITED
-        and prev_state is not MonitoringState.EXITED
-        and updated.outcome_r is not None
-        and updated.trade is not None
-    ):
-        trade = updated.trade
-        _journal_trade_close(
-            journal_store,
-            source="monitoring_exit",
-            strategy_name=updated.strategy_name,
-            instrument=updated.instrument,
-            timeframe=updated.timeframe,
-            direction=str(trade.get("direction", "")),
-            entry=float(trade["entry"]),
-            stop_loss=float(trade["stop_loss"]),
-            take_profit=float(trade["take_profit"]),
-            outcome_r=updated.outcome_r,
-            trade_plan_id=updated.trade_plan_id,
-            monitoring_session_id=updated.id,
-            ai_notes=_ai_notes_from_session(updated),
-        )
-    # Phase 5: notify on the loop events that matter — a
-    # CONFIRMATION issued, a management instruction, an EXITED
-    # outcome. A plain "hold" tick is not a notification.
-    if (
-        updated.state is MonitoringState.CONFIRMATION
-        and prev_state is not MonitoringState.CONFIRMATION
-        and updated.trade is not None
-    ):
-        trade = updated.trade
-        _emit_notification(
-            notification_store,
-            type=NotificationType.CONFIRMATION,
-            title=(
-                f"{trade['direction']} {updated.instrument} "
-                f"{updated.timeframe} confirmed — entry {trade['entry']}"
-            ),
-            body=(
-                f"{trade['direction']} {updated.instrument} at "
-                f"{trade['entry']}, stop loss {trade['stop_loss']}, "
-                f"take profit {trade['take_profit']}, risk-to-reward "
-                f"1:{trade['risk_reward_ratio']}"
-                + (
-                    f", {updated.risk['position_size_lots']} lots"
-                    if updated.risk is not None
-                    else ""
-                )
-                + ". Confirm to enter, or decline — no chasing."
-            ),
-            monitoring_session_id=updated.id,
-            trade_plan_id=updated.trade_plan_id,
-        )
-    elif (
-        updated.state is MonitoringState.EXITED
-        and prev_state is not MonitoringState.EXITED
-    ):
-        _emit_notification(
-            notification_store,
-            type=NotificationType.EXIT,
-            title=(
-                f"Trade exited — {updated.outcome_r:+.2f}R"
-                if updated.outcome_r is not None
-                else "Trade exited"
-            ),
-            body=(
-                f"Outcome: {updated.outcome_r:+.2f}R. "
-                f"Exit reason: {updated.exit_reason}."
-                if updated.outcome_r is not None
-                else (updated.exit_reason or "The trade closed.")
-            ),
-            monitoring_session_id=updated.id,
-            trade_plan_id=updated.trade_plan_id,
-        )
-    elif (
-        updated.state is MonitoringState.MANAGING
-        and len(updated.instruction_log) > prev_log_len
-    ):
-        latest = updated.instruction_log[-1]
-        if latest.rule in monitoring.MANAGEMENT_ALERT_RULES:
-            _emit_notification(
-                notification_store,
-                type=NotificationType.MANAGEMENT,
-                title=latest.instruction,
-                body=f"Rule: {latest.rule}",
-                monitoring_session_id=updated.id,
-                trade_plan_id=updated.trade_plan_id,
-            )
     return updated.model_dump(mode="json")
 
 @router.post("/monitoring/sessions/{session_id}/confirm-entry", dependencies=[Depends(require_auth)])
@@ -777,6 +689,381 @@ def reset_monitoring_session(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     monitoring_store.update(updated.model_dump(mode="json"))
     return updated.model_dump(mode="json")
+
+# ------------------------------------------------------------ R3 frame
+# One idempotent call replaces the two-call capture path
+# (POST /analysis/screenshot then POST .../tick with the analysis
+# id). The old routes remain as deprecated wrappers delegating to
+# the same services until removed; session capture uses /frame.
+
+MAX_FRAME_RESULTS_KEPT = 20
+
+
+def _upload(filename: str, content_type: str | None, data: bytes) -> UploadFile:
+    return UploadFile(
+        filename=filename,
+        file=io.BytesIO(data),
+        headers=Headers({"content-type": content_type or ""}),
+    )
+
+
+@router.post(
+    "/monitoring/sessions/{session_id}/frame",
+    dependencies=[Depends(require_auth), Depends(analysis_rate_limit)],
+)
+async def submit_session_frame(
+    session_id: str,
+    files: list[UploadFile] = File(...),
+    client_timestamp: str = Form(...),
+    idempotency_key: str | None = Form(default=None),
+    timeframes: list[str] | None = Form(default=None),
+    age_seconds: list[float] | None = Form(default=None),
+    live_timeframe: str | None = Form(default=None),
+    candles_json: str | None = Form(default=None),
+    store: StrategyStore = Depends(get_store),
+    analysis_store: AnalysisStore = Depends(get_analysis_store),
+    trade_plan_store: TradePlanStore = Depends(get_trade_plan_store),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+    notification_store: NotificationStore = Depends(get_notification_store),
+    journal_store: JournalStore = Depends(get_journal_store),
+    feed: PriceFeed | None = Depends(get_feed_provider_dep),
+    news_service: NewsCalendarService = Depends(get_news_service_dep),
+    scorecard_store: ScorecardStore = Depends(get_scorecard_store),
+    oanda_feed: OandaFeed | None = Depends(get_oanda_feed_dep),
+    safety_store: SafetyStore = Depends(get_safety_store),
+    provider=Depends(get_vision_provider_dep),
+    second_provider_dep: tuple = Depends(get_second_vision_provider_dep),
+    ai_usage_store: AiUsageStore = Depends(get_ai_usage_store),
+) -> dict:
+    """Analyse one captured frame and advance the session atomically.
+
+    Idempotent: the key is the client's ``idempotency_key`` or, when
+    absent, ``client_timestamp`` + SHA-256 of the frame bytes. A
+    duplicate returns the recorded analysis and transition with
+    ``duplicate: true`` — no second provider call, no double spend,
+    no second state transition. Auth, analysis rate limit, daily
+    cost cap and kill switch are exactly the screenshot path's
+    (shared service code). Multi-timeframe snapshot sets ride the
+    same endpoint (``timeframes``/``age_seconds``/``live_timeframe``).
+    """
+    session = _load_session(session_id, monitoring_store)
+    if session.stopped:
+        raise HTTPException(
+            status_code=409, detail="session is stopped — start a new session"
+        )
+    if session.paused:
+        raise HTTPException(
+            status_code=409,
+            detail="session is paused — resume monitoring to advance the loop",
+        )
+    try:
+        parsed_ts = datetime.fromisoformat(
+            client_timestamp.replace("Z", "+00:00")
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="client_timestamp must be an ISO-8601 timestamp",
+        ) from exc
+    if parsed_ts.tzinfo is None:
+        parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+
+    payloads: list[tuple[str, str | None, bytes]] = []
+    digest = hashlib.sha256()
+    for upload in files:
+        data = await upload.read()
+        digest.update(data)
+        payloads.append(
+            (upload.filename or "frame.jpg", upload.content_type, data)
+        )
+    frame_hash = digest.hexdigest()
+    key = (idempotency_key or "").strip() or (
+        f"{parsed_ts.isoformat()}:{frame_hash[:16]}"
+    )
+
+    existing = (session.frame_results or {}).get(key)
+    if existing and existing.get("status") == "complete":
+        current = _load_session(session_id, monitoring_store)
+        return {
+            "analysis": existing["analysis"],
+            "session": current.model_dump(mode="json"),
+            "verdict": existing.get("verdict"),
+            "status": existing.get("analysis_status"),
+            "transition": existing.get("transition"),
+            "duplicate": True,
+            "idempotency_key": key,
+            "frame_hash": frame_hash,
+        }
+
+    prev_state = session.state
+    analysis: dict | None = None
+    if existing and existing.get("analysis"):
+        # A previous attempt analysed but crashed before the tick:
+        # resume from the recorded analysis, never re-spend.
+        analysis = existing["analysis"]
+    else:
+        session.frame_results = {
+            **(session.frame_results or {}),
+            key: {
+                "status": "pending",
+                "client_timestamp": parsed_ts.isoformat(),
+                "frame_hash": frame_hash,
+            },
+        }
+        monitoring_store.update(session.model_dump(mode="json"))
+        try:
+            if timeframes and len(payloads) > 1:
+                analysis = await analyse_multi_timeframe(
+                    response=Response(),
+                    files=[
+                        _upload(name, ctype, data)
+                        for name, ctype, data in payloads
+                    ],
+                    timeframes=timeframes,
+                    age_seconds=age_seconds or [0.0] * len(payloads),
+                    live_timeframe=live_timeframe or session.timeframe,
+                    strategy_id=session.strategy_id,
+                    monitoring_session_id=session.id,
+                    candles_json=candles_json,
+                    account_balance=session.account_balance,
+                    risk_percent=session.risk_percent,
+                    pip_size=session.pip_size,
+                    pip_value_per_lot=session.pip_value_per_lot,
+                    store=store,
+                    analysis_store=analysis_store,
+                    notification_store=notification_store,
+                    monitoring_store=monitoring_store,
+                    trade_plan_store=trade_plan_store,
+                    journal_store=journal_store,
+                    provider=provider,
+                    second_provider_dep=second_provider_dep,
+                    ai_usage_store=ai_usage_store,
+                    scorecard_store=scorecard_store,
+                    oanda_feed=oanda_feed,
+                    news_service=news_service,
+                    safety_store=safety_store,
+                )
+            else:
+                name, ctype, data = payloads[0]
+                analysis = await analyse_screenshot(
+                    response=Response(),
+                    file=_upload(name, ctype, data),
+                    strategy_id=session.strategy_id,
+                    monitoring_session_id=session.id,
+                    candles_json=candles_json,
+                    account_balance=session.account_balance,
+                    risk_percent=session.risk_percent,
+                    pip_size=session.pip_size,
+                    pip_value_per_lot=session.pip_value_per_lot,
+                    store=store,
+                    analysis_store=analysis_store,
+                    notification_store=notification_store,
+                    monitoring_store=monitoring_store,
+                    trade_plan_store=trade_plan_store,
+                    journal_store=journal_store,
+                    provider=provider,
+                    second_provider_dep=second_provider_dep,
+                    ai_usage_store=ai_usage_store,
+                    scorecard_store=scorecard_store,
+                    oanda_feed=oanda_feed,
+                    news_service=news_service,
+                    safety_store=safety_store,
+                )
+        except Exception:
+            # No analysis landed: clear the pending marker so a
+            # retry with the same key can run (provider 429/502 and
+            # validation errors surface exactly as the old path).
+            current = _load_session(session_id, monitoring_store)
+            results = dict(current.frame_results or {})
+            results.pop(key, None)
+            current.frame_results = results
+            monitoring_store.update(current.model_dump(mode="json"))
+            raise
+        current = _load_session(session_id, monitoring_store)
+        current.frame_results = {
+            **(current.frame_results or {}),
+            key: {
+                "status": "analysed",
+                "client_timestamp": parsed_ts.isoformat(),
+                "frame_hash": frame_hash,
+                "analysis": analysis,
+            },
+        }
+        monitoring_store.update(current.model_dump(mode="json"))
+
+    updated = monitoring_tick(
+        session_id,
+        MonitoringTickRequest(
+            screenshot_analysis_id=analysis["id"],
+            candles_json=candles_json,
+        ),
+        store=store,
+        analysis_store=analysis_store,
+        trade_plan_store=trade_plan_store,
+        monitoring_store=monitoring_store,
+        notification_store=notification_store,
+        journal_store=journal_store,
+        feed=feed,
+        news_service=news_service,
+        scorecard_store=scorecard_store,
+        oanda_feed=oanda_feed,
+        safety_store=safety_store,
+        response=Response(),
+    )
+    transition = {"from": prev_state.value, "to": updated["state"]}
+    final = MonitoringSession(**updated)
+    results = dict(final.frame_results or {})
+    results[key] = {
+        "status": "complete",
+        "client_timestamp": parsed_ts.isoformat(),
+        "frame_hash": frame_hash,
+        "analysis": analysis,
+        "verdict": analysis.get("verdict"),
+        "analysis_status": analysis.get("status"),
+        "transition": transition,
+        "completed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if len(results) > MAX_FRAME_RESULTS_KEPT:
+        ordered = sorted(
+            results.items(),
+            key=lambda item: item[1].get("completed_at", ""),
+        )
+        results = dict(ordered[-MAX_FRAME_RESULTS_KEPT:])
+    final.frame_results = results
+    monitoring_store.update(final.model_dump(mode="json"))
+    return {
+        "analysis": analysis,
+        "session": final.model_dump(mode="json"),
+        "verdict": analysis.get("verdict"),
+        "status": analysis.get("status"),
+        "transition": transition,
+        "duplicate": False,
+        "idempotency_key": key,
+        "frame_hash": frame_hash,
+    }
+
+
+# ------------------------------------------------------------ R3 SSE
+# Server-sent events: snapshot on connect, then session events +
+# state updates as the worker writes them, heartbeat comments so
+# proxies do not idle-close. Reconnect resumes via Last-Event-ID
+# (event seq); the snapshot always re-syncs full state, so a missed
+# event can never leave the browser on stale instructions.
+
+SSE_POLL_SECONDS = 1.0
+SSE_HEARTBEAT_SECONDS = 15.0
+
+
+def _sse_format(event: str, data: dict, event_id: int | None = None) -> str:
+    lines = []
+    if event_id is not None:
+        lines.append(f"id: {event_id}")
+    lines.append(f"event: {event}")
+    lines.append(f"data: {json.dumps(data)}")
+    return "\n".join(lines) + "\n\n"
+
+
+async def _sse_events(
+    session_id: str,
+    monitoring_store: MonitoringSessionStore,
+    *,
+    last_event_id: int = 0,
+    poll_seconds: float = SSE_POLL_SECONDS,
+    heartbeat_seconds: float = SSE_HEARTBEAT_SECONDS,
+    max_polls: int | None = None,
+):
+    """Yield SSE frames for one session (testable generator)."""
+    raw = monitoring_store.get(session_id)
+    if raw is None:
+        yield _sse_format("error", {"detail": "monitoring session not found"})
+        return
+    events = list(raw.get("events") or [])
+    seq = max([int(e.get("seq") or 0) for e in events], default=0)
+    yield _sse_format(
+        "snapshot",
+        {"session": raw, "events": events},
+        event_id=seq,
+    )
+    last_seq = max(last_event_id, seq)
+    last_updated = raw.get("updated_at")
+    polls = 0
+    since_heartbeat = 0.0
+    while max_polls is None or polls < max_polls:
+        await asyncio.sleep(poll_seconds)
+        polls += 1
+        since_heartbeat += poll_seconds
+        raw = monitoring_store.get(session_id)
+        if raw is None:
+            yield _sse_format(
+                "error", {"detail": "monitoring session not found"}
+            )
+            return
+        fresh = [
+            e for e in (raw.get("events") or [])
+            if int(e.get("seq") or 0) > last_seq
+        ]
+        for event in fresh:
+            last_seq = int(event["seq"])
+            yield _sse_format("session_event", event, event_id=last_seq)
+            since_heartbeat = 0.0
+        if raw.get("updated_at") != last_updated:
+            last_updated = raw.get("updated_at")
+            yield _sse_format(
+                "session",
+                {"session": raw},
+                event_id=last_seq,
+            )
+            since_heartbeat = 0.0
+        if since_heartbeat >= heartbeat_seconds:
+            since_heartbeat = 0.0
+            yield ": heartbeat\n\n"
+
+
+@router.get(
+    "/monitoring/sessions/{session_id}/events",
+    dependencies=[Depends(require_auth)],
+)
+async def session_events_stream(
+    session_id: str,
+    request: Request,
+    snapshot_only: bool = Query(default=False),
+    monitoring_store: MonitoringSessionStore = Depends(get_monitoring_store),
+) -> StreamingResponse:
+    """SSE stream of worker events + live session state.
+
+    Auth-gated like every route; the first-party cookie rides the
+    /api proxy (EventSource sends same-origin cookies). Snapshot on
+    connect, ``Last-Event-ID`` resume, heartbeat every 15s. The
+    service worker treats /api/ as network-only, so the stream is
+    never cached. See docs/SESSION_WORKER.md for Vercel rewrite
+    streaming limits and the polling fallback.
+    """
+    _load_session(session_id, monitoring_store)
+    raw_last = request.headers.get("last-event-id") or "0"
+    try:
+        last_event_id = int(raw_last)
+    except ValueError:
+        last_event_id = 0
+    return StreamingResponse(
+        _sse_events(
+            session_id,
+            monitoring_store,
+            last_event_id=last_event_id,
+            # snapshot_only: snapshot + one heartbeat, then close —
+            # a connectivity probe / polling-fallback check.
+            max_polls=1 if snapshot_only else None,
+            heartbeat_seconds=0 if snapshot_only else SSE_HEARTBEAT_SECONDS,
+            poll_seconds=0.01 if snapshot_only else SSE_POLL_SECONDS,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 
 notifications_router = APIRouter()
 
